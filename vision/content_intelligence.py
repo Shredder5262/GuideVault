@@ -3,7 +3,7 @@
 import argparse, json, os, re, sys, time, tempfile, unicodedata, statistics
 from collections import Counter, defaultdict
 from pathlib import Path
-REV = 'content-intelligence-v5.3-unified-coverage'
+REV = 'content-intelligence-v5.4-review-discovery'
 DATA = Path(os.environ.get("GUIDEVAULT_DATA", "/data"))
 def read(p):
     return json.loads(p.read_text(encoding='utf-8-sig'))
@@ -1265,7 +1265,7 @@ def region_leads(pages, candidates, contexts, year, explicit_scope=None):
         records.append({'digital_page':p['page'],'printed_title':title,'content_kind':kind,'catalog_candidates':cs,'selected':selected,'evidence':{'region_kind':kind,'region_signals':signals,'region_boxes':rows,'quotes':[{'quote':text,'source':'layout_lines'}], 'issue_platform_scope':inferred,'issue_platform_evidence':scope if inferred==platform and platform else [],'page_platform_evidence':local_ev,'context_compatible_catalog_ids':[c['id'] for c in viable], 'platform_conflict':conflict,'identity_method':'inferred_hardware_and_editorial' if selected and inferred==platform and platform else 'local_platform' if selected and local else 'unique_catalog_identity_tentative' if selected else None,'catalog_source_refs':provenance.get(key,[])}})
     for p in pages:
         pc=contexts[p['page']]['kind']
-        if pc in ('cover','checklist','advertisement','contents','scoreboard'): continue
+        if pc in ('cover','checklist','advertisement','contents','scoreboard','directory'): continue
         rows=[r for r in p.get('layout_lines',[]) if coords(r)]
         if not rows: continue
         median=statistics.median(r[4] for r in rows)
@@ -1358,6 +1358,56 @@ def descriptive_coverage(r, p, selected):
     return 'Brief Mention'
 
 
+def substantive_kind(kind):
+    return bool(re.match(r'^(?:Game review|Game feature|Game profile|Preview|Game preview|Tips|Gameplay|Cheats|Walkthrough|Strategy|Game Spotlight|Game Overview|Game News|Game Comparison|Interview|Reader Q&A|Reader Tips|Retrospective|Boss Guide|Level Guide|Map / level guide|Maps & Diagrams)',kind or '',re.I))
+
+
+def directory_context(p, records, context):
+    if not p or context['kind'] != 'unclassified': return context
+    keys={r['title_key'] for r in records}
+    if len(keys)<12: return context
+    rows=[r for r in p.get('layout_lines',[]) if coords(r)]
+    explicit=any(re.fullmatch(r'(?:game(?:s)? (?:index|directory|list)|index of games|game title index|alphabetical (?:game )?index|game finder|game listings)',region_key(row[0])) for row in rows)
+    if explicit: return {'kind':'directory','signals':['explicit game index/directory heading and many titles']}
+    # A densely packed list is not an article; require short title rows and
+    # overwhelmingly weak per-title evidence, not just a large title count.
+    weak=[r for r in records if not r.get('kind_evidence') and not r.get('nearby_gameplay_text')]
+    short_rows=sum(1 for row in rows if len(tokens(row[0]))<=10)
+    if len(keys)>=30 and len(weak)>=.85*len(records) and rows and short_rows>=.75*len(rows):
+        return {'kind':'directory','signals':['dense short-line title directory; no substantive local evidence for most entries']}
+    return context
+
+
+def overview_discovery(games, unresolved, scope=None):
+    # Publication discovery is independent of linking. One title gets one vote
+    # per independently supported platform; ambiguous candidates get no vote.
+    featured={}; mentions={}; votes=defaultdict(set)
+    def record(title, platform, kind):
+        key=region_key(title or '')
+        if not key: return
+        if substantive_kind(kind):
+            featured.setdefault(key,title)
+            if platform: votes[platform].add(key)
+        elif kind in ('Cover mention','Catalog / checklist reference','Game directory reference','Contents reference','High-score / competition reference','Possible advertisement','Brief Mention','Illustrated Reference'):
+            mentions.setdefault(key,title)
+    for g in games:
+        for e in g['evidence']: record(g['title'],g['platform'],e['content_kind'])
+    for e in unresolved:
+        evidence=e.get('evidence',{})
+        if evidence.get('platform_conflict') or evidence.get('fragmented_heading'): continue
+        cs=e.get('viable_catalog_candidates',[])
+        names={region_key(c['title']):c['title'] for c in cs if c.get('title')}
+        platforms={c['platform'] for c in cs if c.get('platform')}
+        # Do not introduce arbitrary OCR title strings or vote for every port.
+        if len(names)!=1: continue
+        record(next(iter(names.values())),next(iter(platforms)) if len(platforms)==1 else None,e['content_kind'])
+    ranked=sorted(({'platform':p,'distinct_games':len(keys)} for p,keys in votes.items()),key=lambda x:(-x['distinct_games'],x['platform']))
+    primary=ranked[0]['platform'] if ranked and (len(ranked)==1 or ranked[0]['distinct_games']>ranked[1]['distinct_games']) else 'Multi-Platform' if ranked else scope
+    platforms=[x['platform'] for x in ranked]
+    if scope and scope not in platforms: platforms.append(scope)
+    return {'featuredGames':sorted(featured.values(),key=str.casefold),'mentionedGames':sorted((v for k,v in mentions.items() if k not in featured),key=str.casefold),'featuredPlatforms':platforms,'primarySystem':primary,'platformVotes':ranked}
+
+
 def unified_review(out, document_key=None):
     """Create a read-only review contract; never promote a candidate into a relationship."""
     out=Path(out)
@@ -1404,7 +1454,9 @@ def unified_review(out, document_key=None):
     page_map={p['page']:p for p in page_evidence.get('source_pages',[])}
     suppressed=list(base.get('suppressed_evidence',[]))
     title_counts=Counter(r['page'] for r in base.get('candidates',[]))
-    contexts={n:page_context(p,title_counts[n]) for n,p in page_map.items()}
+    indexed_by_page=defaultdict(list)
+    for r in indexed.get('records',[]): indexed_by_page[r['page']].append(r)
+    contexts={n:directory_context(p,indexed_by_page[n],page_context(p,title_counts[n])) for n,p in page_map.items()}
     regions, inferred_platform, inferred_scope=region_leads(list(page_map.values()),base.get('candidates',[]),contexts,base.get('issue_year'),issue_scope)
     save(out/'region-leads.json',{'revision':REV,'source_fingerprint':fp,'records':regions,'inferred_platform':inferred_platform,'inferred_platform_evidence':inferred_scope})
     deferred=[]
@@ -1486,7 +1538,7 @@ def unified_review(out, document_key=None):
         gameplay=bool(r.get('nearby_gameplay_text') or r.get('kind_evidence'))
         if (r['page']>1 and exact and len(tokens(r['title_key']))>=2 and not local_conflict and not toc_conflict
             and r.get('review_tier') in ('priority_review','review') and not r.get('promotion_signals') and not r.get('platform_conflict')
-            and pc['kind'] not in ('cover','checklist','advertisement','contents','scoreboard') and gameplay and not fragmented_heading(r['title_key'],p) and len({c['id'] for c in supported})==1):
+            and pc['kind'] not in ('cover','checklist','advertisement','contents','scoreboard','directory') and gameplay and not fragmented_heading(r['title_key'],p) and len({c['id'] for c in supported})==1):
             selected=supported[0]
         viable=[c for c in candidates if eligible(c)]
         # Without platform evidence, a unique date-compatible catalog candidate is
@@ -1502,16 +1554,32 @@ def unified_review(out, document_key=None):
         if full_review: kind='Game review (explicit heading)' if pc['kind']=='review' else 'Game preview (explicit heading)'
         elif pc['kind']=='cover': kind='Cover mention'
         elif pc['kind']=='checklist': kind='Catalog / checklist reference'
+        elif pc['kind']=='directory': kind='Game directory reference'
         elif pc['kind']=='advertisement': kind='Possible advertisement'
         elif pc['kind']=='scoreboard': kind='High-score / competition reference'
         elif pc['kind']=='contents': kind='Contents reference'
+        # Substantive coverage plus a full title and one eligible catalog ID
+        # is sufficient for a *probable* lead, even on a multi-platform issue.
+        probable=False
+        alias_keys={r['title_key'],*r.get('matched_alias_keys',[])}
+        alias_keys.update(region_key(e['printed_title']) for e in r.get('evidence',[]) if e.get('printed_title') and e.get('match_method')=='catalog_alias' and len(tokens(e['printed_title']))>=2)
+        full_heading=any(title_line_match(k,h[0]) for k in alias_keys for h in headings)
+        safe_heading=full_heading and not any(fragmented_heading(k,p) for k in alias_keys)
+        options=supported if context or toc_supported else viable
+        if (selected is None and r['page']>1 and safe_heading and substantive_kind(kind)
+            and r.get('review_tier') in ('priority_review','review') and not r.get('promotion_signals')
+            and not (local_conflict or toc_conflict or r.get('platform_conflict'))
+            and pc['kind'] not in ('cover','checklist','advertisement','contents','scoreboard','directory')
+            and len({c['id'] for c in options})==1
+            and (len(tokens(r['title_key']))>=2 or (len(r['title_key'])>=4 and gameplay))):
+            selected=options[0]; probable=True
         evidence={'review_tier':r.get('review_tier'),'flags':r.get('flags',[]),'quotes':r.get('evidence',[]),'heading_evidence':headings,
              'nearby_gameplay_text':r.get('nearby_gameplay_text',[]),'kind_evidence':r.get('kind_evidence',[]),
              'issue_platform_scope':issue_scope,'issue_platform_evidence':scope_evidence,'page_platform_evidence':local_platform_evidence,
              'contents_platform_hints':r.get('contents_platform_hints',[]),'fragmented_heading':fragmented_heading(r['title_key'],p),'platform_conflict':local_conflict or toc_conflict or r.get('platform_conflict',False),
-             'page_context':pc,'context_compatible_catalog_ids':[c['id'] for c in supported] if (context or toc_supported) and not (local_conflict or toc_conflict or r.get('platform_conflict')) else None,'identity_method':'chronology_only_tentative' if selected and full_review and not context and not toc_supported else 'context_supported' if selected else None}
+             'page_context':pc,'context_compatible_catalog_ids':[c['id'] for c in supported] if (context or toc_supported) and not (local_conflict or toc_conflict or r.get('platform_conflict')) else None,'identity_method':'unique_catalog_with_substantive_coverage' if probable else 'chronology_only_tentative' if selected and full_review and not context and not toc_supported else 'context_supported' if selected else None}
         title=next((e['printed_title'] for e in r.get('evidence',[]) if e.get('printed_title') and e.get('source') in ('layout_lines','cached_vision_lines')),r['title_key'])
-        if pc['kind'] in ('cover','checklist','contents','scoreboard'):
+        if pc['kind'] in ('cover','checklist','contents','scoreboard','directory'):
             # These references never create a game lead. Link to an existing lead
             # only when the same full title resolves to one compatible ID.
             keys={r['title_key'],*r.get('matched_alias_keys',[])}
@@ -1521,7 +1589,7 @@ def unified_review(out, document_key=None):
                 exact_ref=any((m:=re.match(r'^\s*[0-9][0-9, .]*\s+(.+)$',region_text(e.get('quote','')))) and region_key(m.group(1)) in keys for e in r.get('evidence',[]) if e.get('source')=='layout_lines')
             deferred.append((i,r,title,kind,candidates,(supported if context or toc_supported else viable) if exact_ref and not evidence['platform_conflict'] else [],evidence))
         else:
-            add('review-queue.json',i,r['page'],title,kind,candidates,selected,'section_inferred_review' if selected else 'unresolved',evidence,r['status'])
+            add('review-queue.json',i,r['page'],title,kind,candidates,selected,'probable_review' if probable else 'section_inferred_review' if selected else 'unresolved',evidence,r['status'])
     for i,r in enumerate(sections.get('sections',[])):
         nav={'source_ref':{'file':'section-leads.json','record_index':i},**r}
         navigation.append(nav)
@@ -1576,26 +1644,26 @@ def unified_review(out, document_key=None):
             if 'review (explicit' in k: return 0
             if 'game feature' in k or 'cheat' in k or 'guide' in k or 'tips' in k: return 1
             if 'profile' in k or 'preview' in k: return 2
-            if 'cover' in k or 'checklist' in k or 'contents reference' in k or 'high-score' in k: return 4
+            if 'cover' in k or 'checklist' in k or 'directory reference' in k or 'contents reference' in k or 'high-score' in k: return 4
             if 'gameplay information' in k: return 1
             return 3
         g['primary_digital_page']=min(g['evidence'],key=lambda e:(priority(e),e['digital_page']))['digital_page']
         g['content_kinds']=sorted({e['content_kind'] for e in g['evidence']})
-        g['confidence']='platform_supported_review' if any(e['confidence']=='platform_supported_review' for e in g['evidence']) else 'section_inferred_review'
+        g['confidence']='platform_supported_review' if any(e['confidence']=='platform_supported_review' for e in g['evidence']) else 'section_inferred_review' if any(e['confidence']=='section_inferred_review' and substantive_kind(e['content_kind']) for e in g['evidence']) else 'probable_review'
     ordered=sorted(games.values(),key=lambda g:(g['confidence']!='platform_supported_review',g['title'].casefold(),g['platform'],g['game_id']))
     report={'revision':'unified-magazine-review-v1','document_key':key,'source_fingerprint':fp,'label':base['label'],
             'source':raw.get('source'),'issue_year':base.get('issue_year'),'total_pages':total,
             'issue_platform_scope':issue_scope,'issue_platform_evidence':scope_evidence,
             'complete_index_discovery':base.get('complete_discovery',False),'visual_status':raw.get('status','not_requested'),
             'visual_resolution_status':raw.get('resolution_status','not_requested'),'games':ordered,'unresolved_evidence':unresolved,'navigation_leads':navigation,
-            'suppressed_evidence':suppressed,
+            'suppressed_evidence':suppressed,'overview_discovery':overview_discovery(ordered,unresolved,issue_scope or inferred_platform),
             'engine_revision':REV,'inferred_platform_scope':inferred_platform,'inferred_platform_evidence':inferred_scope,'page_contexts':[{ 'digital_page':n,**c} for n,c in sorted(contexts.items()) if c['kind']!='unclassified'],
             'summary':{'region_review_observations':len(regions),'suppressed_evidence':len(suppressed),'distinct_game_review_rows':len(ordered),'platform_supported_review':sum(g['confidence']=='platform_supported_review' for g in ordered),
-                       'section_inferred_review':sum(g['confidence']=='section_inferred_review' for g in ordered),'unresolved_evidence':len(unresolved),
+                       'section_inferred_review':sum(g['confidence']=='section_inferred_review' for g in ordered),'probable_review':sum(g['confidence']=='probable_review' for g in ordered),'unresolved_evidence':len(unresolved),
                        'indexed_review_observations':len(indexed.get('records',[])),'visual_records':len(visual.get('records',[])),
                        'original_profile_blocks_reused':len(consumed),'navigation_leads':len(navigation),
                        'section_article_review_entries':sum(any(e['source_ref']['file']=='section-leads.json' for e in g['evidence']) for g in ordered)},
-            'note':'Read-only review contract. No confirmed relationships or verified content coverage. Game IDs are grouped only when a report supplies a unique platform-supported or tentative section candidate. Article leads require in-section title evidence and explicit issue platform scope; TOC boundaries are unverified upper bounds, not confirmed article lengths. Original evidence remains in the source reports. Record indices are zero-based.'}
+            'note':'Read-only review contract. No confirmed relationships or verified content coverage. Game IDs are grouped only when a report supplies a unique platform-supported, tentative section, or substantive full-title candidate. Article leads require in-section title evidence and explicit issue platform scope; TOC boundaries are unverified upper bounds, not confirmed article lengths. Original evidence remains in the source reports. Record indices are zero-based.'}
     save(out/'magazine-review.json',report)
     print('Magazine review:',json.dumps(report['summary']),flush=True)
     return report

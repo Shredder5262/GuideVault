@@ -57,7 +57,7 @@ internal static class GuidevaultContentIntelligence
         catch (Exception) { return false; }
     }
 
-    internal static bool IsReference(string kind) => new[]{"Cover mention","Catalog / checklist reference","Contents reference","High-score / competition reference","Possible advertisement","Brief Mention","Illustrated Reference"}.Contains(kind,StringComparer.OrdinalIgnoreCase);
+    internal static bool IsReference(string kind) => new[]{"Cover mention","Catalog / checklist reference","Game directory reference","Contents reference","High-score / competition reference","Possible advertisement","Brief Mention","Illustrated Reference"}.Contains(kind,StringComparer.OrdinalIgnoreCase);
     internal static bool IsSubstantive(string kind) =>
         new[]{"Game Spotlight","Game Overview","Game News","Game Comparison","Interview","Reader Q&A","Reader Tips","Retrospective","Boss Guide","Level Guide","Map / level guide","Maps & Diagrams"}.Any(k=>kind.StartsWith(k,StringComparison.OrdinalIgnoreCase)) ||
         kind.StartsWith("Game review", StringComparison.OrdinalIgnoreCase) ||

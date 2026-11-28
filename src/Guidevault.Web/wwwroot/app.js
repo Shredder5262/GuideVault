@@ -18714,7 +18714,7 @@ function gvPublicationVerificationRows(report) {
 function gvAttachContentIntelligence(dialog, session, item) {
   const panel = document.createElement('section');
   panel.className = 'gv-magscan-content gv-scan-workspace gv-ci-workspace';
-  panel.innerHTML = `<section class="gv-scan-card gv-ci-card"><div class="gv-scan-heading"><h2>Content Intelligence</h2><small>v5.3 · Unified analysis</small></div>
+  panel.innerHTML = `<section class="gv-scan-card gv-ci-card"><div class="gv-scan-heading"><h2>Content Intelligence</h2><small>v5.4 · Unified analysis</small></div>
     <p class="sub">Indexes missing pages, analyzes publication metadata and game coverage. Metadata and game links are saved only when explicitly approved.</p>
     <div class="gv-scan-actions"><button type="button" class="primary" data-ci-run>Analyze Content</button><button type="button" class="ghost" data-ci-stop disabled>Stop</button><button type="button" class="ghost" data-ci-refresh>Load Last Scan</button></div>
     <label class="gv-ci-toggle"><input type="checkbox" data-ci-visual><span>Recover missing headings with targeted OCR (PDF / CBZ)</span></label>
@@ -18736,11 +18736,11 @@ function gvAttachContentIntelligence(dialog, session, item) {
   const selectedFields=new Set();
   const coverageChoices=['Game Review','Game Feature','Game Preview','Walkthrough','Strategy Guide','Tips & Tricks','Cheats & Secrets','Level Guide','Boss Guide','Maps & Diagrams','Game Spotlight','Game Overview','Game News','Game Comparison','Interview','Reader Q&A','Reader Tips','Retrospective'];
   const decisionFor = id => decisions.find(d=>d.gameId===id);
-  const referenceKind = k => /^(Cover mention|Catalog \/ checklist reference|Contents reference|High-score \/ competition reference|Possible advertisement|Brief Mention|Illustrated Reference)$/i.test(k||'');
+  const referenceKind = k => /^(Cover mention|Catalog \/ checklist reference|Game directory reference|Contents reference|High-score \/ competition reference|Possible advertisement|Brief Mention|Illustrated Reference)$/i.test(k||'');
   const substantive = k => /^(Game review|Game feature|Game profile|Preview|Game preview|Tips|Gameplay|Cheats|Walkthrough|Strategy|Game title heading|Game Spotlight|Game Overview|Game News|Game Comparison|Interview|Reader Q&A|Reader Tips|Retrospective|Boss Guide|Level Guide|Map \/ level guide|Maps & Diagrams)/i.test(k||'');
   const primaryKinds = r => [...new Set((r.evidence||[]).filter(e=>e.digital_page===r.primary_digital_page&&substantive(e.content_kind)).map(e=>e.content_kind))].join(' / ');
   const node = (tag, value, cls) => { const n=document.createElement(tag); if(value!=null)n.textContent=String(value); if(cls)n.className=cls; return n; };
-  const confidence = v => ({platform_supported_review:'Platform-supported · review',section_inferred_review:'Inferred · review',unresolved:'Unresolved'}[v]||String(v||'Unverified'));
+  const confidence = v => ({platform_supported_review:'Platform-supported · review',section_inferred_review:'Inferred · review',probable_review:'Probable match · review',unresolved:'Unresolved'}[v]||String(v||'Unverified'));
   const human = v => String(v||'').replace(/_/g,' ');
   const pageLink = n => {
     if (!Number.isInteger(n) || n < 1 || n > (report?.total_pages||0)) return node('span','—');
@@ -18848,6 +18848,7 @@ function gvAttachContentIntelligence(dialog, session, item) {
     const fields=[['magazineTitle','Publication title'],['issueNumber','Issue number'],['coverDate','Cover date'],['primarySystem','Primary system'],['publisher','Publisher'],['pageCount','Physical page count'],['region','Country of publication / region'],['languageTag','Language'],['magazineCategory','Magazine category'],['coverSubject','Cover game subject'],['summary','Description'],['volume','Volume'],['year','Publication year'],['publicationDate','Publication date'],['barcodeUpcIssn','Barcode / UPC / ISSN'],['writer','Editor'],['specialFeatures','Sections and departments'],['mentionedGames','Mentioned games'],['featuredPlatforms','Featured platforms'],['featuredGames','Featured games']];
     if(!metadata){out.append(node('p','Analyze Content to generate a publication metadata preview. Existing game review results remain available in Game Matches.','sub'));}
     const current=metadata?.item||item, changes=metadata?.changes||[], proof=gvPublicationVerificationRows(metadata), editable=metadata?.preview===true&&job?.state==='complete'&&job?.unified;
+    if(report?.overview_discovery?.platformVotes?.length)out.append(node('p','Platform evidence (distinct covered titles): '+report.overview_discovery.platformVotes.map(p=>`${p.platform}: ${p.distinct_games}`).join(' · '),'sub'));
     out.append(node('p',`Digital images/pages indexed: ${report?.total_pages??job?.totalPages??'—'}. Physical page count is a separate metadata value; an existing value may be unverified. Review all proposed changes before applying.`, 'sub'));
     const actions=node('div',null,'gv-scan-actions'),apply=node('button','Apply selected metadata','primary'),all=node('button','Select all proposals','ghost');apply.type=all.type='button';actions.append(apply,all);out.append(actions);
     function updateApply(){apply.disabled=busy||!editable||!selectedFields.size;apply.textContent=`Apply selected metadata (${selectedFields.size})`;all.disabled=busy||!editable||!changes.length;}
@@ -18858,8 +18859,8 @@ function gvAttachContentIntelligence(dialog, session, item) {
       const d=node('details',null,'gv-verify-row'),head=node('summary',null,'gv-verify-head'),name=node('span',null,'gv-verify-field');name.append(node('strong',label));
       if(editable&&c){const cb=node('input');cb.type='checkbox';cb.checked=selectedFields.has(key);cb.setAttribute('aria-label','Apply '+label);cb.onclick=e=>e.stopPropagation();cb.onchange=()=>{if(cb.checked)selectedFields.add(key);else selectedFields.delete(key);updateApply();};toggles.set(key,cb);name.append(cb);}
       const before=node('span',null,'gv-verify-cell');before.append(node('small','Existing'),node('span',display(c?.before??current[key]??v?.current)));
-      const detected=node('span',null,'gv-verify-cell');const candidate=key==='pageCount'&&!c?'Not verified (physical total)':v?.candidates?.map(p=>display(p.value)).join(' / ');detected.append(node('small',c?'Proposed / applied':'Detected'),node('span',c?display(c.after):candidate||'—'));
-      const st=node('span',null,'gv-verify-cell');st.append(node('small',c?(editable?'Proposal':metadata?.preview===false?'Applied':'Saved proposal'):key==='pageCount'?'Verify printed total':v?.status||'No new proposal'));head.append(name,before,detected,st);d.append(head);
+      const detected=node('span',null,'gv-verify-cell');const discovery=report?.overview_discovery;const discovered=key==='platformFocus'?discovery?.primarySystem:discovery?.[key];const candidate=key==='pageCount'&&!c?'Not verified (physical total)':discovered!=null?display(discovered):v?.candidates?.map(p=>display(p.value)).join(' / ');detected.append(node('small',c?'Proposed / applied':'Detected'),node('span',c?display(c.after):candidate||'—'));
+      const st=node('span',null,'gv-verify-cell');st.append(node('small',c?(editable?'Proposal':metadata?.preview===false?'Applied':'Saved proposal'):key==='pageCount'?'Verify printed total':held.some(h=>/protected metadata/.test(h))?'Protected · detected only':v?.status||'No new proposal'));head.append(name,before,detected,st);d.append(head);
       const body=node('div',null,'gv-verify-evidence');if(c)body.append(node('p',c.reason,'sub'));for(const h of held)body.append(node('p',h,'sub'));if(key!=='pageCount')for(const candidate of v?.candidates||[]){for(const e of candidate.evidence||[])body.append(node('p',`${e.page?'Page '+e.page+' · ':''}${e.source||'Evidence'}: ${e.evidence||display(e.value)}`,'sub'));}else if(!c)body.append(node('p','Digital image count is not evidence of physical pagination.','sub'));d.append(body);list.append(d);
     }
     all.onclick=()=>{for(const [k,cb] of toggles){cb.checked=true;selectedFields.add(k);}updateApply();};

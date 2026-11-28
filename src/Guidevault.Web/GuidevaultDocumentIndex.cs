@@ -1888,8 +1888,8 @@ public static class GuidevaultDocumentIndex
             var after=JsonSerializer.SerializeToElement(value,Json); if(!Nonempty(after))return;
             var before=current.TryGetProperty(field,out var old)?old:JsonSerializer.SerializeToElement<object?>(null,Json);
             if(Equal(field,before,after))return;
-            if(protectedItem){held.Add(field+": protected metadata (record status: "+MetadataStatusHelper.Normalize(item.MetadataStatus)+") — "+reason);return;}
-            if(MetadataLockHelper.IsLocked(item.MetadataLocks,field)){held.Add(field+": protected metadata (field locked) — "+reason);return;}
+            if(protectedItem){held.Add(field+": protected metadata (record status: "+MetadataStatusHelper.Normalize(item.MetadataStatus)+") — "+reason+(contentReview.HasValue?" — Detected: "+after.ToString():""));return;}
+            if(MetadataLockHelper.IsLocked(item.MetadataLocks,field)){held.Add(field+": protected metadata (field locked) — "+reason+(contentReview.HasValue?" — Detected: "+after.ToString():""));return;}
             bool dateEnrichment=field=="coverDate"&&canReplace&&before.ValueKind==JsonValueKind.String&&Regex.IsMatch(before.GetString()??"",@"^(?:19|20)\d{2}$")&&after.ValueKind==JsonValueKind.String&&Regex.IsMatch(after.GetString()??"",@"^[\p{L}]+\s+"+Regex.Escape(before.GetString()??"")+"$");
             bool emptyPlaceholder=before.ValueKind==JsonValueKind.String&&Regex.IsMatch(before.GetString()??"",@"^\s*(?:unknown|unspecified|not specified|n/?a)\s*$",RegexOptions.IgnoreCase);
             bool populated=Nonempty(before)||before.ValueKind==JsonValueKind.String&&!string.IsNullOrWhiteSpace(before.GetString());
@@ -1897,7 +1897,7 @@ public static class GuidevaultDocumentIndex
             // Reviewed, locked and manual-only records and field locks still take precedence above.
             bool manualProtected=manual&&!replaceMode&&!(appendList&&addMode);
             bool replacementDisabled=!(appendList&&addMode)&&(addMode&&!emptyPlaceholder||!replace&&!dateEnrichment&&!emptyPlaceholder);
-            if(populated&&(manualProtected||!canReplace||replacementDisabled)){held.Add(field+": existing value retained ("+(manualProtected?"manual edit source":replacementDisabled?"replacement option disabled":"insufficient replacement evidence")+") — "+reason);return;}
+            if(populated&&(manualProtected||!canReplace||replacementDisabled)){held.Add(field+": existing value retained ("+(manualProtected?"manual edit source":replacementDisabled?"replacement option disabled":"insufficient replacement evidence")+") — "+reason+(contentReview.HasValue?" — Detected: "+after.ToString():""));return;}
             values[field]=value;changes.Add(new(field,before,after,reason));
         }
         var conflicting=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -2077,11 +2077,15 @@ public static class GuidevaultDocumentIndex
                 .Select(e=>e.TryGetProperty("viable_catalog_candidates",out var options)&&options.ValueKind==JsonValueKind.Array?options.EnumerateArray().Select(c=>S(c,"title")).Where(Meaningful).Distinct(StringComparer.OrdinalIgnoreCase).ToArray():Array.Empty<string>())
                 .Where(a=>a.Length==1).Select(a=>a[0]).Where(t=>!ciFeatured.Contains(t,StringComparer.OrdinalIgnoreCase)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
             var platformVotes=supportedGames.Where(g=>Meaningful(S(g,"platform"))).GroupBy(g=>S(g,"platform"),StringComparer.OrdinalIgnoreCase)
-                .Select(g=>new{Platform=g.Key,Count=g.SelectMany(x=>x.GetProperty("evidence").EnumerateArray().Where(e=>GuidevaultContentIntelligence.IsSubstantive(S(e,"content_kind"))).Select(e=>e.GetProperty("digital_page").GetInt32())).Distinct().Count(),Games=g.Count()})
-                .OrderByDescending(g=>g.Count).ThenByDescending(g=>g.Games).ToArray();
+                .Select(g=>new{Platform=g.Key,Games=g.Select(x=>S(x,"title")).Distinct(StringComparer.OrdinalIgnoreCase).Count()})
+                .OrderByDescending(g=>g.Games).ToArray();
             var scope=S(ciReport,"issue_platform_scope");if(!Meaningful(scope))scope=S(ciReport,"inferred_platform_scope");
-            var dominant=Meaningful(scope)?scope:platformVotes.Length>0&&(platformVotes.Length==1||platformVotes[0].Count>platformVotes[1].Count||platformVotes[0].Count==platformVotes[1].Count&&platformVotes[0].Games>platformVotes[1].Games)?platformVotes[0].Platform:"";
+            var dominant=platformVotes.Length>0?(platformVotes.Length==1||platformVotes[0].Games>platformVotes[1].Games?platformVotes[0].Platform:"Multi-Platform"):scope;
             var ciPlatforms=platformVotes.Select(v=>v.Platform).Concat(Meaningful(scope)?new[]{scope}:Array.Empty<string>()).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            if(ciReport.TryGetProperty("overview_discovery",out var discovered)&&discovered.ValueKind==JsonValueKind.Object)
+            {
+                ciFeatured=A(discovered,"featuredGames");ciMentions=A(discovered,"mentionedGames");ciPlatforms=A(discovered,"featuredPlatforms");dominant=S(discovered,"primarySystem");
+            }
             // Scan completeness is not proof of editorial completeness. Keep existing list entries even in replace mode.
             void CiList(string field,IEnumerable<string> list,string reason)
             {
@@ -2093,8 +2097,8 @@ public static class GuidevaultDocumentIndex
             CiList("featuredPlatforms",ciPlatforms,"Content Intelligence supported editorial platforms");
             if(Meaningful(dominant))
             {
-                if(!conflicting.Contains("primarySystem"))Offer("primarySystem",dominant,"Content Intelligence platform scope or dominant editorial page coverage");
-                if(!conflicting.Contains("platformFocus"))Offer("platformFocus",dominant,"Content Intelligence platform scope or dominant editorial page coverage");
+                if(!conflicting.Contains("primarySystem"))Offer("primarySystem",dominant,"Content Intelligence distinct supported game counts; ambiguous ports do not vote");
+                if(!conflicting.Contains("platformFocus"))Offer("platformFocus",dominant,"Content Intelligence distinct supported game counts; ambiguous ports do not vote");
             }
             var nav=ciReport.GetProperty("navigation_leads").EnumerateArray().Select(n=>S(n,"heading")).Where(Meaningful).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
             if(nav.Length>0)
@@ -2131,8 +2135,8 @@ public static class GuidevaultDocumentIndex
         update=MetadataLockHelper.FilterLockedFields(update,item.MetadataLocks);
         var filtered=JsonSerializer.SerializeToElement(update,Json);
         foreach(var c in changes.Where(c=>!filtered.TryGetProperty(c.Field,out var v)||v.ValueKind==JsonValueKind.Null).ToArray()){changes.Remove(c);held.Add(c.Field+": protected by field alias lock");}
-        if(changes.Count>0&&!manual)update=update with{MetadataSource=contentReview.HasValue?"Content Intelligence v5.3":"Magazine document index v8.0 Phase 5.5"};
-        return new CatalogPlan(contentReview.HasValue?"content-intelligence-v5.3":"v8.0-phase5.5",fp,update,changes,held,publication,editorial,Math.Round(clock.Elapsed.TotalSeconds,2),mode);
+        if(changes.Count>0&&!manual)update=update with{MetadataSource=contentReview.HasValue?"Content Intelligence v5.4":"Magazine document index v8.0 Phase 5.5"};
+        return new CatalogPlan(contentReview.HasValue?"content-intelligence-v5.4":"v8.0-phase5.5",fp,update,changes,held,publication,editorial,Math.Round(clock.Elapsed.TotalSeconds,2),mode);
     }
     public static async Task SaveCatalogReportAsync(string root,LibraryItem item,CatalogPlan plan,CancellationToken token)
     {
@@ -2143,7 +2147,7 @@ public static class GuidevaultDocumentIndex
     public static async Task<CatalogPlan?> LatestUnifiedCatalogAsync(string root,LibraryItem item,CancellationToken token)
     {
         var fp=Fingerprint(item);var plan=await Read<CatalogPlan>(Path.Combine(DirectoryFor(root,item,fp),"catalog-report.json"),token);
-        return plan is not null&&plan.Fingerprint==fp&&plan.Revision=="content-intelligence-v5.3"?plan:null;
+        return plan is not null&&plan.Fingerprint==fp&&plan.Revision=="content-intelligence-v5.4"?plan:null;
     }
 
     // Phase 4.2: bounded server-owned jobs. Saved page records remain the durable resume checkpoint.
