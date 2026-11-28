@@ -18714,11 +18714,11 @@ function gvPublicationVerificationRows(report) {
 function gvAttachContentIntelligence(dialog, session, item) {
   const panel = document.createElement('section');
   panel.className = 'gv-magscan-content gv-scan-workspace gv-ci-workspace';
-  panel.innerHTML = `<section class="gv-scan-card gv-ci-card"><div class="gv-scan-heading"><h2>Content Intelligence</h2><small>v5.5 · Unified analysis</small></div>
+  panel.innerHTML = `<section class="gv-scan-card gv-ci-card"><div class="gv-scan-heading"><h2>Content Intelligence</h2><small>v5.6 · Unified analysis</small></div>
     <p class="sub">Indexes missing pages, analyzes publication metadata and game coverage. Metadata and game links are saved only when explicitly approved.</p>
     <div class="gv-scan-actions"><button type="button" class="primary" data-ci-run>Analyze Content</button><button type="button" class="ghost" data-ci-stop disabled>Stop</button><button type="button" class="ghost" data-ci-refresh>Load Last Scan</button></div>
     <label class="gv-ci-toggle"><input type="checkbox" data-ci-visual><span>Recover missing headings with targeted OCR (PDF / CBZ)</span></label>
-    <label>Metadata update mode <select data-ci-mode><option value="add">Add to Existing</option><option value="replace">Review replacements</option></select></label>
+    <label>Metadata update mode <select data-ci-mode><option value="add">Add to Existing</option><option value="replace">Review replacements</option><option value="clean">Clean &amp; Merge</option></select></label>
     <p class="sub" role="status" data-ci-status>Loading saved review…</p>
     <progress data-ci-progress max="1" value="0" aria-label="Current processing stage"></progress><p class="sub" data-ci-timing aria-live="polite"></p><p class="sub" data-ci-active></p>
     <div class="gv-scan-metrics" data-ci-metrics></div>
@@ -18849,10 +18849,10 @@ function gvAttachContentIntelligence(dialog, session, item) {
     for(const r of records){if(view==='games'){
       const d=decisionFor(r.game_id);const pages=r.digital_pages||[];const current=d?.fingerprint===report.source_fingerprint;
       const preferred=current&&d?.status==='Confirmed'&&Number.isInteger(d.preferredPage)?d.preferredPage:r.primary_digital_page;
-      out.append(resultRow(r.title,r.platform,Number.isInteger(preferred)?String(preferred):pages.join(', '),d?.status&&['Confirmed','Rejected'].includes(d.status)?(d.fingerprint&&!current?d.status+' · re-review':d.status):confidence(r.confidence),body=>{
+      out.append(resultRow(r.title,r.platform,pages.length?pages.join(', '):Number.isInteger(preferred)?String(preferred):'—',d?.status&&['Confirmed','Rejected'].includes(d.status)?(d.fingerprint&&!current?d.status+' · re-review':d.status):confidence(r.confidence),body=>{
         decisionControls(body,r);if(Number.isInteger(preferred)){const primary=node('div',null,'gv-ci-pages');primary.append(node('strong',current&&d?.status==='Confirmed'?'Approved reader page: ':'Proposed reader page: '),pageLink(preferred));body.append(primary);}
         links(body,pages.filter(n=>n!==preferred));for(const e of r.evidence||[])body.append(details(e,false));
-      },current&&d?.status==='Confirmed'&&d.coverage?d.coverage:primaryKinds(r)||'Coverage needs review'));
+      },current&&d?.status==='Confirmed'&&d.coverage?d.coverage:[...new Set((r.evidence||[]).filter(e=>substantive(e.content_kind)).map(e=>e.content_kind))].join(' / ')||'Coverage needs review'));
     }else if(view==='unresolved_evidence'||view==='references'){
       const pages=[...r.pages].sort((a,b)=>a-b);out.append(resultRow(r.title,[...r.platforms].join(', '),pages.join(', '),view==='references'?'Reference only':[...new Set(r.evidence.map(e=>e.resolution_reason||'Review required'))].join(' / '),body=>{links(body,pages);for(const e of r.evidence||[]){body.append(details(e,false));if(view!=='references')unresolvedControls(body,e);}},[...new Set(r.evidence.map(e=>e.content_kind))].join(' / ')));
     }else{const start=r.digital_start?.digital??r.digital_page,end=r.digital_end_upper_bound?.digital;out.append(resultRow(r.heading||'Section navigation lead','—',start?`${start}${end?'–'+end:''}`:'—','Unverified',body=>{links(body,[start]);field(body,'Printed page',r.printed_start);field(body,'Proposed digital range',start?`${start}${end?'–'+end:''} (unverified)`:'Not mapped');field(body,'Mapping method',human(r.digital_start?.method));field(body,'Contents evidence',(r.contents_observations||[]).map(x=>x.locator_evidence||x.heading).filter(Boolean));for(const opt of r.title_options||[])field(body,'Possible game',(opt.catalog_candidates||[]).map(c=>`${c.title} — ${c.platform}`));},'Section'));}
@@ -18875,7 +18875,7 @@ function gvAttachContentIntelligence(dialog, session, item) {
       if(editable&&c){const cb=node('input');cb.type='checkbox';cb.checked=selectedFields.has(key);cb.setAttribute('aria-label','Apply '+label);cb.onclick=e=>e.stopPropagation();cb.onchange=()=>{if(cb.checked)selectedFields.add(key);else selectedFields.delete(key);updateApply();};toggles.set(key,cb);name.append(cb);}
       const before=node('span',null,'gv-verify-cell');before.append(node('small','Existing'),node('span',display(c?.before??current[key]??v?.current)));
       const detected=node('span',null,'gv-verify-cell');const discovery=report?.overview_discovery;const discovered=key==='platformFocus'?discovery?.primarySystem:discovery?.[key];const candidate=key==='pageCount'&&!c?'Not verified (physical total)':discovered!=null?display(discovered):v?.candidates?.map(p=>display(p.value)).join(' / ');detected.append(node('small',c?'Proposed / applied':'Detected'),node('span',c?display(c.after):candidate||'—'));
-      const st=node('span',null,'gv-verify-cell');st.append(node('small',c?(editable?'Proposal':metadata?.preview===false?'Applied':'Saved proposal'):key==='pageCount'?'Verify printed total':held.some(h=>/protected metadata/.test(h))?'Protected · detected only':v?.status||'No new proposal'));head.append(name,before,detected,st);d.append(head);
+      const st=node('span',null,'gv-verify-cell');st.append(node('small',c?(editable?(key==='pageCount'&&/Inferred from final printed folio/.test(c.reason||'')?'Estimated · verify':'Proposal'):metadata?.preview===false?'Applied':'Saved proposal'):key==='pageCount'?'Verify printed total':held.some(h=>/protected metadata/.test(h))?'Protected · detected only':v?.status||'No new proposal'));head.append(name,before,detected,st);d.append(head);
       const body=node('div',null,'gv-verify-evidence');if(c)body.append(node('p',c.reason,'sub'));for(const h of held)body.append(node('p',h,'sub'));if(key!=='pageCount')for(const candidate of v?.candidates||[]){for(const e of candidate.evidence||[])body.append(node('p',`${e.page?'Page '+e.page+' · ':''}${e.source||'Evidence'}: ${e.evidence||display(e.value)}`,'sub'));}else if(!c)body.append(node('p','Digital image count is not evidence of physical pagination.','sub'));d.append(body);list.append(d);
     }
     all.onclick=()=>{for(const [k,cb] of toggles){cb.checked=true;selectedFields.add(k);}updateApply();};

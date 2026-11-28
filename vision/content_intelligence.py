@@ -3,7 +3,7 @@
 import argparse, json, os, re, sys, time, tempfile, unicodedata, statistics
 from collections import Counter, defaultdict
 from pathlib import Path
-REV = 'content-intelligence-v5.5-independent-identity'
+REV = 'content-intelligence-v5.6-publication-quality'
 DATA = Path(os.environ.get("GUIDEVAULT_DATA", "/data"))
 def read(p):
     return json.loads(p.read_text(encoding='utf-8-sig'))
@@ -1375,6 +1375,44 @@ def assistance_coverage(r, kind, label):
     return 'Gameplay coverage (type needs review)' if kind=='Gameplay information (review lead)' else kind
 
 
+def bounded_article_text(record, page, page_records):
+    """Use each OCR coordinate space independently. Stop at the next game heading in the same column."""
+    if not page: return ''
+    anchors=record.get('heading_evidence',[])
+    other_heads=[h for r in page_records if r is not record and r.get('title_key')!=record.get('title_key') for h in r.get('heading_evidence',[]) if coords(h)]
+    regions=[]
+    for rows in (page.get('layout_lines',[]),page.get('cached_vision_lines',[])):
+        rows=[h for h in rows if coords(h)]
+        for anchor in anchors:
+            if not coords(anchor) or anchor not in rows: continue
+            x,y,w,h=anchor[1:5]
+            # Text columns may be wider than short titles; use overlapping horizontal spans.
+            def same_column(row):
+                xx,yy,ww,hh=row[1:5]
+                return min(x+w,xx+ww)>max(x,xx) or abs(xx-x)<=max(h*2,w*.15)
+            following=[o[2] for o in other_heads if o in rows and o[2]>y+h*.5 and same_column(o)]
+            end=min(following,default=y+max(h*18,200))
+            body=[r for r in rows if y+h*.5<=r[2]<end and same_column(r)]
+            if body: regions.append(' '.join(region_text(r[0]) for r in sorted(body,key=lambda r:(r[2],r[1]))))
+    return ' '.join(regions)
+
+
+def scoped_assistance_label(record, kind, page, page_records, genre):
+    # Never change game admission based on a different classification pass.
+    if not re.match(r'^(?:Passwords|Cheats|Tips|Gameplay coverage|Walkthrough|Strategy guide|Boss Guide)',kind,re.I): return kind
+    local=bounded_article_text(record,page,page_records)
+    if not local.strip(): return kind
+    if re.search(r'\b(?:passwords?|passw\w{2,})\b',local,re.I): return 'Passwords'
+    if re.search(r'\b(?:cheat codes?|secret codes?|sound test|level select|invincib\w*|unlimited (?:lives|ammo|ammunition)|extra lives|extra continues|button combination)\b',local,re.I): return 'Cheats & Secrets'
+    if re.search(r'\b(?:walkthrough|step.by.step)\b',local,re.I): return 'Walkthrough'
+    if re.search(r'\b(?:boss|defeat)\b',local,re.I) and re.search(r'\b(?:attack|weakness|dodge|hit|kick)\b',local,re.I): return 'Boss Guide'
+    if re.search(r'\b(?:strategy guide|tactics)\b',local,re.I): return 'Strategy Guide'
+    if re.search(r'\b(?:tips|tricks|how to|strategy|hidden|continue[sd]?|beat|codes?|press|jump|attack|avoid|move)\b',local,re.I): return 'Tips & Tricks'
+    # A neighbouring title's password is not this game's password.
+    if re.search(r'\b(?:tips|cheats|strategy|walkthrough|secret weapons and tactics)\b',genre,re.I): return 'Tips & Tricks (publication context; verify)'
+    return 'Gameplay coverage (type needs review)'
+
+
 def substantive_kind(kind):
     return bool(re.match(r'^(?:Game review|Game feature|Game profile|Preview|Game preview|Tips|Gameplay|Cheats|Passwords|Walkthrough|Strategy|Game Spotlight|Game Overview|Game News|Game Comparison|Interview|Reader Q&A|Reader Tips|Retrospective|Boss Guide|Level Guide|Map / level guide|Maps & Diagrams)',kind or '',re.I))
 
@@ -1614,6 +1652,8 @@ def unified_review(out, document_key=None):
              'contents_platform_hints':r.get('contents_platform_hints',[]),'fragmented_heading':fragmented_heading(r['title_key'],p),'platform_conflict':local_conflict or toc_conflict or r.get('platform_conflict',False),
              'page_context':pc,'context_compatible_catalog_ids':[c['id'] for c in supported] if (context or toc_supported) and not (local_conflict or toc_conflict or r.get('platform_conflict')) else None,'identity_method':'unique_catalog_with_local_coverage' if probable else 'chronology_only_tentative' if selected and full_review and not context and not toc_supported else 'context_supported' if selected else None}
         title=next((e['printed_title'] for e in r.get('evidence',[]) if e.get('printed_title') and e.get('source') in ('layout_lines','cached_vision_lines')),r['title_key'])
+        if pc['kind'] not in ('cover','checklist','contents','scoreboard','directory','advertisement'):
+            kind=scoped_assistance_label(r,kind,p,indexed_by_page[r['page']],genre_context)
         if pc['kind'] in ('cover','checklist','contents','scoreboard','directory'):
             # These references never create a game lead. Link to an existing lead
             # only when the same full title resolves to one compatible ID.
@@ -1668,6 +1708,17 @@ def unified_review(out, document_key=None):
             viable=filtered; evidence['context_compatible_catalog_ids']=[c['id'] for c in viable]; evidence['issue_platform_scope']=inferred_platform; evidence['issue_platform_evidence']=inferred_scope
         selected=viable[0] if len(viable)==1 and viable[0]['id'] in games else None
         add('review-queue.json',i,r['page'],title,kind,candidates,selected,'section_inferred_review' if selected else 'unresolved',evidence,r['status'])
+    # Attach weak secondary heading evidence only to an already independently
+    # matched identity, with a unique compatible ID and no conflicting title/platform.
+    # This does not make the secondary page substantive or create a new relationship.
+    for item in list(unresolved):
+        ev=item['evidence']; cs=item['viable_catalog_candidates']; ids={c['id'] for c in cs}
+        if item['content_kind']!='Game heading reference' or len(ids)!=1 or ev.get('platform_conflict') or ev.get('fragmented_heading'): continue
+        gid=next(iter(ids))
+        if gid not in games or not ev.get('heading_evidence'): continue
+        if not any(title_line_match(region_key(item['printed_title'] or ''),h[0]) for h in ev['heading_evidence']): continue
+        item['confidence']='unresolved'; item['resolution_reason']='Secondary title heading; coverage needs review'
+        games[gid]['evidence'].append(item); unresolved.remove(item)
     # Only exact matching ID and page can cross-reference existing weaker mentions; never merge on title alone.
     by_game_page={(gid,e['digital_page']) for gid,g in games.items() for e in g['evidence']}
     for r in unresolved:
@@ -1677,7 +1728,7 @@ def unified_review(out, document_key=None):
         def priority(e):
             k=e['content_kind'].casefold()
             if 'review (explicit' in k: return 0
-            if 'game feature' in k or 'cheat' in k or 'guide' in k or 'tips' in k: return 1
+            if 'game feature' in k or 'cheat' in k or 'guide' in k or 'tips' in k or 'password' in k or 'walkthrough' in k or 'gameplay coverage' in k: return 1
             if 'profile' in k or 'preview' in k: return 2
             if 'cover' in k or 'checklist' in k or 'directory reference' in k or 'contents reference' in k or 'high-score' in k: return 4
             if 'gameplay information' in k: return 1

@@ -3175,7 +3175,7 @@ app.MapPost("/api/items/{id}/document-index/job", (HttpRequest request,string id
         }
     }
     if(unified==true&&(catalog!=true||preview!=true))return Results.BadRequest(new{error="Unified analysis requires a preview."});
-    if(mode is not null&&(mode is not ("add" or "replace")||preview!=true||catalog!=true))return Results.BadRequest(new{error="Update mode requires a catalog preview (add or replace)."});
+    if(mode is not null&&(mode is not ("add" or "replace" or "clean")||preview!=true||catalog!=true||(mode=="clean"&&unified!=true)))return Results.BadRequest(new{error="Update mode requires a catalog preview (add, replace, or unified clean)."});
     if(!File.Exists(item.Path))return Results.BadRequest(new{error="Source magazine is unavailable."});
     if(!GuidevaultLibraryIoGate.TryBeginArchiveWrite(out var lease,out var message,allowConcurrentArchiveReads:true)||lease is null)return Results.Conflict(new{error=message});
     // Capture only application services, immutable identifiers and options; never a request or its cancellation token.

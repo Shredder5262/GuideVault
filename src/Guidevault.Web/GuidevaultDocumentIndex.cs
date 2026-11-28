@@ -266,7 +266,7 @@ public static class GuidevaultDocumentIndex
             bool titleOnPage=ContainsTitle(p.Text,item.MagazineTitle);
             if(page==1)
             {
-                var imprint=Regex.Match(p.Text,@"(?im)^([^\r\n]{0,100}"+datePattern+@"[^\r\n]{0,30})$");
+                var imprint=Regex.Match(p.Text,@"(?im)^([^\r\n]{0,100}"+datePattern+@"[^\r\n]{0,30})$",ci);
                 if(imprint.Success&&ContainsTitle(imprint.Value,item.MagazineTitle))
                 {
                     var date=Regex.Match(imprint.Value,datePattern,ci);
@@ -370,6 +370,20 @@ public static class GuidevaultDocumentIndex
             }
             if(page>8 && !creditPage)continue;
             var lines=p.Lines.Where(l=>!string.IsNullOrWhiteSpace(l.Text)).ToList();
+            // OCR may split dotted mastheads (S.W.A.T.) and their subtitle across adjacent lines.
+            // Require the complete known identity in a compact, prominent region, not a substring of arbitrary body text.
+            if(page==1&&titleKey.Length>=4&&p.Height>0)
+            {
+                var top=lines.Where(l=>l.Y<p.Height*.55&&!(l.Confidence is double c&&c<45)).ToArray();
+                for(int j=0;j<top.Length;j++)
+                for(int length=1;length<=3&&j+length<=top.Length;length++)
+                {
+                    var span=top.Skip(j).Take(length).ToArray();
+                    if(span.Max(l=>l.Y+l.Height)-span.Min(l=>l.Y)>p.Height*.18)continue;
+                    var joined=string.Join(" ",span.Select(l=>l.Text.Trim()));
+                    if(Key(joined)==titleKey)Add("magazineTitle",item.MagazineTitle,page,"Printed cover masthead (joined OCR lines)",joined);
+                }
+            }
             var coverDates=page==1?lines.Where(l=>Regex.IsMatch(l.Text,datePattern,ci) && !(l.Confidence is double c && c<45)).ToArray():Array.Empty<Line>();
             for(int i=0;i<lines.Count;i++)
             {
@@ -386,7 +400,7 @@ public static class GuidevaultDocumentIndex
                 if(page==1 && (nearCoverDate || line.Y<p.Height*.22 || line.Y>p.Height*.82))
                 {
                     // A standalone #number near the cover date is a common issue marker, not an article number.
-                    var marker=Regex.Match(text,@"^\s*#\s*(\d{1,4})\s*$",ci);
+                    var marker=Regex.Match(text,@"^\s*(?:#|no\.?|issue\s*(?:no\.?|#)?)\s*(\d{1,4})\s*$",ci);
                     if(!marker.Success && nearCoverDate)marker=Regex.Match(text,datePattern+@"\s*[,–—-]?\s*#\s*(\d{1,4})\s*$",ci);
                     if(marker.Success && nearCoverDate && int.TryParse(marker.Groups[1].Value,out int coverIssue) && coverIssue>0 && coverIssue is not (>=1900 and <=2099))
                         Add("issueNumber",coverIssue.ToString(CultureInfo.InvariantCulture),page,"Issue marker near cover date",text+" / "+string.Join(" / ",coverDates.Take(2).Select(d=>d.Text)));
@@ -1812,7 +1826,8 @@ public static class GuidevaultDocumentIndex
     public static string ContentIntelligenceDirectory(string root, LibraryItem item, string fingerprint) => DirectoryFor(root, item, fingerprint);
     public static async Task<CatalogPlan> CatalogAsync(string root, LibraryItem item, IReadOnlyList<LibraryItem> library, IEnumerable<GuidevaultLaunchBoxGame> games, bool replace, CancellationToken token, string mode="legacy", JsonElement? contentReview=null)
     {
-        bool replaceMode=mode=="replace", addMode=mode=="add";
+        bool cleanMode=contentReview.HasValue&&mode=="clean";
+        bool replaceMode=mode=="replace", addMode=mode=="add"||cleanMode;
         var clock=Stopwatch.StartNew(); var fp=Fingerprint(item);
         var editorial=JsonSerializer.SerializeToElement(await EditorialAsync(root,item,games,token,cachedVisionOnly:contentReview.HasValue),Json);
         var publication=JsonSerializer.SerializeToElement(await PublicationAsync(root,item,library,token,editorialEvidence:contentReview.HasValue?null:editorial),Json);
@@ -1896,8 +1911,8 @@ public static class GuidevaultDocumentIndex
             bool populated=Nonempty(before)||before.ValueKind==JsonValueKind.String&&!string.IsNullOrWhiteSpace(before.GetString());
             // Explicit replacement of an unreviewed record may correct manually entered data.
             // Unified preview may propose changes to Reviewed records; Locked/ManualOnly and field locks remain protected.
-            bool manualProtected=manual&&!replaceMode&&!(appendList&&addMode);
-            bool replacementDisabled=!(appendList&&addMode)&&(addMode&&!emptyPlaceholder||!replace&&!dateEnrichment&&!emptyPlaceholder);
+            bool manualProtected=manual&&!replaceMode&&!(appendList&&addMode)&&!(cleanMode&&field=="summary"&&canReplace);
+            bool replacementDisabled=!(appendList&&addMode)&&!(cleanMode&&field=="summary"&&canReplace)&&(addMode&&!emptyPlaceholder||!replace&&!dateEnrichment&&!emptyPlaceholder);
             if(populated&&(manualProtected||!canReplace||replacementDisabled)){held.Add(field+": existing value retained ("+(manualProtected?"manual edit source":replacementDisabled?"replacement option disabled":"insufficient replacement evidence")+") — "+reason+(contentReview.HasValue?" — Detected: "+after.ToString():""));return;}
             values[field]=value;changes.Add(new(field,before,after,reason));
         }
@@ -2087,14 +2102,25 @@ public static class GuidevaultDocumentIndex
             {
                 ciFeatured=A(discovered,"featuredGames");ciMentions=A(discovered,"mentionedGames");ciPlatforms=A(discovered,"featuredPlatforms");dominant=S(discovered,"primarySystem");
             }
-            // Scan completeness is not proof of editorial completeness. Keep existing list entries even in replace mode.
+            string JoinCoverage(IEnumerable<string> list){var a=list.ToArray();return a.Length<=1?string.Join("",a):string.Join(", ",a.Take(a.Length-1))+(a.Length>2?", and ":" and ")+a[^1];}
+            // Clean & Merge removes only explicitly recognized generic pollution, not unknown game titles.
+            // A partial scan is never sufficient evidence to delete a real existing title or platform.
+            bool GenericGameTag(string v)=>Regex.IsMatch(v.Trim(),@"^(?:magazine|video game magazines?|gaming magazines?|game tips|tips and tricks|cheats|walkthroughs|multi[ -]?platform|gaming|video games)$",RegexOptions.IgnoreCase);
+            bool BroadPlatform(string v)=>Regex.IsMatch(v.Trim(),@"^(?:arcade|console|computer|consoles|computers|multi[ -]?platform)$",RegexOptions.IgnoreCase);
+            bool GenericDepartment(string v)=>Regex.IsMatch(v.Trim(),@"^(?:review|reviews|feature|features|reference|contents reference|gameplay assistance|game heading reference)$",RegexOptions.IgnoreCase);
             void CiList(string field,IEnumerable<string> list,string reason)
             {
-                var prior=A(current,field);var combined=prior.Concat(list).Where(Meaningful).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-                if(combined.Length>0)Offer(field,combined,reason,appendList:true);
+                var prior=A(current,field);var incoming=list.Where(Meaningful).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+                var retained=prior.Where(v=>!cleanMode||!(field is "featuredGames" or "mentionedGames" ? GenericGameTag(v) : field=="specialFeatures" ? GenericDepartment(v) : false)).ToArray();
+                // Broad platform categories may be real coverage (arcade/computer), so do not remove them automatically.
+                // Preserve them unless the user explicitly selects a full replacement elsewhere.
+                var combined=retained.Concat(incoming).Where(Meaningful).DistinctBy(v=>ListKey(field,v),StringComparer.OrdinalIgnoreCase).ToArray();
+                var removed=prior.Where(v=>!combined.Contains(v,StringComparer.OrdinalIgnoreCase)).ToArray();
+                if(combined.Length>0)Offer(field,combined,reason+(cleanMode&&removed.Length>0?" — Clean & Merge removes: "+string.Join(", ",removed):""),appendList:true);
+                if(field=="featuredPlatforms"&&cleanMode&&incoming.Length>0&&prior.Any(BroadPlatform))held.Add(field+": broad platform categories retained; verify whether arcade/computer coverage is actually present before removing them.");
             }
-            CiList("featuredGames",ciFeatured,"Content Intelligence substantive game coverage; partial discovery, existing entries retained");
-            CiList("mentionedGames",ciMentions,"Content Intelligence reference-only titles; existing entries retained");
+            CiList("featuredGames",ciFeatured,"Content Intelligence substantive game coverage; partial discovery, valid existing titles retained");
+            CiList("mentionedGames",ciMentions,"Content Intelligence reference-only titles; valid existing entries retained");
             CiList("featuredPlatforms",ciPlatforms,"Content Intelligence supported editorial platforms");
             if(Meaningful(dominant))
             {
@@ -2102,33 +2128,75 @@ public static class GuidevaultDocumentIndex
                 if(!conflicting.Contains("platformFocus"))Offer("platformFocus",dominant,"Content Intelligence distinct supported game counts; ambiguous ports do not vote");
             }
             var nav=ciReport.GetProperty("navigation_leads").EnumerateArray().Select(n=>S(n,"heading")).Where(Meaningful).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-            if(nav.Length>0)
-            {
-                values.Remove("specialFeatures");changes.RemoveAll(c=>c.Field=="specialFeatures");
-                CiList("specialFeatures",departments.Concat(nav),"Indexed department evidence and Content Intelligence section headings");
-            }
+            // Only named department headings from editorial evidence, not generic coverage labels or game names.
+            values.Remove("specialFeatures");changes.RemoveAll(c=>c.Field=="specialFeatures");held.RemoveAll(h=>h.StartsWith("specialFeatures:",StringComparison.Ordinal));
+            var namedDepartments=departments.Concat(mainRanges.Where(g=>g.GetProperty("department").GetBoolean()).Select(g=>S(g,"printedTitle")))
+                .Select(CleanDepartment).Where(v=>Meaningful(v)&&!GenericDepartment(v)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            CiList("specialFeatures",namedDepartments,"Named departments from indexed editorial evidence");
+            if(namedDepartments.Length==0&&nav.Length>0)held.Add("specialFeatures: navigation headings are available under Sections; no named department independently validated.");
             if(ciFeatured.Length>0)
             {
                 var title=values.TryGetValue("magazineTitle",out var tv)?tv.ToString():item.MagazineTitle;
                 if(!Meaningful(title))title=item.Title;
-                var summary=title+" magazine issue"+(Meaningful(dominant)?" with "+dominant+" coverage":"")+". Identified game coverage includes "+string.Join(", ",ciFeatured.Take(10))+".";
-                if(departments.Length>0)summary+=" Sections include "+string.Join(", ",departments.Take(6))+".";
-                Offer("summary",summary,"Summary of Content Intelligence findings; review before applying");
+                var kindsSeen=supportedGames.SelectMany(g=>g.GetProperty("evidence").EnumerateArray()).Select(e=>S(e,"content_kind")).ToArray();
+                var topics=new List<string>();
+                void Topic(string pattern,string name){if(kindsSeen.Any(k=>Regex.IsMatch(k,pattern,RegexOptions.IgnoreCase)))topics.Add(name);}
+                Topic(@"^Game review","reviews");Topic(@"preview","previews");Topic(@"tips|gameplay assistance","gameplay tips");Topic(@"cheat|secret","cheats and secrets");Topic(@"password","passwords");Topic(@"walkthrough","walkthroughs");Topic(@"strategy|boss guide|level guide","strategies and guides");Topic(@"map","maps");Topic(@"interview","interviews");Topic(@"game feature|spotlight|profile","game features");
+                // Do not use a conflicting date as a verified issue date; the issue label is the current catalog identity.
+                string issueLabel=Meaningful(item.IssueNumber)?"issue "+item.IssueNumber+" of ":"issue of ";
+                string yearLabel=Meaningful(item.Year)?item.Year+" ":"";
+                string focus=ciPlatforms.Length>1?"multi-platform":Meaningful(dominant)?dominant: "video game";
+                string summary="The "+yearLabel+issueLabel+title+" contains "+(topics.Count>0?JoinCoverage(topics):"game coverage")+".";
+                if(Meaningful(item.LanguageTag))summary+=" Catalog language: "+item.LanguageTag+".";
+                if(Meaningful(item.Publisher))summary+=" Catalog publisher: "+item.Publisher+".";
+                if(ciPlatforms.Length>0)summary+=" Identified "+focus+" coverage includes "+JoinCoverage(ciPlatforms.Take(10))+".";
+                summary+=" Games covered include "+JoinCoverage(ciFeatured.Take(10))+".";
+                if(namedDepartments.Length>0)summary+=" Sections include "+JoinCoverage(namedDepartments.Take(6))+".";
+                Offer("summary",summary,"Issue-specific summary from identified coverage and existing catalog identity; review before applying",true);
             }
             // A physical total needs independent printed evidence. Folios and image counts are not totals.
             var dir=DirectoryFor(root,item,fp);var manifest=await ReadManifest(dir,fp,token)??throw new InvalidOperationException("Index unavailable.");
             var totals=new List<(int Count,int Page)>();
+            var folios=new List<(int Printed,int Digital)>();
+            var printedDepartments=new List<string>();
             for(int page=1;page<=manifest.TotalPages;page++)
             {
                 token.ThrowIfCancellationRequested();var record=await ReadPage(dir,page,token);if(record is null)continue;
+                var footerNumbers=new HashSet<int>();
+                var bodyHeights=record.Lines.Where(l=>l.Height>0&&EditorialTokens(l.Text).Length>=5).Select(l=>l.Height).OrderBy(h=>h).ToArray();
+                var medianHeight=bodyHeights.Length>0?bodyHeights[bodyHeights.Length/2]:0;
                 foreach(var line in record.Lines)
                 {
+                    if(record.Height>0&&medianHeight>0&&line.Y<record.Height*.45&&line.Height>=medianHeight*1.35&&!(line.Confidence is double hc&&hc<55))
+                    {
+                        var heading=CleanDepartment(line.Text);
+                        if(Regex.IsMatch(heading,@"^(?:(?:Nintendo|NES|SNES|Super Nintendo|Genesis|Sega Genesis|Game Boy|Game Gear|Master System|TurboGrafx[ -]16|Arcade|Computer)\s+(?:tips|tactics|cheats|passwords|news|reviews|previews)|(?:game|software|title)\s+(?:index|directory|checklist)|(?:reader|readers|expert|player)\s+(?:tips|questions|mailbag)|tips\s*(?:&|and)\s*(?:tricks|tactics)|secret weapons and tactics)$",RegexOptions.IgnoreCase))printedDepartments.Add(heading);
+                    }
+                    // Footer folios must be short standalone numbers or carry the publication/date identity.
+                    if(record.Height>0&&line.Y>=record.Height*.89&&line.Text.Length<=100&&!(line.Confidence is double c&&c<55))
+                    {
+                        var folio=Regex.Match(line.Text,@"^\s*(\d{1,4})\s*$");
+                        if(!folio.Success&&ContainsTitle(line.Text,item.MagazineTitle))folio=Regex.Match(line.Text,@"^\s*(\d{1,4})\s*[|. –—]+|[|. –—]+(\d{1,4})\s*$");
+                        if(folio.Success&&int.TryParse(folio.Groups[1].Success?folio.Groups[1].Value:folio.Groups[2].Value,out var printed)&&printed>0&&printed<=manifest.TotalPages*2+8)footerNumbers.Add(printed);
+                    }
                     var m=Regex.Match(line.Text,@"^\s*(?:this (?:issue|magazine) (?:contains|has)\s+(?=\d{1,4}\s+pages\b)|(?:total|printed|publication) pages\s*[:=]\s*)(\d{1,4})(?:\s+pages)?\s*[.!]?\s*$",RegexOptions.IgnoreCase);
                     if(m.Success&&int.TryParse(m.Groups[1].Value,out var n)&&n>0)totals.Add((n,page));
                 }
+                if(footerNumbers.Count==1)folios.Add((footerNumbers.Single(),page));
+            }
+            if(printedDepartments.Count>0)
+            {
+                values.Remove("specialFeatures");changes.RemoveAll(c=>c.Field=="specialFeatures");held.RemoveAll(h=>h.StartsWith("specialFeatures:",StringComparison.Ordinal));
+                CiList("specialFeatures",namedDepartments.Concat(printedDepartments),"Printed named department headings from layout and editorial evidence");
             }
             if(totals.Select(t=>t.Count).Distinct().Count()==1)Offer("pageCount",totals[0].Count,"Explicit printed total, digital page "+totals[0].Page);
-            else held.Add("pageCount: physical total not established; "+manifest.TotalPages+" digital images/pages indexed. Existing metadata retained; verify printed pagination manually.");
+            else
+            {
+                var anchors=folios.GroupBy(f=>f.Digital-f.Printed).OrderByDescending(g=>g.Count()).FirstOrDefault();
+                if(totals.Count==0&&anchors is not null&&anchors.Count()>=4&&anchors.Max(f=>f.Digital)-anchors.Min(f=>f.Digital)>=6&&anchors.Any(f=>f.Digital==manifest.TotalPages)&&anchors.Count()>=folios.Count*.8)
+                    Offer("pageCount",anchors.Max(f=>f.Printed),"Inferred from final printed folio and "+anchors.Count()+" consistent footer anchors; verify physical total including covers before approving");
+                else held.Add("pageCount: physical total not established; "+manifest.TotalPages+" digital images/pages indexed."+(anchors is not null&&anchors.Count()>=3?" Last consistent printed folio: "+anchors.Max(f=>f.Printed)+" (digital page "+anchors.Max(f=>f.Digital)+"); not a verified total.":"")+" Existing metadata retained; verify printed pagination manually.");
+            }
         }
         if(Fingerprint(item)!=fp)throw new InvalidOperationException("Source changed during cataloging. Re-index first.");
         // Enforce alias locks too, using the existing metadata store filter. Report any removed change.
@@ -2136,8 +2204,8 @@ public static class GuidevaultDocumentIndex
         update=MetadataLockHelper.FilterLockedFields(update,item.MetadataLocks);
         var filtered=JsonSerializer.SerializeToElement(update,Json);
         foreach(var c in changes.Where(c=>!filtered.TryGetProperty(c.Field,out var v)||v.ValueKind==JsonValueKind.Null).ToArray()){changes.Remove(c);held.Add(c.Field+": protected by field alias lock");}
-        if(changes.Count>0&&!manual)update=update with{MetadataSource=contentReview.HasValue?"Content Intelligence v5.5":"Magazine document index v8.0 Phase 5.5"};
-        return new CatalogPlan(contentReview.HasValue?"content-intelligence-v5.5":"v8.0-phase5.5",fp,update,changes,held,publication,editorial,Math.Round(clock.Elapsed.TotalSeconds,2),mode);
+        if(changes.Count>0&&!manual)update=update with{MetadataSource=contentReview.HasValue?"Content Intelligence v5.6":"Magazine document index v8.0 Phase 5.5"};
+        return new CatalogPlan(contentReview.HasValue?"content-intelligence-v5.6":"v8.0-phase5.5",fp,update,changes,held,publication,editorial,Math.Round(clock.Elapsed.TotalSeconds,2),mode);
     }
     public static async Task SaveCatalogReportAsync(string root,LibraryItem item,CatalogPlan plan,CancellationToken token)
     {
@@ -2148,7 +2216,7 @@ public static class GuidevaultDocumentIndex
     public static async Task<CatalogPlan?> LatestUnifiedCatalogAsync(string root,LibraryItem item,CancellationToken token)
     {
         var fp=Fingerprint(item);var plan=await Read<CatalogPlan>(Path.Combine(DirectoryFor(root,item,fp),"catalog-report.json"),token);
-        return plan is not null&&plan.Fingerprint==fp&&plan.Revision=="content-intelligence-v5.5"?plan:null;
+        return plan is not null&&plan.Fingerprint==fp&&(plan.Revision is "content-intelligence-v5.5" or "content-intelligence-v5.6")?plan:null;
     }
 
     // Phase 4.2: bounded server-owned jobs. Saved page records remain the durable resume checkpoint.
@@ -2234,7 +2302,7 @@ public static class GuidevaultDocumentIndex
     public static CatalogPlan SelectCatalogChanges(CatalogPlan plan,string[] fields,LibraryItem item)
     {
         var recordStatus=MetadataStatusHelper.Normalize(item.MetadataStatus);
-        if(recordStatus is MetadataStatusHelper.Locked or MetadataStatusHelper.ManualOnly || (recordStatus==MetadataStatusHelper.Reviewed&&plan.Revision!="content-intelligence-v5.5"))throw new InvalidOperationException("Magazine metadata is protected. Scan again after changing review status.");
+        if(recordStatus is MetadataStatusHelper.Locked or MetadataStatusHelper.ManualOnly || (recordStatus==MetadataStatusHelper.Reviewed&&plan.Revision!="content-intelligence-v5.6"))throw new InvalidOperationException("Magazine metadata is protected. Scan again after changing review status.");
         var wanted=fields.ToHashSet(StringComparer.Ordinal);
         var changes=plan.Changes.Where(c=>wanted.Contains(c.Field)).ToList();
         if(changes.Count==0||changes.Count!=wanted.Count)throw new InvalidOperationException("Selection is not part of this scan preview.");
