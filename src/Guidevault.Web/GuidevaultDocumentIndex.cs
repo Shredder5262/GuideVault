@@ -1824,30 +1824,54 @@ public static class GuidevaultDocumentIndex
     public static string CatalogFingerprint(LibraryItem item) => Fingerprint(item);
     public static string ContentIntelligenceKey(LibraryItem item) => Hash(item.Id) + "/" + Fingerprint(item);
     public static string ContentIntelligenceDirectory(string root, LibraryItem item, string fingerprint) => DirectoryFor(root, item, fingerprint);
-    // Original cover recognition runs only after the existing game scan, with time reserved
-    // for the normal preview. It is optional, read-only and never downloads model weights.
-    private static async Task<(JsonElement Publication,string Diagnostic)> OriginalPublicationAsync(string root,LibraryItem item,JsonElement publication,CancellationToken token)
+    // Read the original cover before the game scan, once per document fingerprint.
+    // Persist the evidence independently so a resumed index/game job does not repeat it.
+    private sealed record OriginalPublicationCache(JsonElement Result);
+    private static string OriginalPublicationPath(string root,LibraryItem item,string fp)=>Path.Combine(DirectoryFor(root,item,fp),"publication-evidence-v13.json");
+    private static async Task<string> PrepareOriginalPublicationAsync(string root,LibraryItem item,string fp,CancellationToken token)
     {
-        if(Path.GetExtension(item.Path).ToLowerInvariant() is not (".cbz" or ".zip"))return (publication,"Original-image publication stage: unsupported archive format; existing indexed evidence retained.");
+        if(Path.GetExtension(item.Path).ToLowerInvariant() is not (".cbz" or ".zip"))return "unsupported archive format";
         const string python="/opt/guidevault-vision/bin/python", script="/opt/guidevault-vision/publication_metadata.py";
-        if(!File.Exists(python)||!File.Exists(script))return (publication,"Original-image publication stage: runtime unavailable; existing indexed evidence retained.");
+        if(!File.Exists(python)||!File.Exists(script))return "runtime unavailable";
+        var path=OriginalPublicationPath(root,item,fp);
+        if(await Read<OriginalPublicationCache>(path,token) is not null)return "cached original-image evidence";
         int budget;
         lock(JobLock)
         {
-            if(!Jobs.TryGetValue(item.Id,out var j)||!j.Unified||j.State!="running")return (publication,"Original-image publication stage: no active unified deadline.");
-            budget=Math.Min(65,(int)(120-(DateTimeOffset.UtcNow-j.Started).TotalSeconds)-12);
+            if(!Jobs.TryGetValue(item.Id,out var j)||!j.Unified||j.State!="running")return "no active unified deadline";
+            budget=Math.Min(56,(int)(120-(DateTimeOffset.UtcNow-j.Started).TotalSeconds)-15);
         }
-        if(budget<30)return (publication,"Original-image publication stage: insufficient remaining job budget; existing indexed evidence retained.");
+        if(budget<42)return "insufficient time for original-image recognition";
         SetUnifiedStage(item.Id,"metadata","Reading original cover and publication credits");
         try
         {
-            var text=await Run(python,[script,item.Path,"--budget",(budget-2).ToString(CultureInfo.InvariantCulture)],token,budget);
-            using var doc=JsonDocument.Parse(text); var result=doc.RootElement;
+            var text=await Run(python,[script,item.Path,"--budget",(budget-3).ToString(CultureInfo.InvariantCulture)],token,budget);
+            using var doc=JsonDocument.Parse(text);var result=doc.RootElement;
+            if(!result.TryGetProperty("fields",out var fields)||fields.ValueKind!=JsonValueKind.Object)throw new InvalidOperationException("Missing publication fields.");
+            if(Fingerprint(item)!=fp)throw new InvalidOperationException("Source changed during publication recognition.");
+            await Write(path,new OriginalPublicationCache(result.Clone()),token);
+            return result.GetProperty("semantic_status").GetString()??"OCR evidence ready";
+        }
+        catch(Exception ex) when(ex is not OperationCanceledException)
+        {return "failed: "+ex.Message[..Math.Min(300,ex.Message.Length)];}
+    }
+    private static async Task<(JsonElement Publication,string Diagnostic)> OriginalPublicationAsync(string root,LibraryItem item,JsonElement publication,CancellationToken token)
+    {
+        try
+        {
+            var cached=await Read<OriginalPublicationCache>(OriginalPublicationPath(root,item,Fingerprint(item)),token);
+            if(cached is null)
+            {
+                string status;
+                lock(JobLock)status=Jobs.TryGetValue(item.Id,out var j)?j.PublicationStatus:"no active unified job";
+                return (publication,"Original-image publication stage: "+status+"; indexed evidence retained.");
+            }
+            var result=cached.Result;
             var found=result.GetProperty("fields");
             var node=System.Text.Json.Nodes.JsonNode.Parse(publication.GetRawText())!.AsObject();
             var fields=node["fields"]!.AsArray();
             // Scope: identity and credits only. Editorial/game evidence stays untouched.
-            var mapping=new Dictionary<string,string>{{"magazineTitle","publication_title"},{"issueNumber","issue_number"},{"coverDate","cover_date"},{"year","publication_year"},{"volume","volume"},{"publisher","publisher"},{"writer","editor"}};
+            var mapping=new Dictionary<string,string>{{"magazineTitle","publication_title"},{"issueNumber","issue_number"},{"coverDate","cover_date"},{"year","publication_year"},{"volume","volume"},{"publisher","publisher"},{"writer","editor"},{"publicationDate","publication_date"},{"barcodeUpcIssn","issn"},{"region","country"},{"languageTag","language"},{"magazineCategory","magazine_category"}};
             foreach(var entry in fields)
             {
                 var f=entry!.AsObject(); var name=f["field"]!.GetValue<string>();
@@ -1861,6 +1885,9 @@ public static class GuidevaultDocumentIndex
                 // still pass normal mode, lock, manual-source and preview checks.
                 if(valid)
                 {
+                    // A shortened masthead or imprint is not a safe replacement for a fuller current name.
+                    var existing=f["current"]?.GetValue<string>()??"";
+                    if((name is "magazineTitle" or "publisher")&&Key(existing).Length>Key(val).Length&&Key(existing).Contains(Key(val),StringComparison.Ordinal))status="candidate";
                     var candidate=new {value=val,evidence,support=status=="detected"?"Direct or reviewed":"Original-image review candidate"};
                     f["candidates"]=JsonSerializer.SerializeToNode(new[]{candidate},Json);
                     f["status"]=status=="detected"?(EvidenceKey(name,f["current"]?.GetValue<string>())==EvidenceKey(name,val)?"Matches current":"Original image evidence"):"Review candidate";
@@ -2307,6 +2334,7 @@ public static class GuidevaultDocumentIndex
         public Dictionary<int,string> Failed { get; } = new();
         public HashSet<int> Recovered { get; } = new();
         public int[] Missing { get; set; } = [];
+        public string PublicationStatus { get; set; } = "not started";
         public object? Report { get; set; }
         public Func<string[],object>? ApplyPreview { get; set; }
         public string[]? AppliedFields { get; set; }
@@ -2452,6 +2480,12 @@ public static class GuidevaultDocumentIndex
                     if(Fingerprint(item)!=fp)throw new InvalidOperationException("Source changed during indexing; cataloging cancelled.");
                     if(complete&&catalog&&saveCatalog is not null)
                     {
+                        if(j.Unified)
+                        {
+                            var publicationStatus=await PrepareOriginalPublicationAsync(root,item,fp,token);
+                            lock(JobLock)j.PublicationStatus=publicationStatus;
+                            logger.LogInformation("Original-image publication stage: {Status} for {Item}",publicationStatus,item.Id);
+                        }
                         lock(JobLock){j.Phase="analysis";j.Message=j.Unified?"Analyzing game coverage":"Analyzing magazine metadata";}
                         var report=await saveCatalog(token);lock(JobLock){if(j.ApplyPreview is not null)token.ThrowIfCancellationRequested();j.Report=report;}
                     }

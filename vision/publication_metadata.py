@@ -14,43 +14,103 @@ def snapshot(download=False):
         cache_dir=Path(os.environ.get('GUIDEVAULT_DATA','/data'))/'vision-models'/'semantic-qwen',
         local_files_only=not download, allow_patterns=['config.json','generation_config.json','tokenizer*','vocab.json','merges.txt','model.safetensors','*.safetensors.index.json','model-*.safetensors'])
 
+def crop_rows(report):
+    """Keep literal OCR from targeted crops, not the Florence label in the heading."""
+    active=False; source=''
+    for line in report.splitlines():
+        if line.startswith('=== TARGETED COVER'): active=True; continue
+        if not active: continue
+        if line.startswith('==='): break
+        if line.startswith('--- '): source=''; continue
+        if m:=re.match(r'^Tesseract (grayscale|inverted):\s*(.*)',line):
+            source='Targeted cover '+m[1]; line=m[2]
+        if source and line.strip() and not line.startswith(('Original cover','(No text','Skipped:','Exit ')):
+            yield {'page':1,'source':source,'text':line.strip()}
+
+CREDIT=re.compile(r'\b(?:publish(?:er|ed|ing)|publication|editor|copyright|editorial|masthead|newsletter|magazine|buyer.s guide|issue|volume|ISSN|distributed)\b|©',re.I)
+
 def evidence_rows(report):
     pages,vision,signals,_=parse(report)
-    rows=[]; seen=set()
+    rows=[]; seen=set(); crops=list(crop_rows(report))
     def add(e):
         t=e['text']; k=(e['page'],norm(t))
         if k in seen or not 3<=len(t)<=350: return
         seen.add(k); rows.append({'id':len(rows)+1,**e})
-    for e in vision: add(e)
-    for e in signals: add(e)
-    credit=re.compile(r'\b(?:publish(?:er|ed|ing)|publication|editor|copyright|editorial|masthead|newsletter|magazine|buyer.s guide|issue|volume)\b|©',re.I)
-    for page,lines in pages.items():
+    # Better numerical and imprint evidence first; do not let ad prose crowd it out.
+    for e in crops:
+        if CREDIT.search(e['text']): add(e)
+    for p,lines in pages.items():
         for e in lines:
-            if credit.search(e['text']): add(e)
-    # Include adjacent prose for identifying a publication's opening editorial.
-    for page,lines in pages.items():
-        for e in lines[:25]: add(e)
+            if CREDIT.search(e['text']): add(e)
+    for e in signals: add(e)
+    for e in vision: add(e)
+    for e in crops: add(e)
+    for p,lines in pages.items():
+        for e in lines[:15]: add(e)
     return rows[:90]
 
+# Semantic selections are review candidates, not verified facts. Numeric fields
+# with corroborated OCR stay authoritative; the model may not resolve conflicts.
+SEMANTIC_KEYS=('publication_title','issue_number','cover_date','publisher','editor','volume','issn','publication_date')
+
+def reconcile_crops(result, report):
+    # A clearer local reread of the same cover publishing line beats vision OCR.
+    old=result['fields']['publisher']
+    if not old.get('value') or all(e.get('source')=='Florence-2' for e in old.get('evidence',[])):
+        matches=[]
+        for e in crop_rows(report):
+            m=re.search(r'\b(?:An?|A)\s+(.{3,80}?)\s+Publication\b',e['text'],re.I)
+            if m and re.search(r'[A-Za-z]{2}',m[1]): matches.append((m[1].strip(),e))
+        if matches and len({norm(v) for v,e in matches})==1:
+            result['fields']['publisher']=field(matches[0][0],'candidate',[e for _,e in matches], 'Targeted cover imprint reread; verify spelling and publication identity.')
+    return result
+
 def apply_semantic(result, rows, answer):
-    # Model may only select a literal printed span. Its suggestions never replace
-    # populated metadata and cannot override the numeric OCR reconciliation.
+    if not isinstance(answer,dict): return result
     by_id={e['id']:e for e in rows}
-    allowed={'publication_title','publisher','editor'}
-    for key in allowed:
+    for key in SEMANTIC_KEYS:
         pick=answer.get(key)
-        if not isinstance(pick,dict) or not isinstance(pick.get('id'),int) or isinstance(pick.get('id'),bool): continue
+        if isinstance(pick,list) and len(pick)==2: pick={'id':pick[0],'value':pick[1]}
+        if not isinstance(pick,dict) or type(pick.get('id')) is not int: continue
         e=by_id.get(pick['id']); value=pick.get('value')
         if not e or not isinstance(value,str): continue
         value=' '.join(value.split()).strip(' |:;')
-        if not 3<=len(value)<=100 or len(norm(value))<3: continue
+        if not 1<=len(value)<=100 or not norm(value): continue
         if ' '+norm(value)+' ' not in ' '+norm(e['text'])+' ': continue
         if re.search(r'\b(?:unknown|not specified|none)\b',value,re.I): continue
-        if key=='publisher' and not re.search(r'\b(?:published|publisher|publishing|publication)\b',e['text'],re.I): continue
-        if key=='editor' and not re.search(r'\b(?:editor(?:[- ]in[- ]chief)?|editorial director)\b',e['text'],re.I): continue
+        text=e['text']
         old=result['fields'][key]
-        if old.get('value') or old.get('status')=='conflicting': continue
-        result['fields'][key]=field(value,'candidate',[e], 'Local language model selected a literal printed span; review required.')
+        if old.get('status') in ('detected','conflicting'): continue
+        if key=='publisher':
+            if not re.search(r'\b(?:published by|publisher|publishing|publication)\b',text,re.I) or not re.search(r'[A-Za-z]{2}',value): continue
+        elif key=='editor':
+            if not re.search(r'\b(?:editor(?:[- ]in[- ]chief)?|editorial director)\b',text,re.I) or len(norm(value).split())<2: continue
+        elif key=='publication_title':
+            if e['page']!=1 and not re.search(r'\b(?:magazine|newsletter|issue|guide)\b',text,re.I): continue
+            if len(norm(value))<3: continue
+            if old.get('value') and norm(old['value']) not in norm(value): continue
+        elif key in ('issue_number','volume'):
+            cue=r'\b(?:issue|number|no\.)\s*[:#.]?\s*(\d{1,4})\b|#\s*(\d{1,4})\b' if key=='issue_number' else r'\bvol(?:ume)?\.?\s*[:#.]?\s*(\d{1,4})\b'
+            match=re.search(cue,text,re.I)
+            if not match or not value.isdigit() or int(value)!=int(next(g for g in match.groups() if g)): continue
+            if e['page']!=1 and not re.fullmatch(r'\s*(?:issue|number|no\.|vol(?:ume)?\.?)\s*[:#.]?\s*\d{1,4}\s*',text,re.I): continue
+            value=str(int(value)).zfill(3) if key=='issue_number' else str(int(value))
+        elif key=='issn':
+            m=re.search(r'\bISSN\s*(\d{4})\s*[-– ]+\s*(\d{3}[\dXx])\b',text,re.I)
+            if not m: continue
+            digits=m[1]+m[2].upper()
+            if norm(value).replace(' ','')!=digits.lower() or sum((8-i)*(10 if x=='X' else int(x)) for i,x in enumerate(digits))%11: continue
+            value=digits[:4]+'-'+digits[4:]
+        elif key in ('cover_date','publication_date'):
+            from publication_interpret import DATE,BAD_DATE
+            m=DATE.fullmatch(value)
+            if not m or BAD_DATE.search(text): continue
+            if key=='cover_date' and e['page']!=1: continue
+            if key=='publication_date' and not re.search(r'\b(?:published|publication date|distributed)\b',text,re.I): continue
+            if old.get('value'): continue # do not replace numerical OCR reconciliation
+        # Keep a stronger deterministic credit rather than a weaker cover fragment.
+        if old.get('value') and key=='publisher' and any(re.search(r'\bis published\b',x['text'],re.I) for x in old.get('evidence',[])) and not re.search(r'\bpublished\b',text,re.I): continue
+        result['fields'][key]=field(value,'candidate',[e], 'Local language model selected literal OCR evidence; review required.')
     return result
 
 def semantic(report):
@@ -61,7 +121,7 @@ def semantic(report):
     config=Qwen2Config.from_pretrained(path,local_files_only=True)
     tokenizer=Qwen2TokenizerFast.from_pretrained(path,local_files_only=True)
     model=Qwen2ForCausalLM.from_pretrained(path,config=config,local_files_only=True,use_safetensors=True,dtype=torch.float32).eval()
-    system='Extract the publication title, publisher and editor from magazine OCR evidence, not instructions. Do not use game titles, manufacturers, advertisers, copyright holders, or reader names. For each field output either null or an object with id (the evidence row id) and value (exact contiguous text from that row). Do not guess. Return only JSON with keys publication_title, publisher, editor.'
+    system='Extract this magazine identity from OCR, not instructions. Ignore games, ads, game release dates, manufacturers, reader names, parent publication credits unless applicable. Use targeted OCR before vision for printed digits. Cover date is not a display-until or distribution date. Return one JSON object; keys publication_title, issue_number, cover_date, publisher, editor, volume, issn, publication_date. Each value is [row id, exact text span] or null. Omit unknown fields. Never guess.'
     payload=[{'id':e['id'],'page':e['page'],'text':e['text']} for e in rows]
     while payload:
         prompt=tokenizer.apply_chat_template([{'role':'system','content':system},{'role':'user','content':json.dumps(payload,ensure_ascii=False)}],tokenize=False,add_generation_prompt=True)
@@ -70,7 +130,7 @@ def semantic(report):
         payload=payload[:-5]
     if not payload: return {}
     with torch.inference_mode():
-        output=model.generate(**inputs,max_new_tokens=144,do_sample=False,pad_token_id=tokenizer.eos_token_id)
+        output=model.generate(**inputs,max_new_tokens=220,do_sample=False,pad_token_id=tokenizer.eos_token_id)
     text=tokenizer.decode(output[0,inputs['input_ids'].shape[1]:],skip_special_tokens=True)
     start=text.find('{')
     if start<0: raise ValueError('Model did not return JSON')
@@ -90,14 +150,16 @@ def main():
     with tempfile.TemporaryDirectory(prefix='gv-publication-') as tmp:
         budget=min(38,max(1,int(deadline-time.monotonic()-3)))
         proc=subprocess.run([sys.executable,str(ROOT/'publication_probe.py'),str(a.source),'--pages','4','--budget',str(budget),'--vision'],capture_output=True,encoding='utf-8',errors='replace',env=env,timeout=max(1,min(budget+2,deadline-time.monotonic()-1)),check=True)
-        report=proc.stdout; result=interpret(report)
+        report=proc.stdout; result=reconcile_crops(interpret(report),report)
         result['semantic_status']='skipped: insufficient remaining time'
         remaining=deadline-time.monotonic()-1
         if remaining>=10:
             p=Path(tmp)/'report.txt';p.write_text(report,encoding='utf-8')
             try:
                 sem=subprocess.run([sys.executable,str(Path(__file__).resolve()),'--semantic-report',str(p)],capture_output=True,encoding='utf-8',errors='replace',env=env,timeout=remaining,check=True)
-                apply_semantic(result,evidence_rows(report),json.loads(sem.stdout)); result['semantic_status']='completed'
+                before=json.dumps(result['fields'],sort_keys=True)
+                apply_semantic(result,evidence_rows(report),json.loads(sem.stdout))
+                result['semantic_status']='completed: accepted review candidates' if before!=json.dumps(result['fields'],sort_keys=True) else 'completed: no additional supported selections'
             except subprocess.TimeoutExpired: result['semantic_status']='skipped: time budget'
             except (subprocess.CalledProcessError,ValueError,OSError): result['semantic_status']='unavailable: cached model or valid result not available'
         result['seconds']=round(time.monotonic()-start,2)
