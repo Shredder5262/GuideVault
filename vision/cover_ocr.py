@@ -212,4 +212,11 @@ def scan_region(image, limit):
     # excluding the single decoder start token, and conservatively flag the cap.
     return regions, ids.shape[-1] - 1 >= limit
 
-print(json.dumps(dispatch(sys.argv[1:], recognize)))
+if sys.argv[1:2] == ["--stream-batch"]:
+    if len(sys.argv)<3: raise ValueError("Batch requires at least one image.")
+    for i,path in enumerate(sys.argv[2:]):
+        try: result=recognize(path,deep=False)
+        except Exception as exc: result={"error":str(exc)[:500]}
+        print(json.dumps({"index":i,"result":result}),flush=True)
+else:
+    print(json.dumps(dispatch(sys.argv[1:], recognize)))

@@ -138,11 +138,12 @@ internal static class GuidevaultContentIntelligence
         {
             while(await process.StandardOutput.ReadLineAsync() is string line)
             {
-                var match=System.Text.RegularExpressions.Regex.Match(line,@"^(\d+)/(\d+) (pages scanned|page \d+:)");
+                var match=System.Text.RegularExpressions.Regex.Match(line,@"^(\d+)/(\d+) (pages scanned|page \d+:|article crops:)");
                 if(match.Success&&int.TryParse(match.Groups[1].Value,out var done)&&int.TryParse(match.Groups[2].Value,out var total))
                 {
+                    var article=match.Groups[3].Value=="article crops:";
                     var crops=match.Groups[3].Value.StartsWith("page ",StringComparison.Ordinal);
-                    progress?.Invoke(crops?"targeted-ocr":"content",crops?"Recovering missing headings":"Scanning indexed game titles",done,total);
+                    progress?.Invoke(article?"article-vision":crops?"targeted-ocr":"content",article?"Examining unresolved article regions":crops?"Recovering missing headings":"Scanning indexed game titles",done,total);
                 }
                 else if(line.StartsWith("Rail retry:",StringComparison.Ordinal)||line.StartsWith("Visual stage:",StringComparison.Ordinal))progress?.Invoke("classification","Resolving recovered headings and coverage",0,0);
                 else if(line.StartsWith("Magazine review:",StringComparison.Ordinal))progress?.Invoke("classification","Preparing game review results",0,0);

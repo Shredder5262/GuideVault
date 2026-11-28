@@ -3,7 +3,7 @@
 import argparse, json, os, re, sys, time, tempfile, unicodedata, statistics
 from collections import Counter, defaultdict
 from pathlib import Path
-REV = 'content-intelligence-v5.7-independent-coverage-review'
+REV = 'content-intelligence-v5.8-targeted-article-vision'
 DATA = Path(os.environ.get("GUIDEVAULT_DATA", "/data"))
 def read(p):
     return json.loads(p.read_text(encoding='utf-8-sig'))
@@ -344,6 +344,8 @@ def projected_headings(p):
 def title_line_match(key,line):
     ts=tokens(line); ks=key.split()
     if ts==ks: return True
+    m=re.fullmatch(r'\s*(.*?)\s*\(([^()]+)\)\s*[.™® ]*',region_text(line))
+    if m and region_key(m.group(1))==key and region_key(m.group(2)) in PLATFORM_HEADINGS: return True
     # Strip a page locator only with explicit leader dots, avoiding sequel numerals.
     m=re.match(r'^(.*?)\.{2,}\s*([0-9]+(?:\s*[,–-]\s*[0-9]+)*)\s*$',line)
     return bool(m and tokens(m.group(1))==ks)
@@ -429,6 +431,8 @@ def consolidate(ranked,pages,toc,year,deadline):
         h['contents_platform_hints']=hints
         h['platform_supported_catalog_candidates']=[g for g in eligible if platform_key(g['platform']) in {platform_key(x) for x in hints}]
         strong_hints={platform_key(l['platform_hint']) for l in lds if l['platform_hint'] and l.get('platform_heading_scope')=='same_column'}
+        article_hint=h.get('article_platform_hint')
+        if article_hint: strong_hints={platform_key(article_hint)}
         h['platform_conflict']=bool(len(strong_hints)==1 and eligible and not any(platform_key(g['platform']) in strong_hints for g in eligible))
         h['promotion_signals']=strong_promotion(pmap[h['page']])
         if h['promotion_signals'] and h['review_tier']!='contents_lead':
@@ -724,6 +728,63 @@ def page_platform_hint(p):
     return (found[0]['platform'] if len(keys)==1 else None),found
 
 
+def article_platform_hint(record, page):
+    keys={record['title_key'],*record.get('matched_alias_keys',[])}
+    found=[]
+    for field in ('layout_lines','cached_vision_lines'):
+        rows=[r for r in page.get(field,[]) if coords(r)]
+        for r in rows:
+            text=region_text(r[0]); x,y,w,h=r[1:5]
+            m=re.fullmatch(r"\s*(.*?)\s*\(([^()]+)\)\s*[.™® ]*",text)
+            if m and region_key(m.group(1)) in keys:
+                platform=PLATFORM_HEADINGS.get(region_key(m.group(2)))
+                if platform: found.append({'platform':platform,'digital_page':page['page'],'source':field,'quote':text})
+            if region_key(text.rstrip('. ')) not in keys: continue
+            for q in rows:
+                xx,yy,ww,hh=q[1:5]
+                if not (y+h*.65<=yy<=y+h*2.7 and min(x+w,xx+ww)>max(x,xx)): continue
+                # Require an isolated parenthetical label, not a neighboring title.
+                m=re.fullmatch(r"\s*\(([^()]+)\)\s*",region_text(q[0]))
+                if not m: continue
+                platform=PLATFORM_HEADINGS.get(region_key(m.group(1)))
+                if platform: found.append({'platform':platform,'digital_page':page['page'],'source':field,'quote':text+' '+q[0]})
+    # OCR sometimes splits a title and its printed parenthetical across lines.
+    # Use direct adjacency only, never a general platform mention on the page.
+    if not found:
+        text=region_text(page.get('text',''))
+        for key in keys:
+            if len(key.split())<2: continue
+            pattern=r'(?<!\w)'+r'\s+'.join(re.escape(t) for t in key.split())+r'\s*[.)™® ]*\s*\(([^()\n]+)\)'
+            for m in re.finditer(pattern,text,re.I):
+                platform=PLATFORM_HEADINGS.get(region_key(m.group(1)))
+                if platform: found.append({'platform':platform,'digital_page':page['page'],'source':'ocr','quote':m.group()})
+    platforms={x['platform'] for x in found}
+    return (next(iter(platforms)) if len(platforms)==1 else None),found
+
+
+def platform_subtitle_candidates(rows):
+    # Preserve explicit sequel tokens in the printed root; only consider catalog
+    # subtitle variants, never arbitrary fuzzy matches. Review exact edition manually.
+    pool=defaultdict(list)
+    for r in rows:
+        parts=re.split(r':|\s[-–—]\s',r['title'],maxsplit=1)
+        if len(parts)!=2: continue
+        key=region_key(parts[0]);
+        if len(tokens(key))>=2: pool[(key,platform_key(r['platform']))].append(game_info(r))
+    return pool
+
+
+def enrich_article_platform(hit,page,pool):
+    platform,evidence=article_platform_hint(hit,page)
+    if not platform: return
+    hit['article_platform_hint']=platform;hit['article_platform_evidence']=evidence
+    # Exact same-platform title takes priority. If absent, surface all matching
+    # subtitle editions for this platform, but require human title verification.
+    if any(platform_key(c['platform'])==platform_key(platform) for c in hit['catalog_candidates']): return
+    variants=pool.get((hit['title_key'],platform_key(platform)),[])
+    if variants:
+        hit['catalog_candidates']+= [dict(c,article_subtitle_candidate=True) for c in variants if c['id'] not in {g['id'] for g in hit['catalog_candidates']}]
+
 def discovery_main():
     ap=argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--root',type=Path,default=DATA/'document-index/v8.0-phase1')
@@ -749,7 +810,7 @@ def discovery_main():
     start=time.monotonic(); deadline=start+a.budget_seconds
     # No inference worker in this pass; the budget is cooperative, not an OS I/O timeout.
     manifest,pages=load_pages(directory)
-    rows=catalog_rows(read(a.catalog)); trie,unique=build_trie(rows,deadline); aliases=build_aliases(rows,deadline); numerals=numeral_index(rows,deadline)
+    rows=catalog_rows(read(a.catalog)); trie,unique=build_trie(rows,deadline); aliases=build_aliases(rows,deadline); numerals=numeral_index(rows,deadline); subtitle_pool=platform_subtitle_candidates(rows)
     a.output.mkdir(parents=True,exist_ok=True)
     out=Path(tempfile.mkdtemp(prefix='gv-ci-catalog-',dir=a.output)); print(f'Output: {out}',flush=True)
     save(out/'magazine-evidence.json',{'revision':REV,'source_fingerprint':manifest['fingerprint'],'total_pages':len(pages),'source_pages':pages})
@@ -768,6 +829,7 @@ def discovery_main():
                     old['catalog_candidates']=list({str(g['id']):g for g in old['catalog_candidates']+h['catalog_candidates']}.values())
                     old['flags']=sorted(set(old['flags']+h['flags']))
             for hit in result:
+                enrich_article_platform(hit,p,subtitle_pool)
                 if masthead_collision(hit,p,label): suppressed.append({'reason':'publication_masthead','record':hit})
                 else: hits.append(hit)
             done.append(p['page'])
@@ -802,6 +864,28 @@ def discovery_main():
 
 
 
+def source_reader(path,count):
+    from PIL import Image, ImageOps
+    import zipfile, io, subprocess
+    def natural(s): return tuple((1,int(x)) if x.isdigit() else (0,x.casefold()) for x in re.split(r"(\d+)",s))
+    if path.suffix.lower() in ('.cbz','.zip'):
+        z=zipfile.ZipFile(path)
+        names=sorted((n for n in z.namelist() if not n.startswith('__MACOSX/') and not Path(n).name.startswith('.') and Path(n).suffix.lower() in ('.jpg','.jpeg','.png','.webp','.bmp','.gif','.tif','.tiff')),key=natural)
+        if len(names)!=count: z.close(); raise ValueError(f'Archive image count {len(names)} != index count {count}; refusing to assume page order')
+        def get(n):
+            with Image.open(io.BytesIO(z.read(names[n-1]))) as im: return ImageOps.exif_transpose(im).convert('RGB'),names[n-1]
+        return get,z.close
+    if path.suffix.lower()=='.pdf':
+        s=subprocess.check_output(['pdfinfo',str(path)],text=True,errors='replace')
+        m=re.search(r'^Pages:\s*(\d+)',s,re.M)
+        if not m or int(m[1])!=count: raise ValueError('PDF page count differs from index or could not be read')
+        def get(n):
+            with tempfile.TemporaryDirectory() as t:
+                dest=Path(t)/'page'; subprocess.run(['pdftoppm','-f',str(n),'-l',str(n),'-r','180','-singlefile','-png',str(path),str(dest)],check=True,stdout=subprocess.DEVNULL)
+                with Image.open(dest.with_suffix('.png')) as im: return im.convert('RGB'),f'PDF page {n}'
+        return get,lambda:None
+    raise ValueError('Pilot supports PDF and ZIP-based CBZ only; no archive conversion is performed')
+
 def visual_pipeline(a, out):
     active_deadline = a.visual_deadline
     import argparse, json, os, re, sys, time, signal, subprocess, tempfile, zipfile, io, importlib.util
@@ -813,25 +897,6 @@ def visual_pipeline(a, out):
     def save(p,obj):
         q=p.with_suffix('.tmp'); q.write_text(json.dumps(obj,ensure_ascii=False,indent=2)+'\n',encoding='utf-8'); os.replace(q,p)
     def natural(s): return tuple((1,int(x)) if x.isdigit() else (0,x.casefold()) for x in re.split(r'(\d+)',s))
-    def source_reader(path,count):
-        from PIL import Image, ImageOps
-        if path.suffix.lower() in ('.cbz','.zip'):
-            z=zipfile.ZipFile(path)
-            names=sorted((n for n in z.namelist() if not n.startswith('__MACOSX/') and not Path(n).name.startswith('.') and Path(n).suffix.lower() in ('.jpg','.jpeg','.png','.webp','.bmp','.gif','.tif','.tiff')),key=natural)
-            if len(names)!=count: z.close(); raise ValueError(f'Archive image count {len(names)} != index count {count}; refusing to assume page order')
-            def get(n):
-                with Image.open(io.BytesIO(z.read(names[n-1]))) as im: return ImageOps.exif_transpose(im).convert('RGB'),names[n-1]
-            return get,z.close
-        if path.suffix.lower()=='.pdf':
-            s=subprocess.check_output(['pdfinfo',str(path)],text=True,errors='replace')
-            m=re.search(r'^Pages:\s*(\d+)',s,re.M)
-            if not m or int(m[1])!=count: raise ValueError('PDF page count differs from index or could not be read')
-            def get(n):
-                with tempfile.TemporaryDirectory() as t:
-                    dest=Path(t)/'page'; subprocess.run(['pdftoppm','-f',str(n),'-l',str(n),'-r','180','-singlefile','-png',str(path),str(dest)],check=True,stdout=subprocess.DEVNULL)
-                    with Image.open(dest.with_suffix('.png')) as im: return im.convert('RGB'),f'PDF page {n}'
-            return get,lambda:None
-        raise ValueError('Pilot supports PDF and ZIP-based CBZ only; no archive conversion is performed')
 
     def crop_box(record,page,im):
         w,h=page['layout_size'][:2]; iw,ih=im.size
@@ -1416,14 +1481,17 @@ def scoped_assistance_label(record, kind, page, page_records, genre):
 def heading_assistance(record, page, page_records):
     """Interpret instructions under a supported title, not distant page keywords."""
     local=bounded_article_text(record,page,page_records)
-    if not local.strip(): return None, ''
-    if re.search(r'\b(?:passwords?|passw\w{2,})\b',local,re.I): return 'Passwords',local
-    if re.search(r'\b(?:cheat codes?|secret codes?|sound test|level select|invincib\w*|unlimited (?:lives|ammo|ammunition)|extra (?:lives|continues)|hidden (?:level|room|stage|area)|secret (?:level|room|stage|area)|extra life|button combination)\b',local,re.I): return 'Cheats & Secrets',local
-    if re.search(r'\b(?:press|hold|push|enter)\b.{0,100}\b(?:buttons?|start|select|control pad|joystick|up|down|left|right)\b',local,re.I) and re.search(r'\b(?:title screen|pause|code|secret|unlock|extra|hidden)\b',local,re.I): return 'Cheats & Secrets',local
-    if re.search(r'\b(?:boss|defeat)\b',local,re.I) and re.search(r'\b(?:attack|weakness|dodge|hit|kick)\b',local,re.I): return 'Boss Guide',local
-    if re.search(r'\b(?:walkthrough|step.by.step)\b',local,re.I): return 'Walkthrough',local
-    if re.search(r'\b(?:press|hold|jump|attack|avoid|move|dodge|shoot|collect|enter|defeat|beat)\b',local,re.I) and re.search(r'\b(?:you|your|then|when|to|before|after)\b',local,re.I): return 'Tips & Tricks',local
-    return None,local
+    return classify_instruction_text(local),local
+
+def classify_instruction_text(local):
+    if not local.strip(): return None
+    if re.search(r'\b(?:passwords?|passw\w{2,})\b',local,re.I): return 'Passwords'
+    if re.search(r'\b(?:cheat codes?|secret codes?|sound test|level select|invincib\w*|unlimited (?:lives|ammo|ammunition)|extra (?:lives|continues)|hidden (?:level|room|stage|area)|secret (?:level|room|stage|area)|extra life|button combination)\b',local,re.I): return 'Cheats & Secrets'
+    if re.search(r'\b(?:press|hold|push|enter)\b.{0,100}\b(?:buttons?|start|select|control pad|joystick|up|down|left|right)\b',local,re.I) and re.search(r'\b(?:title screen|pause|code|secret|unlock|extra|hidden)\b',local,re.I): return 'Cheats & Secrets'
+    if re.search(r'\b(?:boss|defeat)\b',local,re.I) and re.search(r'\b(?:attack|weakness|dodge|hit|kick)\b',local,re.I): return 'Boss Guide'
+    if re.search(r'\b(?:walkthrough|step.by.step)\b',local,re.I): return 'Walkthrough'
+    if re.search(r'\b(?:press|hold|jump|attack|avoid|move|dodge|shoot|collect|enter|defeat|beat|throw|switch|select)\b',local,re.I) and re.search(r'\b(?:you|your|then|when|to|before|after)\b',local,re.I): return 'Tips & Tricks'
+    return None
 
 
 def substantive_kind(kind):
@@ -1476,6 +1544,145 @@ def overview_discovery(games, unresolved, scope=None):
     return {'featuredGames':sorted(featured.values(),key=str.casefold),'mentionedGames':sorted((v for k,v in mentions.items() if k not in featured),key=str.casefold),'featuredPlatforms':platforms,'primarySystem':primary,'platformVotes':ranked}
 
 
+
+def article_crop_plan(report, indexed, pages, profile_pages=()):
+    """Select bounded, low-density article regions; never use a whole page as evidence."""
+    by_page=defaultdict(list)
+    for i,r in enumerate(indexed): by_page[r['page']].append(r)
+    plans=[]
+    for item in report.get('unresolved_evidence',[]):
+        ref=item.get('source_ref',{}); n=item['digital_page']; ev=item.get('evidence',{})
+        if ref.get('file')!='review-queue.json' or n<=1 or n in profile_pages or len(by_page[n])>12: continue
+        if item.get('content_kind') not in ('Game heading reference','Game title heading (coverage unverified)','Classification Pending','Brief Mention','Gameplay coverage (type needs review)'): continue
+        if ev.get('platform_conflict') or ev.get('fragmented_heading') or ev.get('page_context',{}).get('kind') not in ('unclassified','review','preview'): continue
+        if not item.get('viable_catalog_candidates'): continue
+        i=ref['record_index']; r=indexed[i]; p=pages.get(n,{})
+        if r.get('promotion_signals') or 'high_collision_title' in r.get('review_signals',[]): continue
+        if r.get('review_tier') not in ('priority_review','review'): continue
+        rows=[h for h in p.get('layout_lines',[]) if coords(h)]
+        size=p.get('layout_size') or []
+        if len(size)<2 or not rows: continue
+        W,H=size[:2]
+        if not isinstance(W,(int,float)) or not isinstance(H,(int,float)) or min(W,H)<=0: continue
+        keys={r['title_key'],*r.get('matched_alias_keys',[])}
+        anchors=[h for h in r.get('heading_evidence',[]) if h in rows and any(title_line_match(k,h[0]) or region_key(h[0])==region_key(k) for k in keys)]
+        if len(anchors)!=1: continue
+        x,y,w,h=anchors[0][1:5]
+        other=[o for q in by_page[n] if q is not r and q.get('title_key')!=r['title_key'] for o in q.get('heading_evidence',[]) if o in rows and coords(o)]
+        # Fit to the actual left-aligned text column. Refuse a heading with no
+        # nearby layout evidence rather than guessing across the next column.
+        def samecol(o): return abs(o[1]-x)<=max(h*2.5,W*.045) or (o[1]<=x<=o[1]+o[3] and o[3]<=W*.55)
+        below=[o for o in other if o[2]>y+h*.5 and samecol(o)]
+        end=min([H,y+max(h*18,H*.16),*(o[2] for o in below)])
+        body=[o for o in rows if y+h*.65<=o[2]<end and samecol(o) and o not in other]
+        if not body: continue
+        x0=max(0,min([x,*[o[1] for o in body]])-h*.2)
+        x1=min(W,max([x+w,*[o[1]+o[3] for o in body]])+h*.2)
+        # Never cross a competing heading in an adjacent column.
+        right=[o[1] for o in other if o[1]>x+w*.8 and y-h<=o[2]<end and not samecol(o)]
+        if right: x1=min(x1,min(right)-h*.15)
+        if x1<x+w*.95 or x1-x0>W*.72 or end-y<h*2: continue
+        plans.append({'record_index':i,'digital_page':n,'title_key':r['title_key'],'title_keys':sorted(keys),'box':[max(0,x0),max(0,y-h*.12),x1,end], 'layout_size':[W,H], 'other_keys':sorted({q['title_key'] for q in by_page[n] if q is not r and q['title_key']!=r['title_key']}),'unique_candidate':len({c['id'] for c in item['viable_catalog_candidates']})==1})
+    return sorted(plans,key=lambda r:(not r['unique_candidate'],r['digital_page'],r['record_index']))
+
+
+def interpret_article_crop(plan, result):
+    if result.get('error') or result.get('truncated'): return None
+    rows=[r for r in result.get('regions',[]) if r.get('text') and all(isinstance(r.get(k),(int,float)) for k in ('x','y','width','height'))]
+    rows.sort(key=lambda r:(r['y'],r['x']))
+    keys=set(plan['title_keys'])
+    matches=[r for r in rows if any(title_line_match(k,r['text']) or region_key(r['text'])==region_key(k) for k in keys)]
+    if len(matches)!=1: return None
+    anchor=matches[0]
+    # Avoid accepting a crop that contains a competing title, even if our
+    # indexed OCR had missed its position. Require instructions below title.
+    if any(any(title_line_match(k,r['text']) or region_key(r['text'])==region_key(k) for k in plan['other_keys']) for r in rows if r is not anchor): return None
+    body=' '.join(region_text(r['text']) for r in rows if r['y']>=anchor['y']+anchor['height']*.65)
+    if len(tokens(body))<5: return None
+    kind=classify_instruction_text(body)
+    if not kind: return None
+    return {'record_index':plan['record_index'],'digital_page':plan['digital_page'],'title_key':plan['title_key'],'recognized_title':anchor['text'],'content_kind':kind,'article_text':body[:1600],'crop_box_layout':plan['box'],'layout_size':plan['layout_size'],'engine':'Florence-2','coverage_status':'unverified'}
+
+
+def targeted_article_vision(a,out,baseline):
+    import subprocess
+    from PIL import Image
+    fp=baseline['source_fingerprint']; dest=out/'article-vision.json'
+    indexed=read(out/'review-queue.json')['records']; pages={p['page']:p for p in read(out/'magazine-evidence.json')['source_pages']}
+    profiles=read(out/'profile-leads.json')
+    profile_pages={r.get('digital_page') for r in profiles.get('profiles',[])+profiles.get('unresolved_profiles',[])}
+    plans=article_crop_plan(baseline,indexed,pages,profile_pages)
+    report={'source_fingerprint':fp,'engine':'Florence-2','status':'not_needed','eligible':len(plans),'selected':0,'completed':0,'records':[],'attempts':[]}
+    def finish(status):
+        report['status']=status; save(dest,report); print(f"Article vision: {report['completed']}/{report['selected']} crops; {len(report['records'])} supported coverage observations; {status}.",flush=True)
+    if not plans: return finish('no_eligible_regions')
+    # Keep time for the final unified review and server-side metadata generation.
+    stop=min(a.deadline-6,time.monotonic()+45)
+    if stop-time.monotonic()<15: return finish('insufficient_budget')
+    script=Path(__file__).with_name('cover_ocr.py')
+    if not script.is_file(): return finish('runtime_unavailable')
+    try:
+        get,close=source_reader(a.source,baseline['total_pages'])
+        with tempfile.TemporaryDirectory(prefix='gv-article-') as tmp:
+            files=[]; selected=[]; current=None
+            try:
+                for plan in plans[:6]:
+                    if stop-time.monotonic()<12: break
+                    n=plan['digital_page']; W,H=plan['layout_size']
+                    if n!=current: im,entry=get(n); current=n
+                    if abs((im.width/im.height)/(W/H)-1)>.06: continue
+                    box=tuple(round(v*(im.width/W if i%2==0 else im.height/H)) for i,v in enumerate(plan['box']))
+                    if box[2]-box[0]<20 or box[3]-box[1]<20: continue
+                    crop=im.crop(box); crop.thumbnail((1500,1500)); path=Path(tmp)/f'{len(files):02d}.png'; crop.save(path)
+                    files.append(str(path)); selected.append(plan)
+            finally: close()
+            report['selected']=len(files); report['status']='recognizing'; save(dest,report)
+            if not files: return finish('no_safe_crops')
+            print(f'0/{len(files)} article crops: Florence-2 starting',flush=True)
+            env=dict(os.environ,HF_HUB_OFFLINE='1',TRANSFORMERS_OFFLINE='1')
+            # Read one JSON record at a time without blocking on a slow model.
+            # Completed crops are checkpointed immediately and progress is live.
+            import selectors
+            def consume(line):
+                try:
+                    row=json.loads(line); j=row['index']; result=row['result']
+                    if type(j)!=int or not 0<=j<len(selected) or any(x['index']==j for x in report['attempts']): return
+                    plan=selected[j]; accepted=interpret_article_crop(plan,result)
+                    report['completed']+=1; report['attempts'].append({'index':j,'record_index':plan['record_index'],'digital_page':plan['digital_page'],'status':'supported' if accepted else 'unverified','error':str(result.get('error',''))[:300]})
+                    if accepted: report['records'].append(accepted)
+                    save(dest,report)
+                    print(f"{report['completed']}/{len(files)} article crops: page {plan['digital_page']}",flush=True)
+                except (ValueError,KeyError,TypeError): pass
+            timed_out=False; buffer=b''
+            with tempfile.TemporaryFile() as err:
+                proc=subprocess.Popen([sys.executable,str(script),'--stream-batch',*files],stdout=subprocess.PIPE,stderr=err,env=env)
+                try:
+                    with selectors.DefaultSelector() as sel:
+                        sel.register(proc.stdout,selectors.EVENT_READ)
+                        while True:
+                            remaining=stop-time.monotonic()
+                            if remaining<=0: timed_out=True; break
+                            if not sel.select(timeout=min(.5,remaining)): continue
+                            chunk=os.read(proc.stdout.fileno(),65536)
+                            if not chunk: break
+                            buffer+=chunk
+                            while b'\n' in buffer:
+                                line,buffer=buffer.split(b'\n',1); consume(line)
+                    if buffer and not timed_out: consume(buffer)
+                    if not timed_out:
+                        try: proc.wait(timeout=max(.01,stop-time.monotonic()))
+                        except subprocess.TimeoutExpired: timed_out=True
+                finally:
+                    if proc.poll() is None: proc.kill()
+                    proc.wait(); proc.stdout.close()
+                error=proc.returncode!=0 and not timed_out
+                if error:
+                    err.seek(0,os.SEEK_END); err.seek(max(0,err.tell()-1500)); report['error']=err.read().decode('utf-8',errors='replace')[-500:]
+            return finish('budget_reached' if timed_out else 'runtime_error' if error else 'completed' if report['completed']==len(files) else 'incomplete')
+    except (OSError,ValueError,subprocess.SubprocessError) as exc:
+        report['error']=str(exc)[:500]; return finish('runtime_error')
+
+
 def unified_review(out, document_key=None):
     """Create a read-only review contract; never promote a candidate into a relationship."""
     out=Path(out)
@@ -1494,6 +1701,8 @@ def unified_review(out, document_key=None):
     visual=optional('visual-profile-resolved.json') or {}
     raw=optional('visual-profile-results.json') or {}
     indexed=optional('review-queue.json') or {}
+    article_vision=optional('article-vision.json') or {}
+    article_by_index={r['record_index']:r for r in article_vision.get('records',[])}
     sections=optional('section-leads.json') or {}
     page_evidence=optional('magazine-evidence.json') or {}
     # Scope must be explicitly stated in editorial/cover audience wording,
@@ -1544,7 +1753,9 @@ def unified_review(out, document_key=None):
               'coverage_status':'unverified', 'viable_catalog_candidates':[c for c in candidates if eligible(c) and (evidence.get('context_compatible_catalog_ids') is None or c.get('id') in evidence['context_compatible_catalog_ids'])]}
         if selected is None:
             vs=item['viable_catalog_candidates']; ids={c.get('id') for c in vs}
-            item['resolution_reason']=('Conflicting platform evidence' if evidence.get('platform_conflict') else
+            item['resolution_reason']=('Printed platform has no compatible catalog candidate' if evidence.get('article_platform_hint') and not ids else
+                'Subtitle / edition verification required' if any(c.get('article_subtitle_candidate') for c in vs) else
+                'Conflicting platform evidence' if evidence.get('platform_conflict') else
                 'Incomplete title or sequel evidence' if evidence.get('fragmented_heading') else
                 'No compatible catalog candidate' if not ids else
                 'Platform selection required' if len({c.get('platform') for c in vs})>1 else
@@ -1605,9 +1816,12 @@ def unified_review(out, document_key=None):
         candidates=r.get('catalog_candidates',[])
         headings=r.get('heading_evidence',[])
         exact=any(title_line_match(r['title_key'],h[0]) for h in headings)
+        article_platform,article_platform_evidence=article_platform_hint(r,p or {})
         local_platform,local_platform_evidence=page_platform_hint(p)
+        if article_platform:
+            local_platform=article_platform; local_platform_evidence=article_platform_evidence
         context=local_platform or issue_scope
-        toc_supported=[c for c in r.get('platform_supported_catalog_candidates',[]) if eligible(c)]
+        toc_supported=[c for c in r.get('platform_supported_catalog_candidates',[]) if eligible(c) and (not article_platform or platform_key(c['platform'])==platform_key(article_platform))]
         # If independent platform signals disagree, leave the record unresolved.
         local_conflict=bool(local_platform and issue_scope and platform_key(local_platform)!=platform_key(issue_scope))
         # Multiple page-level headings on a multi-system page establish no exclusive
@@ -1679,11 +1893,28 @@ def unified_review(out, document_key=None):
             if selected is None and len({c['id'] for c in options})==1 and (detected or (assistance_issue and len(tokens(r['title_key']))>=2 and len(tokens(local_article))>=12)):
                 selected=options[0]; probable=True; heading_only=not bool(detected)
                 if heading_only: kind='Game heading reference'
-        evidence={'review_tier':r.get('review_tier'),'flags':r.get('flags',[]),'quotes':r.get('evidence',[]),'heading_evidence':headings,
+        visual_article=article_by_index.get(i)
+        if (selected is None and visual_article and visual_article.get('digital_page')==r['page'] and visual_article.get('title_key')==r['title_key']
+            and not fragment and not (local_conflict or toc_conflict or r.get('platform_conflict') or r.get('promotion_signals'))
+            and r['page']>1 and pc['kind'] in ('unclassified','review','preview') and r['page'] not in profile_pages
+            and r.get('review_tier') in ('priority_review','review') and 'high_collision_title' not in r.get('review_signals',[])
+            and substantive_kind(visual_article.get('content_kind'))):
+            kind=visual_article['content_kind']; local_article=visual_article['article_text']
+            if len({c['id'] for c in options})==1: selected=options[0]; probable=True; heading_only=False
+        # Subtitle editions are manual candidates, never automatically selected.
+        if selected and selected.get('article_subtitle_candidate'): selected=None; probable=False
+        evidence={'article_platform_hint':article_platform,'article_platform_evidence':article_platform_evidence,'review_tier':r.get('review_tier'),'flags':r.get('flags',[]),'quotes':r.get('evidence',[]),'heading_evidence':headings,
              'nearby_gameplay_text':r.get('nearby_gameplay_text',[]),'kind_evidence':r.get('kind_evidence',[]),
              'issue_platform_scope':issue_scope,'issue_platform_evidence':scope_evidence,'page_platform_evidence':local_platform_evidence,
              'contents_platform_hints':r.get('contents_platform_hints',[]),'fragmented_heading':fragmented_heading(r['title_key'],p),'platform_conflict':local_conflict or toc_conflict or r.get('platform_conflict',False),
-             'page_context':pc,'context_compatible_catalog_ids':[c['id'] for c in supported] if (context or toc_supported) and not (local_conflict or toc_conflict or r.get('platform_conflict')) else None,'local_article_text':local_article[:1600], 'identity_method':'unique_catalog_heading_coverage_pending' if heading_only else 'unique_catalog_with_local_coverage' if probable else 'chronology_only_tentative' if selected and full_review and not context and not toc_supported else 'context_supported' if selected else None}
+             'page_context':pc,'context_compatible_catalog_ids':[c['id'] for c in supported] if article_platform or ((context or toc_supported) and not (local_conflict or toc_conflict or r.get('platform_conflict'))) else None,'local_article_text':local_article[:1600], 'identity_method':'unique_catalog_heading_coverage_pending' if heading_only else 'unique_catalog_with_local_coverage' if probable else 'chronology_only_tentative' if selected and full_review and not context and not toc_supported else 'context_supported' if selected else None}
+        if visual_article: evidence['article_vision']=visual_article
+        if article_platform and pc['kind'] not in ('cover','checklist','contents','scoreboard','directory','advertisement'):
+            local_kind,local_body=heading_assistance(r,p,indexed_by_page[r['page']])
+            if local_kind:
+                kind=local_kind; local_article=local_body; evidence['local_article_text']=local_body[:1600]
+            if selected is None and local_kind and len({c['id'] for c in supported})==1 and not supported[0].get('article_subtitle_candidate') and not (fragment or local_conflict or toc_conflict or r.get('platform_conflict') or r.get('promotion_signals')) and r.get('review_tier') in ('priority_review','review'):
+                selected=supported[0]; probable=True
         title=next((e['printed_title'] for e in r.get('evidence',[]) if e.get('printed_title') and e.get('source') in ('layout_lines','cached_vision_lines')),r['title_key'])
         if pc['kind'] not in ('cover','checklist','contents','scoreboard','directory','advertisement'):
             kind=kind if local_article else scoped_assistance_label(r,kind,p,indexed_by_page[r['page']],genre_context)
@@ -1779,7 +2010,7 @@ def unified_review(out, document_key=None):
             'complete_index_discovery':base.get('complete_discovery',False),'visual_status':raw.get('status','not_requested'),
             'visual_resolution_status':raw.get('resolution_status','not_requested'),'games':ordered,'unresolved_evidence':unresolved,'navigation_leads':navigation,
             'suppressed_evidence':suppressed,'overview_discovery':overview_discovery(ordered,unresolved,issue_scope or inferred_platform),
-            'engine_revision':REV,'inferred_platform_scope':inferred_platform,'inferred_platform_evidence':inferred_scope,'page_contexts':[{ 'digital_page':n,**c} for n,c in sorted(contexts.items()) if c['kind']!='unclassified'],
+            'article_vision':{k:v for k,v in article_vision.items() if k not in ('records','attempts')},'engine_revision':REV,'inferred_platform_scope':inferred_platform,'inferred_platform_evidence':inferred_scope,'page_contexts':[{ 'digital_page':n,**c} for n,c in sorted(contexts.items()) if c['kind']!='unclassified'],
             'summary':{'region_review_observations':len(regions),'suppressed_evidence':len(suppressed),'distinct_game_review_rows':len(ordered),'platform_supported_review':sum(g['confidence']=='platform_supported_review' for g in ordered),
                        'section_inferred_review':sum(g['confidence']=='section_inferred_review' for g in ordered),'probable_review':sum(g['confidence']=='probable_review' for g in ordered),'unresolved_evidence':len(unresolved),
                        'indexed_review_observations':len(indexed.get('records',[])),'visual_records':len(visual.get('records',[])),
@@ -1852,14 +2083,21 @@ def entry():
     a.cached_only=bool(a.reuse_report and not a.retry_rails)
     a.visual_deadline=a.deadline-5
     if a.year is None:
-        print('Visual stage skipped: issue year unknown; use --issue-year.',flush=True); return 2
-    if not profiles.get('unresolved_profiles'):
-        print('Visual stage skipped: no unresolved profile regions.',flush=True); unified_review(out,key); return 0
-    if time.monotonic()>=a.visual_deadline:
-        print('Visual stage skipped: insufficient remaining budget.',flush=True); return 2
-    rc=visual_pipeline(a,out)
-    if time.monotonic()<a.deadline-0.5: unified_review(out,key)
-    return rc
+        print('Profile visual stage skipped: issue year unknown.',flush=True)
+    elif profiles.get('unresolved_profiles') and time.monotonic()<a.visual_deadline:
+        rc=visual_pipeline(a,out)
+        if rc: return rc  # preserve existing profile pass failure contract
+    else:
+        print('Profile visual stage skipped: no unresolved profile regions or insufficient budget.',flush=True)
+    baseline=unified_review(out,key)
+    if a.source and not a.reuse_report and a.year is not None and baseline.get('complete_index_discovery'):
+        targeted_article_vision(a,out,baseline)
+        article=read(out/'article-vision.json')
+        if article.get('records'): unified_review(out,key)
+        else:
+            baseline['article_vision']={k:v for k,v in article.items() if k not in ('records','attempts')}
+            save(out/'magazine-review.json',baseline)
+    return 0
 
 if __name__=='__main__':
     try: sys.exit(entry())

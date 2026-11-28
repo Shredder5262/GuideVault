@@ -18714,10 +18714,10 @@ function gvPublicationVerificationRows(report) {
 function gvAttachContentIntelligence(dialog, session, item) {
   const panel = document.createElement('section');
   panel.className = 'gv-magscan-content gv-scan-workspace gv-ci-workspace';
-  panel.innerHTML = `<section class="gv-scan-card gv-ci-card"><div class="gv-scan-heading"><h2>Content Intelligence</h2><small>v5.7 · Unified analysis</small></div>
+  panel.innerHTML = `<section class="gv-scan-card gv-ci-card"><div class="gv-scan-heading"><h2>Content Intelligence</h2><small>v5.8 · Unified analysis</small></div>
     <p class="sub">Indexes missing pages, analyzes publication metadata and game coverage. Metadata and game links are saved only when explicitly approved.</p>
     <div class="gv-scan-actions"><button type="button" class="primary" data-ci-run>Analyze Content</button><button type="button" class="ghost" data-ci-stop disabled>Stop</button><button type="button" class="ghost" data-ci-refresh>Load Last Scan</button></div>
-    <label class="gv-ci-toggle"><input type="checkbox" data-ci-visual><span>Recover missing headings with targeted OCR (PDF / CBZ)</span></label>
+    <label class="gv-ci-toggle"><input type="checkbox" data-ci-visual><span>Recover missing headings and examine unresolved articles (PDF / CBZ)</span></label>
     <label>Metadata update mode <select data-ci-mode><option value="add">Add to Existing</option><option value="replace">Review replacements</option><option value="clean">Clean &amp; Merge</option></select></label>
     <p class="sub" role="status" data-ci-status>Loading saved review…</p>
     <progress data-ci-progress max="1" value="0" aria-label="Current processing stage"></progress><p class="sub" data-ci-timing aria-live="polite"></p><p class="sub" data-ci-active></p>
@@ -18758,19 +18758,19 @@ function gvAttachContentIntelligence(dialog, session, item) {
     if(showLink)links(d,[e.digital_page]);else field(d,'Digital page',e.digital_page);field(d,'Content type',e.content_kind);field(d,'Printed heading',e.printed_title);
     const candidates=e.catalog_candidates||[];const viable=e.viable_catalog_candidates??candidates.filter(c=>!c.platform_conflict&&!['release_later_than_issue','platform_later_era'].includes(c.chronology));const viableIds=new Set(viable.map(c=>c.id));
     if(candidates.length){d.append(node('small','Catalog candidates (excluded candidates marked)'));const list=node('div',null,'gv-ci-candidates');for(const c of candidates){const line=node('div',null,'gv-ci-candidate');line.append(node('strong',c.title),node('span',`${c.platform||'Unknown platform'}${c.release_year?' · '+c.release_year:''}`));if(!viableIds.has(c.id))line.append(node('small',c.platform_conflict?'Excluded: platform conflict':['release_later_than_issue','platform_later_era'].includes(c.chronology)?'Excluded: '+human(c.chronology):'Excluded by contextual platform evidence','gv-ci-warning'));else if(c.chronology==='possible_preview')line.append(node('small','Possible preview — date needs review','gv-ci-warning'));list.append(line);}d.append(list);}
-    field(d,'Region classification',x.region_kind);field(d,'Region evidence',x.region_signals);field(d,'Page classification',human(x.page_context?.kind));field(d,'Page classification evidence',x.page_context?.signals);field(d,'Identity method',human(x.identity_method));field(d,'Review reason',e.resolution_reason||human(e.source_status));field(d,'Matching signals',(x.flags||[]).map(human));field(d,'Platform context',x.issue_platform_scope||x.section_platform_hint||(x.platform_hints||[]).join(', '));
+    field(d,'Region classification',x.region_kind);field(d,'Region evidence',x.region_signals);field(d,'Page classification',human(x.page_context?.kind));field(d,'Page classification evidence',x.page_context?.signals);field(d,'Identity method',human(x.identity_method));field(d,'Review reason',e.resolution_reason||human(e.source_status));field(d,'Matching signals',(x.flags||[]).map(human));field(d,'Printed article platform',x.article_platform_hint);field(d,'Platform context',x.issue_platform_scope||x.section_platform_hint||(x.platform_hints||[]).join(', '));
     if(x.platform_conflict)field(d,'Platform evidence','Conflicting platform signals — review required');
     if(x.fragmented_heading)field(d,'Title evidence','Possible incomplete title or sequel number — review required');
-    field(d,'Publisher',x.publisher);field(d,'Description',x.description_ocr);field(d,'Nearby gameplay evidence',x.nearby_gameplay_text);field(d,'Local article text',x.local_article_text);field(d,'Proposed range',x.digital_end_upper_bound?.digital?`${e.digital_page}–${x.digital_end_upper_bound.digital} (unverified)`:null);
+    field(d,'Publisher',x.publisher);field(d,'Description',x.description_ocr);field(d,'Nearby gameplay evidence',x.nearby_gameplay_text);field(d,'Local article text',x.local_article_text);field(d,'Targeted visual evidence',x.article_vision?.article_text);field(d,'Visual engine',x.article_vision?.engine);field(d,'Proposed range',x.digital_end_upper_bound?.digital?`${e.digital_page}–${x.digital_end_upper_bound.digital} (unverified)`:null);
     const quotes=[...(x.quotes||[]).map(v=>v.quote||v.printed_title),...(x.heading_lines||[]).map(v=>v[0]),...(x.heading_evidence||[]).map(v=>v[0]),...(x.issue_platform_evidence||[]).map(v=>v.quote),...(x.page_platform_evidence||[]).map(v=>v.quote),...(x.platform_evidence||[]).map(v=>Array.isArray(v)?v[1]:v.quote),...(x.contents_observations||[]).map(v=>v.locator_evidence||v.heading)].filter(Boolean);
     if(quotes.length){d.append(node('small','OCR / supporting text'));for(const quote of [...new Set(quotes)])d.append(node('div',quote,'gv-ci-quote'));}
     return d;
   }
   function groupedUnresolved(records){
-    const groups=new Map();for(const e of records){const ids=(e.catalog_candidates||[]).map(c=>c.id||`${c.title}|${c.platform}`).sort();const key=e.printed_title?JSON.stringify([ids.length?'':String(e.printed_title).toLowerCase(),ids]):JSON.stringify(['untitled',e.source_ref,e.digital_page]);
+    const groups=new Map();for(const e of records){const ids=(e.catalog_candidates||[]).map(c=>c.id||`${c.title}|${c.platform}`).sort();const key=e.printed_title?JSON.stringify([ids.length?'':String(e.printed_title).toLowerCase(),ids,e.evidence?.article_platform_hint||'',(e.viable_catalog_candidates||[]).map(c=>c.id).sort()]):JSON.stringify(['untitled',e.source_ref,e.digital_page]);
       const viable=e.viable_catalog_candidates??(e.catalog_candidates||[]).filter(c=>!c.platform_conflict&&!['release_later_than_issue','platform_later_era'].includes(c.chronology));const names=[...new Set(viable.map(c=>c.title))];const allNames=[...new Set((e.catalog_candidates||[]).map(c=>c.title))];
       if(!groups.has(key))groups.set(key,{title:(names.length===1?names[0]:allNames.length===1?allNames[0]:e.printed_title)||'Unidentified profile',platforms:new Set(),pages:new Set(),evidence:[]});
-      const g=groups.get(key);for(const c of viable)if(c.platform)g.platforms.add(c.platform);g.pages.add(e.digital_page);g.evidence.push(e);
+      const g=groups.get(key);if(e.evidence?.article_platform_hint)g.platforms.add(e.evidence.article_platform_hint);else for(const c of viable)if(c.platform)g.platforms.add(c.platform);g.pages.add(e.digital_page);g.evidence.push(e);
     }return [...groups.values()];
   }
   function decisionControls(body,r){
@@ -18837,6 +18837,7 @@ function gvAttachContentIntelligence(dialog, session, item) {
   }
   function render(){
     const out=q('[data-ci-results]'), metrics=q('[data-ci-metrics]');out.replaceChildren();metrics.replaceChildren();q('[data-ci-tools]').hidden=!report&&!metadata;if(!report&&!metadata)return;
+    const av=report?.article_vision;if(av?.status){const v=node('div',null,'gv-scan-metric');v.append(node('strong',`${av.completed||0}/${av.selected||0}`),node('small',`Article vision · ${human(av.status)} · ${av.eligible||0} eligible`));metrics.append(v);}
     const raw=report?.unresolved_evidence||[];
     const refs=groupedUnresolved(raw.filter(e=>referenceKind(e.content_kind)));
     const grouped=groupedUnresolved(raw.filter(e=>!referenceKind(e.content_kind)&&!(e.viable_catalog_candidates||[]).some(c=>{const d=decisionFor(c.id);return d?.status==='Confirmed'&&d.fingerprint===report.source_fingerprint&&d.preferredPage===e.digital_page;})));

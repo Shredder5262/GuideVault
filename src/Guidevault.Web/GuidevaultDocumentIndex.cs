@@ -2258,7 +2258,7 @@ public static class GuidevaultDocumentIndex
         var elapsed = Math.Max(.01, ((j.Finished ?? DateTimeOffset.UtcNow)-j.Started).TotalSeconds);
         var stageElapsed=j.IndexStarted.HasValue?Math.Max(.01,(DateTimeOffset.UtcNow-j.IndexStarted.Value).TotalSeconds):0;
         var remaining=j.State=="running"&&j.Phase=="indexing"&&j.Processed>0&&j.Processed<j.Target?(double?)Math.Round((j.Target-j.Processed)*stageElapsed/j.Processed,1):null;
-        if(j.State=="running"&&j.Phase=="targeted-ocr"&&j.StageStarted.HasValue&&j.StageDone>j.StageInitialDone&&j.StageDone<j.StageTotal)
+        if(j.State=="running"&&(j.Phase=="targeted-ocr"||j.Phase=="article-vision")&&j.StageStarted.HasValue&&j.StageDone>j.StageInitialDone&&j.StageDone<j.StageTotal)
             remaining=Math.Round((j.StageTotal-j.StageDone)*Math.Max(.01,(DateTimeOffset.UtcNow-j.StageStarted.Value).TotalSeconds)/(j.StageDone-j.StageInitialDone),1);
         return new { jobId=j.Id, state=j.State, message=j.Message, unified=j.Unified, phase=j.Phase, stageDone=j.StageDone, stageTotal=j.StageTotal, totalPages=j.Total, indexed=j.Indexed,
             processed=j.Processed, target=j.Target, force=j.Force, catalog=j.Catalog, workers=j.Workers,
