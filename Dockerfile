@@ -38,6 +38,7 @@ RUN apt-get update \
     && python3 -m venv /opt/guidevault-vision \
     && /opt/guidevault-vision/bin/pip install --no-cache-dir torch==2.7.1+cpu torchvision==0.22.1+cpu --index-url https://pypi.org/simple --extra-index-url https://download.pytorch.org/whl/cpu \
     && /opt/guidevault-vision/bin/pip install --no-cache-dir transformers==4.57.2 pillow==11.3.0 \
+    && /opt/guidevault-vision/bin/python -c 'from pathlib import Path; import transformers.tokenization_utils_base as t; p=Path(t.__file__); s=p.read_text(); old="_config.model_type not in"; new="_config.get(\"model_type\") not in"; assert old in s or new in s, "Unexpected tokenizer source"; p.write_text(s.replace(old,new))' \
     && rm -rf /var/lib/apt/lists/*
 COPY vision/cover_ocr.py vision/content_intelligence.py vision/publication_probe.py vision/publication_interpret.py vision/publication_metadata.py /opt/guidevault-vision/
 RUN /opt/guidevault-vision/bin/python -m py_compile /opt/guidevault-vision/cover_ocr.py && test "$(/opt/guidevault-vision/bin/python /opt/guidevault-vision/cover_ocr.py --self-test)" = "guidevault-vision-deep-v7.1.3"

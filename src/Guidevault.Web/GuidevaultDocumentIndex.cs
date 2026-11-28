@@ -1827,14 +1827,16 @@ public static class GuidevaultDocumentIndex
     // Read the original cover before the game scan, once per document fingerprint.
     // Persist the evidence independently so a resumed index/game job does not repeat it.
     private sealed record OriginalPublicationCache(JsonElement Result);
-    private static string OriginalPublicationPath(string root,LibraryItem item,string fp)=>Path.Combine(DirectoryFor(root,item,fp),"publication-evidence-v13.json");
+    private static string OriginalPublicationPath(string root,LibraryItem item,string fp)=>Path.Combine(DirectoryFor(root,item,fp),"publication-evidence-v14.json");
     private static async Task<string> PrepareOriginalPublicationAsync(string root,LibraryItem item,string fp,CancellationToken token)
     {
         if(Path.GetExtension(item.Path).ToLowerInvariant() is not (".cbz" or ".zip"))return "unsupported archive format";
         const string python="/opt/guidevault-vision/bin/python", script="/opt/guidevault-vision/publication_metadata.py";
         if(!File.Exists(python)||!File.Exists(script))return "runtime unavailable";
         var path=OriginalPublicationPath(root,item,fp);
-        if(await Read<OriginalPublicationCache>(path,token) is not null)return "cached original-image evidence";
+        var prior=await Read<OriginalPublicationCache>(path,token);
+        if(prior is not null&&prior.Result.TryGetProperty("semantic_status",out var priorStatus)&&priorStatus.ValueKind==JsonValueKind.String&&
+            (priorStatus.GetString()??"").StartsWith("completed:",StringComparison.Ordinal))return "cached original-image evidence";
         int budget;
         lock(JobLock)
         {
