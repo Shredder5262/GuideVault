@@ -1824,6 +1824,59 @@ public static class GuidevaultDocumentIndex
     public static string CatalogFingerprint(LibraryItem item) => Fingerprint(item);
     public static string ContentIntelligenceKey(LibraryItem item) => Hash(item.Id) + "/" + Fingerprint(item);
     public static string ContentIntelligenceDirectory(string root, LibraryItem item, string fingerprint) => DirectoryFor(root, item, fingerprint);
+    // Original cover recognition runs only after the existing game scan, with time reserved
+    // for the normal preview. It is optional, read-only and never downloads model weights.
+    private static async Task<(JsonElement Publication,string Diagnostic)> OriginalPublicationAsync(string root,LibraryItem item,JsonElement publication,CancellationToken token)
+    {
+        if(Path.GetExtension(item.Path).ToLowerInvariant() is not (".cbz" or ".zip"))return (publication,"Original-image publication stage: unsupported archive format; existing indexed evidence retained.");
+        const string python="/opt/guidevault-vision/bin/python", script="/opt/guidevault-vision/publication_metadata.py";
+        if(!File.Exists(python)||!File.Exists(script))return (publication,"Original-image publication stage: runtime unavailable; existing indexed evidence retained.");
+        int budget;
+        lock(JobLock)
+        {
+            if(!Jobs.TryGetValue(item.Id,out var j)||!j.Unified||j.State!="running")return (publication,"Original-image publication stage: no active unified deadline.");
+            budget=Math.Min(65,(int)(120-(DateTimeOffset.UtcNow-j.Started).TotalSeconds)-12);
+        }
+        if(budget<30)return (publication,"Original-image publication stage: insufficient remaining job budget; existing indexed evidence retained.");
+        SetUnifiedStage(item.Id,"metadata","Reading original cover and publication credits");
+        try
+        {
+            var text=await Run(python,[script,item.Path,"--budget",(budget-2).ToString(CultureInfo.InvariantCulture)],token,budget);
+            using var doc=JsonDocument.Parse(text); var result=doc.RootElement;
+            var found=result.GetProperty("fields");
+            var node=System.Text.Json.Nodes.JsonNode.Parse(publication.GetRawText())!.AsObject();
+            var fields=node["fields"]!.AsArray();
+            // Scope: identity and credits only. Editorial/game evidence stays untouched.
+            var mapping=new Dictionary<string,string>{{"magazineTitle","publication_title"},{"issueNumber","issue_number"},{"coverDate","cover_date"},{"year","publication_year"},{"volume","volume"},{"publisher","publisher"},{"writer","editor"}};
+            foreach(var entry in fields)
+            {
+                var f=entry!.AsObject(); var name=f["field"]!.GetValue<string>();
+                if(!mapping.TryGetValue(name,out var key)||!found.TryGetProperty(key,out var source))continue;
+                string status=source.GetProperty("status").GetString()??"unknown";
+                var value=source.GetProperty("value");
+                string val=value.ValueKind==JsonValueKind.String?value.GetString()??"":value.ValueKind==JsonValueKind.Number?value.GetRawText():"";
+                var evidence=source.GetProperty("evidence").EnumerateArray().Select(e=>new PublicationEvidence(name,val,e.GetProperty("page").GetInt32(),"Original-image "+status+": "+e.GetProperty("source").GetString(),e.GetProperty("text").GetString()??"")).Take(8).ToArray();
+                bool valid=Meaningful(val)&&val.Length<=120&&evidence.Length>0&&(status is "detected" or "inferred" or "candidate");
+                // Only corroborated OCR values may be considered for replacement. Even those
+                // still pass normal mode, lock, manual-source and preview checks.
+                if(valid)
+                {
+                    var candidate=new {value=val,evidence,support=status=="detected"?"Direct or reviewed":"Original-image review candidate"};
+                    f["candidates"]=JsonSerializer.SerializeToNode(new[]{candidate},Json);
+                    f["status"]=status=="detected"?(EvidenceKey(name,f["current"]?.GetValue<string>())==EvidenceKey(name,val)?"Matches current":"Original image evidence"):"Review candidate";
+                }
+                else
+                {
+                    f["candidates"]=new System.Text.Json.Nodes.JsonArray();
+                    f["status"]=status=="conflicting"?"Conflicting original-image evidence":"No reliable original-image evidence";
+                }
+            }
+            node["originalImageEvidence"]=System.Text.Json.Nodes.JsonNode.Parse(result.GetRawText());
+            return (JsonSerializer.SerializeToElement(node,Json),"Original-image publication stage: "+result.GetProperty("semantic_status").GetString()+". Identity fields use original-image evidence; existing values retained when uncertain.");
+        }
+        catch(Exception ex) when(ex is not OperationCanceledException)
+        {return (publication,"Original-image publication stage failed; existing indexed evidence retained: "+ex.Message[..Math.Min(300,ex.Message.Length)]);}
+    }
     public static async Task<CatalogPlan> CatalogAsync(string root, LibraryItem item, IReadOnlyList<LibraryItem> library, IEnumerable<GuidevaultLaunchBoxGame> games, bool replace, CancellationToken token, string mode="legacy", JsonElement? contentReview=null)
     {
         bool cleanMode=contentReview.HasValue&&mode=="clean";
@@ -1832,6 +1885,10 @@ public static class GuidevaultDocumentIndex
         var editorial=JsonSerializer.SerializeToElement(await EditorialAsync(root,item,games,token,cachedVisionOnly:contentReview.HasValue),Json);
         var publication=JsonSerializer.SerializeToElement(await PublicationAsync(root,item,library,token,editorialEvidence:contentReview.HasValue?null:editorial),Json);
         var changes=new List<CatalogChange>(); var held=new List<string>(); var values=new Dictionary<string,object>();
+        if(contentReview.HasValue)
+        {
+            var original=await OriginalPublicationAsync(root,item,publication,token); publication=original.Publication; held.Add(original.Diagnostic);
+        }
         var recordStatus=MetadataStatusHelper.Normalize(item.MetadataStatus);
         var protectedItem=recordStatus is MetadataStatusHelper.Locked or MetadataStatusHelper.ManualOnly || (recordStatus==MetadataStatusHelper.Reviewed&&!contentReview.HasValue);
         bool manual=(item.MetadataSource??"").Contains("Manual edit",StringComparison.OrdinalIgnoreCase);
@@ -1921,12 +1978,13 @@ public static class GuidevaultDocumentIndex
         foreach(var field in publication.GetProperty("fields").EnumerateArray())
         {
             var key=S(field,"field");if(!permitted.Contains(key))continue;
-            var candidates=field.GetProperty("candidates");if(candidates.GetArrayLength()!=1){if(candidates.GetArrayLength()>1){conflicting.Add(key);held.Add(key=="issueNumber"?"Issue number: printed volume/issue and library sequence may differ; existing numbering retained — "+string.Join(" / ",candidates.EnumerateArray().Select(c=>S(c,"value"))):key+": conflicting publication evidence");}continue;}
+            var candidates=field.GetProperty("candidates");if(S(field,"status")=="Conflicting original-image evidence"){conflicting.Add(key);held.Add(key+": conflicting original-image evidence; existing value retained");continue;}if(candidates.GetArrayLength()!=1){if(candidates.GetArrayLength()>1){conflicting.Add(key);held.Add(key=="issueNumber"?"Issue number: printed volume/issue and library sequence may differ; existing numbering retained — "+string.Join(" / ",candidates.EnumerateArray().Select(c=>S(c,"value"))):key+": conflicting publication evidence");}continue;}
             var c=candidates[0];var val=S(c,"value");var support=S(c,"support");bool direct=support=="Direct or reviewed";
             // Indirect evidence never replaces a populated field; language and repeated publication contacts may fill blanks.
             var ev=c.GetProperty("evidence").EnumerateArray().ToArray();
             bool repeatedContact=ev.Where(e=>S(e,"source").Contains("correspondence",StringComparison.OrdinalIgnoreCase)&&e.GetProperty("page").ValueKind==JsonValueKind.Number).Select(e=>e.GetProperty("page").GetInt32()).Distinct().Count()>=2;
-            bool indirectAllowed=key=="languageTag"||(key is "publisher" or "region")&&repeatedContact;
+            bool originalReview=support=="Original-image review candidate";
+            bool indirectAllowed=originalReview||key=="languageTag"||(key is "publisher" or "region")&&repeatedContact;
             if(!direct&&!indirectAllowed){held.Add(key+": indirect evidence only — "+val);continue;}
             // Compound publishing credits can be truncated by OCR; preserve the evidence, not the incomplete name.
             if(key=="publisher"&&Regex.IsMatch(val,@"\b(?:in conjunction with|in association with|in cooperation with|in partnership with|together with|on behalf of)\b",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant))
