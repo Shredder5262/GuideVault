@@ -1817,7 +1817,8 @@ public static class GuidevaultDocumentIndex
         var editorial=JsonSerializer.SerializeToElement(await EditorialAsync(root,item,games,token,cachedVisionOnly:contentReview.HasValue),Json);
         var publication=JsonSerializer.SerializeToElement(await PublicationAsync(root,item,library,token,editorialEvidence:contentReview.HasValue?null:editorial),Json);
         var changes=new List<CatalogChange>(); var held=new List<string>(); var values=new Dictionary<string,object>();
-        var protectedItem=MetadataStatusHelper.Normalize(item.MetadataStatus) is MetadataStatusHelper.Reviewed or MetadataStatusHelper.Locked or MetadataStatusHelper.ManualOnly;
+        var recordStatus=MetadataStatusHelper.Normalize(item.MetadataStatus);
+        var protectedItem=recordStatus is MetadataStatusHelper.Locked or MetadataStatusHelper.ManualOnly || (recordStatus==MetadataStatusHelper.Reviewed&&!contentReview.HasValue);
         bool manual=(item.MetadataSource??"").Contains("Manual edit",StringComparison.OrdinalIgnoreCase);
         var current=JsonSerializer.SerializeToElement(item,Json);
         bool profileEvidence=editorial.GetProperty("profileAuthoritative").GetBoolean();
@@ -1894,7 +1895,7 @@ public static class GuidevaultDocumentIndex
             bool emptyPlaceholder=before.ValueKind==JsonValueKind.String&&Regex.IsMatch(before.GetString()??"",@"^\s*(?:unknown|unspecified|not specified|n/?a)\s*$",RegexOptions.IgnoreCase);
             bool populated=Nonempty(before)||before.ValueKind==JsonValueKind.String&&!string.IsNullOrWhiteSpace(before.GetString());
             // Explicit replacement of an unreviewed record may correct manually entered data.
-            // Reviewed, locked and manual-only records and field locks still take precedence above.
+            // Unified preview may propose changes to Reviewed records; Locked/ManualOnly and field locks remain protected.
             bool manualProtected=manual&&!replaceMode&&!(appendList&&addMode);
             bool replacementDisabled=!(appendList&&addMode)&&(addMode&&!emptyPlaceholder||!replace&&!dateEnrichment&&!emptyPlaceholder);
             if(populated&&(manualProtected||!canReplace||replacementDisabled)){held.Add(field+": existing value retained ("+(manualProtected?"manual edit source":replacementDisabled?"replacement option disabled":"insufficient replacement evidence")+") — "+reason+(contentReview.HasValue?" — Detected: "+after.ToString():""));return;}
@@ -2135,8 +2136,8 @@ public static class GuidevaultDocumentIndex
         update=MetadataLockHelper.FilterLockedFields(update,item.MetadataLocks);
         var filtered=JsonSerializer.SerializeToElement(update,Json);
         foreach(var c in changes.Where(c=>!filtered.TryGetProperty(c.Field,out var v)||v.ValueKind==JsonValueKind.Null).ToArray()){changes.Remove(c);held.Add(c.Field+": protected by field alias lock");}
-        if(changes.Count>0&&!manual)update=update with{MetadataSource=contentReview.HasValue?"Content Intelligence v5.4":"Magazine document index v8.0 Phase 5.5"};
-        return new CatalogPlan(contentReview.HasValue?"content-intelligence-v5.4":"v8.0-phase5.5",fp,update,changes,held,publication,editorial,Math.Round(clock.Elapsed.TotalSeconds,2),mode);
+        if(changes.Count>0&&!manual)update=update with{MetadataSource=contentReview.HasValue?"Content Intelligence v5.5":"Magazine document index v8.0 Phase 5.5"};
+        return new CatalogPlan(contentReview.HasValue?"content-intelligence-v5.5":"v8.0-phase5.5",fp,update,changes,held,publication,editorial,Math.Round(clock.Elapsed.TotalSeconds,2),mode);
     }
     public static async Task SaveCatalogReportAsync(string root,LibraryItem item,CatalogPlan plan,CancellationToken token)
     {
@@ -2147,7 +2148,7 @@ public static class GuidevaultDocumentIndex
     public static async Task<CatalogPlan?> LatestUnifiedCatalogAsync(string root,LibraryItem item,CancellationToken token)
     {
         var fp=Fingerprint(item);var plan=await Read<CatalogPlan>(Path.Combine(DirectoryFor(root,item,fp),"catalog-report.json"),token);
-        return plan is not null&&plan.Fingerprint==fp&&plan.Revision=="content-intelligence-v5.4"?plan:null;
+        return plan is not null&&plan.Fingerprint==fp&&plan.Revision=="content-intelligence-v5.5"?plan:null;
     }
 
     // Phase 4.2: bounded server-owned jobs. Saved page records remain the durable resume checkpoint.
@@ -2232,7 +2233,8 @@ public static class GuidevaultDocumentIndex
     }
     public static CatalogPlan SelectCatalogChanges(CatalogPlan plan,string[] fields,LibraryItem item)
     {
-        if(MetadataStatusHelper.Normalize(item.MetadataStatus) is MetadataStatusHelper.Reviewed or MetadataStatusHelper.Locked or MetadataStatusHelper.ManualOnly)throw new InvalidOperationException("Magazine metadata is protected. Scan again after changing review status.");
+        var recordStatus=MetadataStatusHelper.Normalize(item.MetadataStatus);
+        if(recordStatus is MetadataStatusHelper.Locked or MetadataStatusHelper.ManualOnly || (recordStatus==MetadataStatusHelper.Reviewed&&plan.Revision!="content-intelligence-v5.5"))throw new InvalidOperationException("Magazine metadata is protected. Scan again after changing review status.");
         var wanted=fields.ToHashSet(StringComparer.Ordinal);
         var changes=plan.Changes.Where(c=>wanted.Contains(c.Field)).ToList();
         if(changes.Count==0||changes.Count!=wanted.Count)throw new InvalidOperationException("Selection is not part of this scan preview.");

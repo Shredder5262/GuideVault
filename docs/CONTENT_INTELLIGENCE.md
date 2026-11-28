@@ -78,3 +78,7 @@ Deployment checks: replay known Nintendo Power and Sega Force cached reports, th
 ## v5.4 — Discovery independent of approval
 
 A unique eligible catalog ID with a full local title heading and substantive coverage can become a probable review lead without explicit issue-wide platform context. Ambiguous ports, chronology conflicts, fragmented headings, advertisements, and weak mentions are not automatically promoted. Dense title-only directories are reference evidence. Overview discovery uses distinct supported game titles per platform, not page counts, and includes substantive unresolved titles where the canonical title is unambiguous. Metadata locks, Reviewed status, and existing approval requirements remain unchanged; detected values are visible even when held.
+
+## v5.5 — Identity and coverage review
+
+Unique catalog candidates with local gameplay and recorded title evidence may be offered as probable matches even without a strict standalone heading. Local assistance signals classify cheats, passwords, tips and walkthroughs; publication context is a tentative fallback only. Unresolved evidence explains the reason and permits explicit confirmation of a compatible catalog candidate with a reviewed page and coverage. Directory and other reference-only evidence cannot be approved through this action. Unified previews allow explicit selected changes on Reviewed records; record Locked/ManualOnly and individual field locks remain protected. Legacy scanner protection is unchanged. No automatic write-back.

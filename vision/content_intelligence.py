@@ -3,7 +3,7 @@
 import argparse, json, os, re, sys, time, tempfile, unicodedata, statistics
 from collections import Counter, defaultdict
 from pathlib import Path
-REV = 'content-intelligence-v5.4-review-discovery'
+REV = 'content-intelligence-v5.5-independent-identity'
 DATA = Path(os.environ.get("GUIDEVAULT_DATA", "/data"))
 def read(p):
     return json.loads(p.read_text(encoding='utf-8-sig'))
@@ -1358,8 +1358,25 @@ def descriptive_coverage(r, p, selected):
     return 'Brief Mention'
 
 
+def assistance_coverage(r, kind, label):
+    """Use article-local evidence; publication genre is only a fallback for existing gameplay evidence."""
+    if kind not in ('Gameplay information (review lead)','Gameplay tips','Cheats / passwords','Game Feature','Game Spotlight','Strategy guide','Walkthrough'):
+        return kind
+    local=' '.join(region_text(str(x)) for x in r.get('nearby_gameplay_text',[]))
+    local+=' '+' '.join(region_text(e.get('quote','')) for e in r.get('kind_evidence',[]))
+    if re.search(r'\b(?:passwords?|passw\w{2,})\b',local,re.I): return 'Passwords'
+    if re.search(r'\b(?:cheat codes?|secret codes?|sound test|level select|invincib\w*|unlimited (?:lives|ammo|ammunition)|extra lives|extra continues|button combination)\b',local,re.I): return 'Cheats & Secrets'
+    if kind=='Cheats / passwords': return kind
+    if re.search(r'\b(?:walkthrough|step.by.step)\b',local,re.I): return 'Walkthrough'
+    if re.search(r'\b(?:boss|defeat)\b',local,re.I) and re.search(r'\b(?:attack|weakness|dodge|hit|kick)\b',local,re.I): return 'Boss Guide'
+    if re.search(r'\b(?:strategy guide|tactics)\b',local,re.I): return 'Strategy Guide'
+    if re.search(r'\b(?:tips|tricks|how to|strategy|hidden|continue[sd]?|beat|codes?)\b',local,re.I) or kind=='Gameplay tips': return 'Tips & Tricks'
+    if kind=='Gameplay information (review lead)' and local.strip() and re.search(r'\b(?:tips|cheats|strategy|walkthrough|secret weapons and tactics)\b',label,re.I): return 'Tips & Tricks (publication context; verify)'
+    return 'Gameplay coverage (type needs review)' if kind=='Gameplay information (review lead)' else kind
+
+
 def substantive_kind(kind):
-    return bool(re.match(r'^(?:Game review|Game feature|Game profile|Preview|Game preview|Tips|Gameplay|Cheats|Walkthrough|Strategy|Game Spotlight|Game Overview|Game News|Game Comparison|Interview|Reader Q&A|Reader Tips|Retrospective|Boss Guide|Level Guide|Map / level guide|Maps & Diagrams)',kind or '',re.I))
+    return bool(re.match(r'^(?:Game review|Game feature|Game profile|Preview|Game preview|Tips|Gameplay|Cheats|Passwords|Walkthrough|Strategy|Game Spotlight|Game Overview|Game News|Game Comparison|Interview|Reader Q&A|Reader Tips|Retrospective|Boss Guide|Level Guide|Map / level guide|Maps & Diagrams)',kind or '',re.I))
 
 
 def directory_context(p, records, context):
@@ -1452,6 +1469,7 @@ def unified_review(out, document_key=None):
     issue_scope=next(iter(scope_platforms)) if len(scope_platforms)==1 else None
     games={}; unresolved=[]; consumed=set(); navigation=[]
     page_map={p['page']:p for p in page_evidence.get('source_pages',[])}
+    genre_context=base['label']+' '+ ' '.join(p.get('text','') for n,p in page_map.items() if n<=3)
     suppressed=list(base.get('suppressed_evidence',[]))
     title_counts=Counter(r['page'] for r in base.get('candidates',[]))
     indexed_by_page=defaultdict(list)
@@ -1470,6 +1488,13 @@ def unified_review(out, document_key=None):
               'source_status':status,'evidence':evidence,'source_ref':ref,'catalog_candidates':candidates,
               'coverage_status':'unverified', 'viable_catalog_candidates':[c for c in candidates if eligible(c) and (evidence.get('context_compatible_catalog_ids') is None or c.get('id') in evidence['context_compatible_catalog_ids'])]}
         if selected is None:
+            vs=item['viable_catalog_candidates']; ids={c.get('id') for c in vs}
+            item['resolution_reason']=('Conflicting platform evidence' if evidence.get('platform_conflict') else
+                'Incomplete title or sequel evidence' if evidence.get('fragmented_heading') else
+                'No compatible catalog candidate' if not ids else
+                'Platform selection required' if len({c.get('platform') for c in vs})>1 else
+                'Multiple catalog editions' if len(ids)>1 else
+                'Catalog candidate found; coverage or title needs review')
             unresolved.append(item); return
         gid=selected.get('id')
         if not gid or not any(x.get('id')==gid for x in candidates): raise ValueError('Selected game missing from candidate set')
@@ -1529,7 +1554,9 @@ def unified_review(out, document_key=None):
         context=local_platform or issue_scope
         toc_supported=[c for c in r.get('platform_supported_catalog_candidates',[]) if eligible(c)]
         # If independent platform signals disagree, leave the record unresolved.
-        local_conflict=bool(len({platform_key(x['platform']) for x in local_platform_evidence})>1 or (local_platform and issue_scope and platform_key(local_platform)!=platform_key(issue_scope)))
+        local_conflict=bool(local_platform and issue_scope and platform_key(local_platform)!=platform_key(issue_scope))
+        # Multiple page-level headings on a multi-system page establish no exclusive
+        # context; only contradictory specific evidence is a conflict.
         toc_conflict=bool(context and toc_supported and any(platform_key(c['platform'])!=platform_key(context) for c in toc_supported))
         supported=[c for c in candidates if eligible(c) and context and platform_key(c['platform'])==platform_key(context)]
         if not context: supported=toc_supported
@@ -1558,13 +1585,21 @@ def unified_review(out, document_key=None):
         elif pc['kind']=='advertisement': kind='Possible advertisement'
         elif pc['kind']=='scoreboard': kind='High-score / competition reference'
         elif pc['kind']=='contents': kind='Contents reference'
-        # Substantive coverage plus a full title and one eligible catalog ID
+        if pc['kind'] not in ('cover','checklist','advertisement','contents','scoreboard','directory') and gameplay and kind in ('Game heading reference','Game title heading (coverage unverified)','Brief Mention'):
+            kind='Gameplay information (review lead)'
+        kind=assistance_coverage(r,kind,genre_context)
+        # Substantive coverage plus a credible title and one eligible catalog ID
         # is sufficient for a *probable* lead, even on a multi-platform issue.
         probable=False
         alias_keys={r['title_key'],*r.get('matched_alias_keys',[])}
         alias_keys.update(region_key(e['printed_title']) for e in r.get('evidence',[]) if e.get('printed_title') and e.get('match_method')=='catalog_alias' and len(tokens(e['printed_title']))>=2)
         full_heading=any(title_line_match(k,h[0]) for k in alias_keys for h in headings)
-        safe_heading=full_heading and not any(fragmented_heading(k,p) for k in alias_keys)
+        fragment=any(fragmented_heading(k,p) for k in alias_keys)
+        # Refine already associates nearby gameplay evidence with a title line.
+        # Accept its recorded title evidence even if a platform suffix or OCR
+        # punctuation prevents the stricter standalone-heading comparison.
+        title_anchor=bool(headings)  # refine() already validates title lines, including platform suffixes
+        safe_heading=not fragment and (full_heading or (title_anchor and gameplay and 'high_collision_title' not in r.get('review_signals',[])))
         options=supported if context or toc_supported else viable
         if (selected is None and r['page']>1 and safe_heading and substantive_kind(kind)
             and r.get('review_tier') in ('priority_review','review') and not r.get('promotion_signals')
@@ -1577,7 +1612,7 @@ def unified_review(out, document_key=None):
              'nearby_gameplay_text':r.get('nearby_gameplay_text',[]),'kind_evidence':r.get('kind_evidence',[]),
              'issue_platform_scope':issue_scope,'issue_platform_evidence':scope_evidence,'page_platform_evidence':local_platform_evidence,
              'contents_platform_hints':r.get('contents_platform_hints',[]),'fragmented_heading':fragmented_heading(r['title_key'],p),'platform_conflict':local_conflict or toc_conflict or r.get('platform_conflict',False),
-             'page_context':pc,'context_compatible_catalog_ids':[c['id'] for c in supported] if (context or toc_supported) and not (local_conflict or toc_conflict or r.get('platform_conflict')) else None,'identity_method':'unique_catalog_with_substantive_coverage' if probable else 'chronology_only_tentative' if selected and full_review and not context and not toc_supported else 'context_supported' if selected else None}
+             'page_context':pc,'context_compatible_catalog_ids':[c['id'] for c in supported] if (context or toc_supported) and not (local_conflict or toc_conflict or r.get('platform_conflict')) else None,'identity_method':'unique_catalog_with_local_coverage' if probable else 'chronology_only_tentative' if selected and full_review and not context and not toc_supported else 'context_supported' if selected else None}
         title=next((e['printed_title'] for e in r.get('evidence',[]) if e.get('printed_title') and e.get('source') in ('layout_lines','cached_vision_lines')),r['title_key'])
         if pc['kind'] in ('cover','checklist','contents','scoreboard','directory'):
             # These references never create a game lead. Link to an existing lead

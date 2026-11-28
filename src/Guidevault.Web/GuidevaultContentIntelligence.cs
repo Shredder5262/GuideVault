@@ -32,19 +32,36 @@ internal static class GuidevaultContentIntelligence
             throw new InvalidOperationException("Invalid review decision.");
         var matches = report.GetProperty("games").EnumerateArray().Where(g =>
             string.Equals(g.GetProperty("game_id").GetString(), payload.GameId, StringComparison.OrdinalIgnoreCase)).ToArray();
-        if (matches.Length != 1) throw new InvalidOperationException("Select a current game review lead.");
         var fingerprint = report.GetProperty("source_fingerprint").GetString()!;
-        if (payload.Action == "reject") return (fingerprint, "");
+        if (payload.Action == "reject" && matches.Length == 1) return (fingerprint, "");
         if (payload.Page is null || payload.Page < 1 || payload.Page > report.GetProperty("total_pages").GetInt32())
             throw new InvalidOperationException("Choose a valid reviewed digital page.");
-        var types = matches[0].GetProperty("evidence").EnumerateArray()
-            .Where(e => e.GetProperty("digital_page").ValueKind == JsonValueKind.Number && e.GetProperty("digital_page").TryGetInt32(out var page) && page == payload.Page)
+        JsonElement[] evidence;
+        if (payload.UnresolvedIndex.HasValue)
+        {
+            if(payload.Action != "confirm") throw new InvalidOperationException("Unresolved evidence supports confirmation only.");
+            var unresolved=report.GetProperty("unresolved_evidence");
+            int i=payload.UnresolvedIndex.Value;
+            if(i<0 || i>=unresolved.GetArrayLength())throw new InvalidOperationException("Unresolved evidence changed. Reload review.");
+            var e=unresolved[i];
+            if(e.GetProperty("digital_page").GetInt32()!=payload.Page || IsReference(e.GetProperty("content_kind").GetString()??"") ||
+                !e.GetProperty("viable_catalog_candidates").EnumerateArray().Any(c=>string.Equals(c.GetProperty("id").GetString(),payload.GameId,StringComparison.OrdinalIgnoreCase)))
+                throw new InvalidOperationException("Choose a compatible game and non-reference page from the current evidence.");
+            evidence=new[]{e};
+        }
+        else
+        {
+            if(matches.Length!=1)throw new InvalidOperationException("Select a current game review lead.");
+            evidence=matches[0].GetProperty("evidence").EnumerateArray().ToArray();
+        }
+        var types = evidence.Where(e => e.GetProperty("digital_page").ValueKind == JsonValueKind.Number && e.GetProperty("digital_page").TryGetInt32(out var page) && page == payload.Page)
             .Select(e => e.GetProperty("content_kind").GetString() ?? "")
             .Where(IsSubstantive).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        if (types.Length == 0) throw new InvalidOperationException("Choose a substantive coverage page, not a checklist or cover reference.");
+        if (types.Length == 0 && (!payload.UnresolvedIndex.HasValue || payload.CoverageTypes is not { Length: > 0 }))
+            throw new InvalidOperationException("Choose a substantive coverage page, or explicitly classify reviewed unresolved coverage.");
         if(payload.CoverageTypes is { Length: > 0 })
         {
-            var allowed=new[]{"Game Review","Game Feature","Game Preview","Walkthrough","Strategy Guide","Tips & Tricks","Cheats & Secrets","Level Guide","Boss Guide","Maps & Diagrams","Game Spotlight","Game Overview","Game News","Game Comparison","Interview","Reader Q&A","Reader Tips","Retrospective"};
+            var allowed=new[]{"Game Review","Game Feature","Game Preview","Walkthrough","Strategy Guide","Tips & Tricks","Cheats & Secrets","Level Guide","Boss Guide","Maps & Diagrams","Game Spotlight","Game Overview","Game News","Game Comparison","Interview","Reader Q&A","Reader Tips","Retrospective","Passwords","Cheat Codes"};
             if(payload.CoverageTypes.Length>allowed.Length||payload.CoverageTypes.Any(k=>!allowed.Contains(k,StringComparer.Ordinal)))throw new InvalidOperationException("Invalid reviewed coverage classification.");
             return (fingerprint,string.Join(" / ",payload.CoverageTypes.Distinct(StringComparer.Ordinal)));
         }
@@ -68,6 +85,8 @@ internal static class GuidevaultContentIntelligence
         kind.StartsWith("Tips", StringComparison.OrdinalIgnoreCase) ||
         kind.StartsWith("Gameplay", StringComparison.OrdinalIgnoreCase) ||
         kind.StartsWith("Cheats", StringComparison.OrdinalIgnoreCase) ||
+        kind.StartsWith("Passwords", StringComparison.OrdinalIgnoreCase) ||
+        kind.StartsWith("Cheat Codes", StringComparison.OrdinalIgnoreCase) ||
         kind.StartsWith("Walkthrough", StringComparison.OrdinalIgnoreCase) ||
         kind.StartsWith("Strategy", StringComparison.OrdinalIgnoreCase) ||
         kind.StartsWith("Game title heading", StringComparison.OrdinalIgnoreCase);
@@ -173,5 +192,6 @@ public sealed class GuidevaultContentDecision
     public string ReviewToken { get; set; } = "";
     public string ExpectedVersion { get; set; } = "";
     public int? Page { get; set; }
+    public int? UnresolvedIndex { get; set; }
     public string[]? CoverageTypes { get; set; }
 }
