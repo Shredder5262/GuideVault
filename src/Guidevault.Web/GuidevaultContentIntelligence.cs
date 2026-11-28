@@ -57,7 +57,9 @@ internal static class GuidevaultContentIntelligence
         var types = evidence.Where(e => e.GetProperty("digital_page").ValueKind == JsonValueKind.Number && e.GetProperty("digital_page").TryGetInt32(out var page) && page == payload.Page)
             .Select(e => e.GetProperty("content_kind").GetString() ?? "")
             .Where(IsSubstantive).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        if (types.Length == 0 && (!payload.UnresolvedIndex.HasValue || payload.CoverageTypes is not { Length: > 0 }))
+        var headingReview = evidence.Any(e => e.GetProperty("digital_page").GetInt32() == payload.Page &&
+            string.Equals(e.GetProperty("content_kind").GetString(), "Game heading reference", StringComparison.OrdinalIgnoreCase));
+        if (types.Length == 0 && ((!payload.UnresolvedIndex.HasValue && !headingReview) || payload.CoverageTypes is not { Length: > 0 }))
             throw new InvalidOperationException("Choose a substantive coverage page, or explicitly classify reviewed unresolved coverage.");
         if(payload.CoverageTypes is { Length: > 0 })
         {

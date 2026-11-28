@@ -18714,7 +18714,7 @@ function gvPublicationVerificationRows(report) {
 function gvAttachContentIntelligence(dialog, session, item) {
   const panel = document.createElement('section');
   panel.className = 'gv-magscan-content gv-scan-workspace gv-ci-workspace';
-  panel.innerHTML = `<section class="gv-scan-card gv-ci-card"><div class="gv-scan-heading"><h2>Content Intelligence</h2><small>v5.6 · Unified analysis</small></div>
+  panel.innerHTML = `<section class="gv-scan-card gv-ci-card"><div class="gv-scan-heading"><h2>Content Intelligence</h2><small>v5.7 · Unified analysis</small></div>
     <p class="sub">Indexes missing pages, analyzes publication metadata and game coverage. Metadata and game links are saved only when explicitly approved.</p>
     <div class="gv-scan-actions"><button type="button" class="primary" data-ci-run>Analyze Content</button><button type="button" class="ghost" data-ci-stop disabled>Stop</button><button type="button" class="ghost" data-ci-refresh>Load Last Scan</button></div>
     <label class="gv-ci-toggle"><input type="checkbox" data-ci-visual><span>Recover missing headings with targeted OCR (PDF / CBZ)</span></label>
@@ -18761,7 +18761,7 @@ function gvAttachContentIntelligence(dialog, session, item) {
     field(d,'Region classification',x.region_kind);field(d,'Region evidence',x.region_signals);field(d,'Page classification',human(x.page_context?.kind));field(d,'Page classification evidence',x.page_context?.signals);field(d,'Identity method',human(x.identity_method));field(d,'Review reason',e.resolution_reason||human(e.source_status));field(d,'Matching signals',(x.flags||[]).map(human));field(d,'Platform context',x.issue_platform_scope||x.section_platform_hint||(x.platform_hints||[]).join(', '));
     if(x.platform_conflict)field(d,'Platform evidence','Conflicting platform signals — review required');
     if(x.fragmented_heading)field(d,'Title evidence','Possible incomplete title or sequel number — review required');
-    field(d,'Publisher',x.publisher);field(d,'Description',x.description_ocr);field(d,'Nearby gameplay evidence',x.nearby_gameplay_text);field(d,'Proposed range',x.digital_end_upper_bound?.digital?`${e.digital_page}–${x.digital_end_upper_bound.digital} (unverified)`:null);
+    field(d,'Publisher',x.publisher);field(d,'Description',x.description_ocr);field(d,'Nearby gameplay evidence',x.nearby_gameplay_text);field(d,'Local article text',x.local_article_text);field(d,'Proposed range',x.digital_end_upper_bound?.digital?`${e.digital_page}–${x.digital_end_upper_bound.digital} (unverified)`:null);
     const quotes=[...(x.quotes||[]).map(v=>v.quote||v.printed_title),...(x.heading_lines||[]).map(v=>v[0]),...(x.heading_evidence||[]).map(v=>v[0]),...(x.issue_platform_evidence||[]).map(v=>v.quote),...(x.page_platform_evidence||[]).map(v=>v.quote),...(x.platform_evidence||[]).map(v=>Array.isArray(v)?v[1]:v.quote),...(x.contents_observations||[]).map(v=>v.locator_evidence||v.heading)].filter(Boolean);
     if(quotes.length){d.append(node('small','OCR / supporting text'));for(const quote of [...new Set(quotes)])d.append(node('div',quote,'gv-ci-quote'));}
     return d;
@@ -18775,7 +18775,7 @@ function gvAttachContentIntelligence(dialog, session, item) {
   }
   function decisionControls(body,r){
     const d=decisionFor(r.game_id);const box=node('div',null,'gv-ci-decision');
-    const validPages=[...new Set((r.evidence||[]).filter(e=>substantive(e.content_kind)&&Number.isInteger(e.digital_page)).map(e=>e.digital_page))].sort((a,b)=>a-b);
+    const validPages=[...new Set((r.evidence||[]).filter(e=>(substantive(e.content_kind)||e.content_kind==='Game heading reference')&&Number.isInteger(e.digital_page)).map(e=>e.digital_page))].sort((a,b)=>a-b);
     field(box,'LaunchBox relationship',d?`${d.status}${d.fingerprint&&d.fingerprint!==report.source_fingerprint?' · source changed; review again':''}`:'No saved decision');
     const lbl=node('label','Reviewed destination: '), sel=node('select');sel.setAttribute('aria-label','Reviewed destination page');
     for(const n of validPages){const option=node('option',`Page ${n}`);option.value=String(n);sel.append(option);}
@@ -18789,7 +18789,11 @@ function gvAttachContentIntelligence(dialog, session, item) {
     const actions=node('div',null,'gv-scan-actions');
     const confirm=node('button','Confirm','primary'),reject=node('button','Reject','ghost'),correct=node('button','Correct Match','ghost');
     for(const b of [confirm,reject,correct]){b.type='button';actions.append(b);}
-    const canApprove=!scanning&&!!validPages.length&&!!reviewToken;confirm.disabled=!canApprove;correct.disabled=!canApprove;reject.disabled=scanning||!reviewToken;
+    const needsCoverage=()=>!(r.evidence||[]).some(e=>e.digital_page===Number(sel.value)&&substantive(e.content_kind));
+    const canApprove=()=>!busy&&!scanning&&!!validPages.length&&!!reviewToken&&(!needsCoverage()||[...checks.values()].some(c=>c.checked));
+    const syncApproval=()=>{confirm.disabled=!canApprove();correct.disabled=!canApprove();reject.disabled=busy||scanning||!reviewToken;};
+    sel.onchange=syncApproval;for(const cb of checks.values())cb.onchange=syncApproval;syncApproval();
+    box.append(node('small','Heading-only pages require a manually selected coverage classification before confirmation. Directory and other reference pages cannot be selected.'));
     box.append(actions);
     const correction=node('div',null,'gv-ci-correction');correction.hidden=true;
     const query=node('input');query.type='search';query.placeholder='Search LaunchBox game title';query.value=r.title;
@@ -18798,7 +18802,7 @@ function gvAttachContentIntelligence(dialog, session, item) {
     const result=node('p','','sub');correction.append(node('small','Correction rejects the original association and confirms the selected game. Verify the page applies to that exact game and platform.'),query,find,options,save,result);box.append(correction);body.append(box);
     let choices=[];
     const submit=async(action,target)=>{
-      if(busy||scanning)return;
+      if(busy||scanning||(action!=='reject'&&!canApprove()))return;
       const page=action==='reject'?null:Number(sel.value);
       const message=action==='reject'?`Reject ${r.title} (${r.platform}) for this magazine? This removes it from active game literature.`:action==='correct'?`Reject ${r.title} (${r.platform}) and confirm ${target.title} (${target.platform}) on digital page ${page}?`: `Confirm ${r.title} (${r.platform}) on digital page ${page}? This makes the magazine available to game clients.`;
       if(!window.confirm(message))return;
@@ -18847,11 +18851,11 @@ function gvAttachContentIntelligence(dialog, session, item) {
     if(!records.length){out.append(node('p',filter?'No results match this filter.':`No ${names[view].toLowerCase()} for this review.`,'gv-ci-empty'));return;}
     const header=node('div',null,'gv-ci-row-head gv-ci-table-head');for(const h of [view==='navigation_leads'?'Section':'Game / title','Platform','Coverage','Digital page(s)','Status'])header.append(node('span',h));out.append(header);
     for(const r of records){if(view==='games'){
-      const d=decisionFor(r.game_id);const pages=r.digital_pages||[];const current=d?.fingerprint===report.source_fingerprint;
+      const d=decisionFor(r.game_id);const pages=r.coverage_pages??r.digital_pages??[];const pendingPages=r.coverage_review_pages||[];const referencePages=r.reference_pages||[];const current=d?.fingerprint===report.source_fingerprint;
       const preferred=current&&d?.status==='Confirmed'&&Number.isInteger(d.preferredPage)?d.preferredPage:r.primary_digital_page;
-      out.append(resultRow(r.title,r.platform,pages.length?pages.join(', '):Number.isInteger(preferred)?String(preferred):'—',d?.status&&['Confirmed','Rejected'].includes(d.status)?(d.fingerprint&&!current?d.status+' · re-review':d.status):confidence(r.confidence),body=>{
+      out.append(resultRow(r.title,r.platform,pages.length?pages.join(', '):pendingPages.length?pendingPages.join(', ')+' (review)':'—',d?.status&&['Confirmed','Rejected'].includes(d.status)?(d.fingerprint&&!current?d.status+' · re-review':d.status):confidence(r.confidence),body=>{
         decisionControls(body,r);if(Number.isInteger(preferred)){const primary=node('div',null,'gv-ci-pages');primary.append(node('strong',current&&d?.status==='Confirmed'?'Approved reader page: ':'Proposed reader page: '),pageLink(preferred));body.append(primary);}
-        links(body,pages.filter(n=>n!==preferred));for(const e of r.evidence||[])body.append(details(e,false));
+        links(body,pages.filter(n=>n!==preferred));if(pendingPages.length){body.append(node('small','Heading pages — coverage review'));links(body,pendingPages);}if(referencePages.length){body.append(node('small','Reference pages — not reader destinations'));links(body,referencePages);}for(const e of r.evidence||[])body.append(details(e,false));
       },current&&d?.status==='Confirmed'&&d.coverage?d.coverage:[...new Set((r.evidence||[]).filter(e=>substantive(e.content_kind)).map(e=>e.content_kind))].join(' / ')||'Coverage needs review'));
     }else if(view==='unresolved_evidence'||view==='references'){
       const pages=[...r.pages].sort((a,b)=>a-b);out.append(resultRow(r.title,[...r.platforms].join(', '),pages.join(', '),view==='references'?'Reference only':[...new Set(r.evidence.map(e=>e.resolution_reason||'Review required'))].join(' / '),body=>{links(body,pages);for(const e of r.evidence||[]){body.append(details(e,false));if(view!=='references')unresolvedControls(body,e);}},[...new Set(r.evidence.map(e=>e.content_kind))].join(' / ')));
