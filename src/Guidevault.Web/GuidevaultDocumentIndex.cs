@@ -1994,7 +1994,7 @@ public static class GuidevaultDocumentIndex
         }
         void Offer(string field,object value,string reason,bool canReplace=true,bool appendList=false)
         {
-            var after=JsonSerializer.SerializeToElement(value,Json); if(!Nonempty(after))return;
+            var after=JsonSerializer.SerializeToElement(value,Json); if(!Nonempty(after)&&!((field is "primarySystem" or "platformFocus")&&string.Equals(value.ToString(),"Multi-Platform",StringComparison.OrdinalIgnoreCase)))return;
             var before=current.TryGetProperty(field,out var old)?old:JsonSerializer.SerializeToElement<object?>(null,Json);
             if(Equal(field,before,after))return;
             if(field=="publicationDate" && before.ValueKind==JsonValueKind.String && after.ValueKind==JsonValueKind.String)
@@ -2229,7 +2229,7 @@ public static class GuidevaultDocumentIndex
             // Platform coverage is not the same as the platform with the most recognized games.
             var namedPlatforms=ciPlatforms.Where(v=>Meaningful(v)&&!BroadPlatform(v)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
             if(namedPlatforms.Length>1)dominant="Multi-Platform";
-            if(Meaningful(dominant))
+            if(Meaningful(dominant)||string.Equals(dominant,"Multi-Platform",StringComparison.OrdinalIgnoreCase))
             {
                 var platformReason=namedPlatforms.Length>1?"Multiple named platforms in supported editorial coverage":"Content Intelligence supported platform coverage; ambiguous ports do not vote";
                 if(!conflicting.Contains("primarySystem")||namedPlatforms.Length>1)Offer("primarySystem",dominant,platformReason);
@@ -2312,6 +2312,33 @@ public static class GuidevaultDocumentIndex
                 if(totals.Count==0&&anchors is not null&&anchors.Count()>=4&&anchors.Max(f=>f.Digital)-anchors.Min(f=>f.Digital)>=6&&anchors.Any(f=>f.Digital==manifest.TotalPages)&&anchors.Count()>=folios.Count*.8)
                     Offer("pageCount",anchors.Max(f=>f.Printed),"Inferred from final printed folio and "+anchors.Count()+" consistent footer anchors; verify physical total including covers before approving");
                 else held.Add("pageCount: physical total not established; "+manifest.TotalPages+" digital images/pages indexed."+(anchors is not null&&anchors.Count()>=3?" Last consistent printed folio: "+anchors.Max(f=>f.Printed)+" (digital page "+anchors.Max(f=>f.Digital)+"); not a verified total.":"")+" Existing metadata retained; verify printed pagination manually.");
+            }
+        }
+        // Explicit review choices are part of the same server-owned preview, not arbitrary client metadata.
+        // They are never selected automatically; existing locks and record protections still apply.
+        if(contentReview.HasValue&&!protectedItem)
+        {
+            var reviewable=new HashSet<string>(StringComparer.Ordinal){"magazineTitle","issueNumber","volume","coverDate","publicationDate","publisher","writer","region","languageTag","magazineCategory","barcodeUpcIssn","issn","coverSubject"};
+            void ReviewChoice(string key,string val,string reason)
+            {
+                if(values.ContainsKey(key)||MetadataLockHelper.IsLocked(item.MetadataLocks,key)||(!Meaningful(val)&&!((key is "primarySystem" or "platformFocus")&&string.Equals(val,"Multi-Platform",StringComparison.OrdinalIgnoreCase))))return;
+                var before=current.TryGetProperty(key,out var old)?old:JsonSerializer.SerializeToElement<object?>(null,Json);
+                var after=JsonSerializer.SerializeToElement(val,Json);
+                if(Equal(key,before,after))return;
+                values[key]=val;changes.Add(new(key,before,after,"Manual review — "+reason));
+            }
+            foreach(var f in publication.GetProperty("fields").EnumerateArray())
+            {
+                var key=S(f,"field");if(!reviewable.Contains(key)||conflicting.Contains(key)||f.GetProperty("candidates").GetArrayLength()!=1)continue;
+                var candidate=f.GetProperty("candidates")[0];
+                ReviewChoice(key,S(candidate,"value"),"Detected publication candidate; existing value retained unless explicitly accepted.");
+            }
+            var discovery=contentReview.Value.TryGetProperty("overview_discovery",out var ov)&&ov.ValueKind==JsonValueKind.Object?ov:default;
+            if(discovery.ValueKind==JsonValueKind.Object)
+            {
+                var named=A(discovery,"featuredPlatforms").Where(v=>Meaningful(v)&&!Regex.IsMatch(v,@"^(?:arcade|console|computer|consoles|computers)$",RegexOptions.IgnoreCase)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+                var system=named.Length>1?"Multi-Platform":named.Length==1?named[0]:"";
+                if(system.Length>0)ReviewChoice("primarySystem",system,"Supported editorial platforms; accept to replace the existing primary system.");
             }
         }
         if(Fingerprint(item)!=fp)throw new InvalidOperationException("Source changed during cataloging. Re-index first.");

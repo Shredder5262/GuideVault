@@ -59,6 +59,22 @@ body.colorscape-active #detailMagazineScanHost .gv-verify-row,body.colorscape-ac
 body.colorscape-active #detailMagazineScanHost .gv-verify-evidence{background:rgba(var(--colorscape-rgb),.08)}
 @media(max-width:700px){#detailMagazineScanHost .gv-verify-head{grid-template-columns:minmax(0,1fr) minmax(0,1fr)} }
 
+/* Quick approval: compact publication rows; technical evidence stays collapsed. */
+#detailMagazineScanHost .gv-ci-approval-intro{margin:16px 0 8px}
+#detailMagazineScanHost .gv-ci-approval-intro h3{margin:0 0 5px;font-size:1rem}
+#detailMagazineScanHost .gv-ci-approval-intro p{margin:0 0 8px}
+#detailMagazineScanHost .gv-ci-approval-row{display:grid;grid-template-columns:minmax(110px,1fr) minmax(0,2fr) minmax(80px,auto);align-items:start;gap:12px;border-top:1px solid var(--border,rgba(139,157,205,.22));padding:9px 0;overflow-wrap:anywhere;font-size:.88rem}
+#detailMagazineScanHost .gv-ci-approval-name,#detailMagazineScanHost .gv-ci-approval-value{min-width:0;display:flex;flex-direction:column;gap:3px}
+#detailMagazineScanHost .gv-ci-approval-value small,#detailMagazineScanHost .gv-ci-approval-evidence{opacity:.78;font-size:.78rem}
+#detailMagazineScanHost .gv-ci-approval-value small:empty{display:none}
+#detailMagazineScanHost .gv-ci-approval-evidence summary,#detailMagazineScanHost .gv-ci-approval-extra>summary{cursor:pointer}
+#detailMagazineScanHost .gv-ci-approval-control select{width:100%;min-width:80px;max-width:120px;font-size:.82rem}
+#detailMagazineScanHost .gv-ci-approval-control{justify-self:end;min-width:80px;text-align:right}
+#detailMagazineScanHost .gv-ci-approval-extra{margin:14px 0;padding:10px 0;border-top:1px solid var(--border,rgba(139,157,205,.22))}
+#detailMagazineScanHost .gv-ci-approval-extra>summary{font-weight:600}
+#detailMagazineScanHost .gv-scan-metrics[hidden],#detailMagazineScanHost .gv-ci-filter[hidden]{display:none}
+@media(max-width:560px){#detailMagazineScanHost .gv-ci-approval-row{grid-template-columns:minmax(0,1fr) auto;gap:5px 10px}#detailMagazineScanHost .gv-ci-approval-value{grid-column:1;grid-row:2}#detailMagazineScanHost .gv-ci-approval-control{grid-column:2;grid-row:1 / span 2}}
+
 /* Content Intelligence: scoped to the inline magazine review workspace. */
 #detailMagazineScanHost .gv-ci-workspace{margin-top:12px}
 #detailMagazineScanHost .gv-ci-toggle{display:flex;align-items:center;justify-content:flex-start;gap:9px;margin:8px 0 14px;cursor:pointer}
