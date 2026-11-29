@@ -33,7 +33,26 @@ internal static class GuidevaultContentIntelligence
         var matches = report.GetProperty("games").EnumerateArray().Where(g =>
             string.Equals(g.GetProperty("game_id").GetString(), payload.GameId, StringComparison.OrdinalIgnoreCase)).ToArray();
         var fingerprint = report.GetProperty("source_fingerprint").GetString()!;
-        if (payload.Action == "reject" && matches.Length == 1) return (fingerprint, "");
+        if (payload.Action == "reject")
+        {
+            // Rejection is an issue/game decision, not a claim of substantive page coverage.
+            // Unresolved and reference-only leads can be rejected without inventing a reader page.
+            if (payload.UnresolvedIndex is int rejectedIndex)
+            {
+                var unresolved = report.GetProperty("unresolved_evidence");
+                if (rejectedIndex < 0 || rejectedIndex >= unresolved.GetArrayLength())
+                    throw new InvalidOperationException("Unresolved evidence changed. Reload review.");
+                var entry = unresolved[rejectedIndex];
+                bool ContainsGame(string key) => entry.TryGetProperty(key, out var candidates) &&
+                    candidates.ValueKind == JsonValueKind.Array && candidates.EnumerateArray().Any(c =>
+                        c.TryGetProperty("id", out var id) && string.Equals(id.GetString(), payload.GameId, StringComparison.OrdinalIgnoreCase));
+                if (!ContainsGame("catalog_candidates") && !ContainsGame("viable_catalog_candidates"))
+                    throw new InvalidOperationException("Select a game candidate from the current evidence.");
+                return (fingerprint, "");
+            }
+            if (matches.Length == 1) return (fingerprint, "");
+            throw new InvalidOperationException("Select a current game review lead.");
+        }
         if (payload.Page is null || payload.Page < 1 || payload.Page > report.GetProperty("total_pages").GetInt32())
             throw new InvalidOperationException("Choose a valid reviewed digital page.");
         JsonElement[] evidence;

@@ -18719,7 +18719,7 @@ function gvPublicationVerificationRows(report) {
 function gvAttachContentIntelligence(dialog, session, item) {
   const panel = document.createElement('section');
   panel.className = 'gv-magscan-content gv-scan-workspace gv-ci-workspace';
-  panel.innerHTML = `<section class="gv-scan-card gv-ci-card"><div class="gv-scan-heading"><h2>Content Intelligence</h2><small>v18 · Quick approval</small></div>
+  panel.innerHTML = `<section class="gv-scan-card gv-ci-card"><div class="gv-scan-heading"><h2>Content Intelligence</h2><small>v19 · Quick approval</small></div>
     <p class="sub">Indexes missing pages, analyzes publication metadata and game coverage. Metadata and game links are saved only when explicitly approved.</p>
     <div class="gv-scan-actions"><button type="button" class="primary" data-ci-run>Analyze Content</button><button type="button" class="ghost" data-ci-stop disabled>Stop</button><button type="button" class="ghost" data-ci-refresh>Load Last Scan</button></div>
     <details class="gv-ci-approval-extra"><summary>Scan options</summary><label class="gv-ci-toggle"><input type="checkbox" data-ci-visual><span>Recover missing headings and examine unresolved articles (PDF / CBZ)</span></label>
@@ -18741,7 +18741,29 @@ function gvAttachContentIntelligence(dialog, session, item) {
   const selectedFields=new Set();
   let approveLinks=true, initializedReviewJob="";
   const coverageChoices=['Game Review','Game Feature','Game Preview','Walkthrough','Strategy Guide','Tips & Tricks','Cheats & Secrets','Level Guide','Boss Guide','Maps & Diagrams','Game Spotlight','Game Overview','Game News','Game Comparison','Interview','Reader Q&A','Reader Tips','Retrospective','Passwords','Cheat Codes'];
-  const decisionFor = id => decisions.find(d=>d.gameId===id);
+  const decisionFor = id => decisions.find(d=>String(d.gameId).toLowerCase()===String(id).toLowerCase());
+  const rejected = id => decisionFor(id)?.status==='Rejected';
+  const candidateList = e => [...new Map([...(e.catalog_candidates||[]),...(e.viable_catalog_candidates||[])].filter(c=>c.id).map(c=>[c.id,c])).values()];
+  const activeCandidates = e => candidateList(e).filter(c=>!rejected(c.id));
+  const visibleEvidence = e => !candidateList(e).length||activeCandidates(e).length>0;
+  async function rejectMatch(game,entry=null){
+    if(busy||scanning||polling||!reviewToken||!game.id||rejected(game.id))return;
+    const index=entry==null?null:report?.unresolved_evidence?.indexOf(entry);
+    if(entry!=null&&!(index>=0))return;
+    if(!window.confirm(`Not a match: ${game.title} (${game.platform||'Unknown platform'})? Remove this connection for this magazine and prevent automatic rematching?`))return;
+    busy=true;controls();render();status.textContent='Saving rejection…';
+    try{
+      const response=await fetch(endpoint+'/decision',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'reject',gameId:game.id,unresolvedIndex:index,reviewToken,expectedVersion:decisionFor(game.id)?.version||''})});
+      const data=await response.json();if(!response.ok)throw new Error(data.error||data.detail||`HTTP ${response.status}`);
+      decisions=data.decisions||[];status.textContent=data.message+' Hidden from this review; other magazines are unaffected.';
+    }catch(e){status.textContent=e.message+' Load Last Scan before retrying.';}
+    finally{busy=false;controls();if(panel.isConnected)render();}
+  }
+  function rejectButton(game,entry=null){
+    const button=node('button','Not a match','ghost gv-ci-reject');button.type='button';button.disabled=busy||scanning||polling||!reviewToken||rejected(game.id);
+    button.setAttribute('aria-label',`Reject ${game.title} (${game.platform||'Unknown platform'}) for this magazine`);
+    button.onclick=e=>{e.preventDefault();e.stopPropagation();void rejectMatch(game,entry);};return button;
+  }
   const referenceKind = k => /^(Cover mention|Catalog \/ checklist reference|Game directory reference|Contents reference|High-score \/ competition reference|Possible advertisement|Brief Mention|Illustrated Reference)$/i.test(k||'');
   const substantive = k => /^(Game review|Game feature|Game profile|Preview|Game preview|Tips|Gameplay|Cheats|Passwords|Cheat Codes|Walkthrough|Strategy|Game title heading|Game Spotlight|Game Overview|Game News|Game Comparison|Interview|Reader Q&A|Reader Tips|Retrospective|Boss Guide|Level Guide|Map \/ level guide|Maps & Diagrams)/i.test(k||'');
   const primaryKinds = r => [...new Set((r.evidence||[]).filter(e=>e.digital_page===r.primary_digital_page&&substantive(e.content_kind)).map(e=>e.content_kind))].join(' / ');
@@ -18762,7 +18784,7 @@ function gvAttachContentIntelligence(dialog, session, item) {
   function details(e, showLink=true) {
     const d=node('div',null,'gv-ci-evidence');const x=e.evidence||{};
     if(showLink)links(d,[e.digital_page]);else field(d,'Digital page',e.digital_page);field(d,'Content type',e.content_kind);field(d,'Printed heading',e.printed_title);
-    const candidates=e.catalog_candidates||[];const viable=e.viable_catalog_candidates??candidates.filter(c=>!c.platform_conflict&&!['release_later_than_issue','platform_later_era'].includes(c.chronology));const viableIds=new Set(viable.map(c=>c.id));
+    const candidates=(e.catalog_candidates||[]).filter(c=>!rejected(c.id));const viable=e.viable_catalog_candidates??candidates.filter(c=>!c.platform_conflict&&!['release_later_than_issue','platform_later_era'].includes(c.chronology));const viableIds=new Set(viable.map(c=>c.id));
     if(candidates.length){d.append(node('small','Catalog candidates (excluded candidates marked)'));const list=node('div',null,'gv-ci-candidates');for(const c of candidates){const line=node('div',null,'gv-ci-candidate');line.append(node('strong',c.title),node('span',`${c.platform||'Unknown platform'}${c.release_year?' · '+c.release_year:''}`));if(!viableIds.has(c.id))line.append(node('small',c.platform_conflict?'Excluded: platform conflict':['release_later_than_issue','platform_later_era'].includes(c.chronology)?'Excluded: '+human(c.chronology):'Excluded by contextual platform evidence','gv-ci-warning'));else if(c.chronology==='possible_preview')line.append(node('small','Possible preview — date needs review','gv-ci-warning'));list.append(line);}d.append(list);}
     field(d,'Region classification',x.region_kind);field(d,'Region evidence',x.region_signals);field(d,'Page classification',human(x.page_context?.kind));field(d,'Page classification evidence',x.page_context?.signals);field(d,'Identity method',human(x.identity_method));field(d,'Review reason',e.resolution_reason||human(e.source_status));field(d,'Matching signals',(x.flags||[]).map(human));field(d,'Printed article platform',x.article_platform_hint);field(d,'Platform context',x.issue_platform_scope||x.section_platform_hint||(x.platform_hints||[]).join(', '));
     if(x.platform_conflict)field(d,'Platform evidence','Conflicting platform signals — review required');
@@ -18773,8 +18795,8 @@ function gvAttachContentIntelligence(dialog, session, item) {
     return d;
   }
   function groupedUnresolved(records){
-    const groups=new Map();for(const e of records){const ids=(e.catalog_candidates||[]).map(c=>c.id||`${c.title}|${c.platform}`).sort();const key=e.printed_title?JSON.stringify([ids.length?'':String(e.printed_title).toLowerCase(),ids,e.evidence?.article_platform_hint||'',(e.viable_catalog_candidates||[]).map(c=>c.id).sort()]):JSON.stringify(['untitled',e.source_ref,e.digital_page]);
-      const viable=e.viable_catalog_candidates??(e.catalog_candidates||[]).filter(c=>!c.platform_conflict&&!['release_later_than_issue','platform_later_era'].includes(c.chronology));const names=[...new Set(viable.map(c=>c.title))];const allNames=[...new Set((e.catalog_candidates||[]).map(c=>c.title))];
+    const groups=new Map();for(const e of records){const ids=activeCandidates(e).map(c=>c.id).sort();const key=e.printed_title?JSON.stringify([ids.length?'':String(e.printed_title).toLowerCase(),ids,e.evidence?.article_platform_hint||'',(e.viable_catalog_candidates||[]).map(c=>c.id).sort()]):JSON.stringify(['untitled',e.source_ref,e.digital_page]);
+      const viable=(e.viable_catalog_candidates??(e.catalog_candidates||[]).filter(c=>!c.platform_conflict&&!['release_later_than_issue','platform_later_era'].includes(c.chronology))).filter(c=>!rejected(c.id));const names=[...new Set(viable.map(c=>c.title))];const allNames=[...new Set(activeCandidates(e).map(c=>c.title))];
       if(!groups.has(key))groups.set(key,{title:(names.length===1?names[0]:allNames.length===1?allNames[0]:e.printed_title)||'Unidentified profile',platforms:new Set(),pages:new Set(),evidence:[]});
       const g=groups.get(key);if(e.evidence?.article_platform_hint)g.platforms.add(e.evidence.article_platform_hint);else for(const c of viable)if(c.platform)g.platforms.add(c.platform);g.pages.add(e.digital_page);g.evidence.push(e);
     }return [...groups.values()];
@@ -18818,13 +18840,16 @@ function gvAttachContentIntelligence(dialog, session, item) {
       catch(e){if(panel.isConnected){status.textContent=e.message+' Reload the review before retrying.';render();}}
       finally{busy=false;controls();}
     };
-    confirm.onclick=()=>void submit('confirm');reject.onclick=()=>void submit('reject');correct.onclick=()=>{correction.hidden=!correction.hidden;};
+    confirm.onclick=()=>void submit('confirm');reject.textContent='Not a match';reject.onclick=()=>void rejectMatch({id:r.game_id,title:r.title,platform:r.platform});correct.onclick=()=>{correction.hidden=!correction.hidden;};
     find.onclick=async()=>{if(busy||scanning)return;find.disabled=true;save.disabled=true;options.replaceChildren();result.textContent='Searching…';try{const response=await fetch(endpoint+'/catalog?q='+encodeURIComponent(query.value.trim()),{cache:'no-store'});const data=await response.json();if(!response.ok)throw new Error(data.error||`HTTP ${response.status}`);choices=data.filter(g=>g.id!==r.game_id);for(const g of choices){const opt=node('option',`${g.title} — ${g.platform}${g.region?' · '+g.region:''}${g.releaseYear?' · '+g.releaseYear:''}`);opt.value=g.id;options.append(opt);}save.disabled=!choices.length;result.textContent=choices.length?`${choices.length} candidate(s). Verify the platform and edition.`:'No alternative games found.';}catch(e){result.textContent=e.message;}finally{find.disabled=false;}};
     save.onclick=()=>{const target=choices.find(g=>g.id===options.value);if(target)void submit('correct',target);};
   }
   function unresolvedControls(body,e){
-    const candidates=e.viable_catalog_candidates||[], index=report?.unresolved_evidence?.indexOf(e)??-1;
-    if(!candidates.length||index<0||referenceKind(e.content_kind))return;
+    const candidates=(e.viable_catalog_candidates||[]).filter(c=>!rejected(c.id)), index=report?.unresolved_evidence?.indexOf(e)??-1;
+    if(index<0)return;
+    const rejectable=activeCandidates(e);
+    if(rejectable.length){const actions=node('div',null,'gv-ci-decision');actions.append(node('small','Remove incorrect catalog connections for this magazine'));for(const c of rejectable){const line=node('div',null,'gv-ci-reject-line');line.append(node('span',`${c.title} — ${c.platform||'Unknown platform'}`),rejectButton(c,e));actions.append(line);}body.append(actions);}
+    if(!candidates.length||referenceKind(e.content_kind))return;
     const box=node('div',null,'gv-ci-decision');field(box,'Review page',e.digital_page);field(box,'Why unresolved',e.resolution_reason||'Review title, platform and coverage');
     const select=node('select');select.setAttribute('aria-label','Choose LaunchBox game');
     const placeholder=node('option','Select exact game / platform');placeholder.value='';select.append(placeholder);
@@ -18837,22 +18862,23 @@ function gvAttachContentIntelligence(dialog, session, item) {
     save.onclick=async()=>{const c=candidates.find(c=>c.id===select.value);if(!c||save.disabled)return;if(!window.confirm(`Confirm ${c.title} (${c.platform}) on digital page ${e.digital_page}?`))return;
       busy=true;controls();sync();try{const response=await fetch(endpoint+'/decision',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'confirm',gameId:c.id,unresolvedIndex:index,page:e.digital_page,reviewToken,expectedVersion:decisionFor(c.id)?.version||'',coverageTypes:kind.value?[kind.value]:[]})});const data=await response.json();if(!response.ok)throw new Error(data.error||data.detail||`HTTP ${response.status}`);decisions=data.decisions||[];status.textContent=data.message;render();}catch(err){status.textContent=err.message+' Reload the review before retrying.';}finally{busy=false;controls();sync();}};
   }
-  function resultRow(title,platform,pages,state,fillBody,coverage="—"){
+  function resultRow(title,platform,pages,state,fillBody,coverage="—",quickReject=null){
     const d=node('details',null,'gv-ci-row');const head=node('summary',null,'gv-ci-row-head');
-    head.append(node('strong',title),node('span',platform||'—'),node('span',coverage||'—'),node('span',pages||'—'),node('span',state,state==='Confirmed'?'gv-ci-confirmed':'gv-ci-warning'));d.append(head);d.addEventListener('toggle',()=>{if(d.open&&d.childNodes.length===1){const body=node('div',null,'gv-ci-row-body');fillBody(body);d.append(body);}});return d;
+    const actionCell=node('div',null,'gv-ci-row-actions');actionCell.append(node('span',state,state==='Confirmed'?'gv-ci-confirmed':'gv-ci-warning'));if(quickReject)actionCell.append(rejectButton(quickReject.game,quickReject.entry));head.append(node('strong',title),node('span',platform||'—'),node('span',coverage||'—'),node('span',pages||'—'),actionCell);d.append(head);d.addEventListener('toggle',()=>{if(d.open&&d.childNodes.length===1){const body=node('div',null,'gv-ci-row-body');fillBody(body);d.append(body);}});return d;
   }
   function render(){
     const out=q('[data-ci-results]'), metrics=q('[data-ci-metrics]');out.replaceChildren();metrics.replaceChildren();q('[data-ci-tools]').hidden=!report&&!metadata;if(!report&&!metadata)return;
     const av=report?.article_vision;if(av?.status){const v=node('div',null,'gv-scan-metric');v.append(node('strong',`${av.completed||0}/${av.selected||0}`),node('small',`Article vision · ${human(av.status)} · ${av.eligible||0} eligible`));metrics.append(v);}
-    const raw=report?.unresolved_evidence||[];
+    const raw=(report?.unresolved_evidence||[]).filter(visibleEvidence);
+    const activeGames=(report?.games||[]).filter(r=>!rejected(r.game_id));
     const refs=groupedUnresolved(raw.filter(e=>referenceKind(e.content_kind)));
     const grouped=groupedUnresolved(raw.filter(e=>!referenceKind(e.content_kind)&&!(e.viable_catalog_candidates||[]).some(c=>{const d=decisionFor(c.id);return d?.status==='Confirmed'&&d.fingerprint===report.source_fingerprint&&d.preferredPage===e.digital_page;})));
-    const counts={overview:metadata?.changes?.length||0,games:report?.games?.length||0,navigation_leads:report?.navigation_leads?.length||0,references:refs.length,unresolved_evidence:grouped.length};
+    const counts={overview:metadata?.changes?.length||0,games:activeGames.length,navigation_leads:report?.navigation_leads?.length||0,references:refs.length,unresolved_evidence:grouped.length};
     for(const [key,label] of [['games','Game leads'],['navigation_leads','Sections'],['references','Reference groups'],['unresolved_evidence','Unresolved groups']]){const m=node('div',null,'gv-scan-metric');m.append(node('strong',counts[key]),node('small',label));metrics.append(m);}
     const names={overview:'Publication review',games:'Game matches',navigation_leads:'Sections',references:'References',unresolved_evidence:'Unresolved'};for(const tab of tabs){const key=tab.dataset.ciView;tab.textContent=key==='overview'?`${names[key]} (${counts[key]} proposals)`:`${names[key]} (${counts[key]})`;tab.setAttribute('aria-pressed',String(key===view));}
     search.disabled=view==='overview';search.closest('label').hidden=view==='overview';metrics.hidden=view==='overview';if(view==='overview'){renderOverview(out);return;}
     const filter=search.value.trim().toLowerCase();const matches=r=>!filter||JSON.stringify(r).toLowerCase().includes(filter);
-    const records=(view==='unresolved_evidence'?grouped:view==='references'?refs:report?.[view]||[]).filter(matches);
+    const records=(view==='unresolved_evidence'?grouped:view==='references'?refs:view==='games'?activeGames:report?.[view]||[]).filter(matches);
     const suppressed=report?.summary?.suppressed_evidence||0;
     out.append(node('p',`${records.length} result(s) · Scanner evidence and ranges are unverified. Confirmed relationships are managed in LaunchBox Links.${view==='references'?' Reference-only entries do not create game links.':''}${suppressed?` ${suppressed} low-confidence / branding records held in diagnostics.`:''}`,'sub'));
     if(!records.length){out.append(node('p',filter?'No results match this filter.':`No ${names[view].toLowerCase()} for this review.`,'gv-ci-empty'));return;}
@@ -18863,9 +18889,9 @@ function gvAttachContentIntelligence(dialog, session, item) {
       out.append(resultRow(r.title,r.platform,pages.length?pages.join(', '):pendingPages.length?pendingPages.join(', ')+' (review)':'—',d?.status&&['Confirmed','Rejected'].includes(d.status)?(d.fingerprint&&!current?d.status+' · re-review':d.status):confidence(r.confidence),body=>{
         decisionControls(body,r);if(Number.isInteger(preferred)){const primary=node('div',null,'gv-ci-pages');primary.append(node('strong',current&&d?.status==='Confirmed'?'Approved reader page: ':'Proposed reader page: '),pageLink(preferred));body.append(primary);}
         links(body,pages.filter(n=>n!==preferred));if(pendingPages.length){body.append(node('small','Heading pages — coverage review'));links(body,pendingPages);}if(referencePages.length){body.append(node('small','Reference pages — not reader destinations'));links(body,referencePages);}for(const e of r.evidence||[])body.append(details(e,false));
-      },current&&d?.status==='Confirmed'&&d.coverage?d.coverage:[...new Set((r.evidence||[]).filter(e=>substantive(e.content_kind)).map(e=>e.content_kind))].join(' / ')||'Coverage needs review'));
+      },current&&d?.status==='Confirmed'&&d.coverage?d.coverage:[...new Set((r.evidence||[]).filter(e=>substantive(e.content_kind)).map(e=>e.content_kind))].join(' / ')||'Coverage needs review',{game:{id:r.game_id,title:r.title,platform:r.platform}}));
     }else if(view==='unresolved_evidence'||view==='references'){
-      const pages=[...r.pages].sort((a,b)=>a-b);out.append(resultRow(r.title,[...r.platforms].join(', '),pages.join(', '),view==='references'?'Reference only':[...new Set(r.evidence.map(e=>e.resolution_reason||'Review required'))].join(' / '),body=>{links(body,pages);for(const e of r.evidence||[]){body.append(details(e,false));if(view!=='references')unresolvedControls(body,e);}},[...new Set(r.evidence.map(e=>e.content_kind))].join(' / ')));
+      const pages=[...r.pages].sort((a,b)=>a-b);const options=[...new Map(r.evidence.flatMap(e=>activeCandidates(e).map(game=>[game.id,{game,entry:e}]))).values()];out.append(resultRow(r.title,[...r.platforms].join(', '),pages.join(', '),view==='references'?'Reference only':[...new Set(r.evidence.map(e=>e.resolution_reason||'Review required'))].join(' / '),body=>{links(body,pages);for(const e of r.evidence||[]){body.append(details(e,false));unresolvedControls(body,e);}},[...new Set(r.evidence.map(e=>e.content_kind))].join(' / '),options.length===1?options[0]:null));
     }else{const start=r.digital_start?.digital??r.digital_page,end=r.digital_end_upper_bound?.digital;out.append(resultRow(r.heading||'Section navigation lead','—',start?`${start}${end?'–'+end:''}`:'—','Unverified',body=>{links(body,[start]);field(body,'Printed page',r.printed_start);field(body,'Proposed digital range',start?`${start}${end?'–'+end:''} (unverified)`:'Not mapped');field(body,'Mapping method',human(r.digital_start?.method));field(body,'Contents evidence',(r.contents_observations||[]).map(x=>x.locator_evidence||x.heading).filter(Boolean));for(const opt of r.title_options||[])field(body,'Possible game',(opt.catalog_candidates||[]).map(c=>`${c.title} — ${c.platform}`));},'Section'));}
     }
   }
@@ -18890,7 +18916,11 @@ function gvAttachContentIntelligence(dialog, session, item) {
       return [{gameId:r.game_id,title:r.title,page,expectedVersion:d?.version||''}];
     });
   }
-  const reviewOnly=c=>/^Manual review —|^Inferred from final printed folio/i.test(c.reason||'');
+  const reviewOnly=c=>{
+    // A blank primary system can safely accept the multi-platform classification from editorial coverage.
+    if(c.field==='primarySystem'&&String(c.after).toLowerCase()==='multi-platform'&&(!c.before||!String(c.before).trim())&&/^Manual review — Supported editorial platforms/i.test(c.reason||''))return false;
+    return /^Manual review —|^Inferred from final printed folio/i.test(c.reason||'');
+  };
   function renderOverview(out){
     const fields=[['magazineTitle','Publication title'],['issueNumber','Issue #'],['coverDate','Cover date'],['primarySystem','Primary system'],['publisher','Publisher'],['region','Country / region'],['languageTag','Language'],['magazineCategory','Magazine category'],['coverSubject','Cover subject'],['publicationDate','Publication date'],['volume','Volume'],['pageCount','Physical page count'],['barcodeUpcIssn','Barcode / UPC'],['issn','ISSN'],['writer','Editor']];
     const extraFields=[['summary','Description'],['specialFeatures','Sections and departments'],['featuredPlatforms','Featured platforms'],['featuredGames','Featured games'],['mentionedGames','Mentioned games'],['platformFocus','Platform audience focus']];
@@ -18919,8 +18949,9 @@ function gvAttachContentIntelligence(dialog, session, item) {
     const list=node('div',null,'gv-ci-approval-table');out.append(list);for(const [k,l] of fields)row(k,l,list);
     const extra=node('details',null,'gv-ci-approval-extra');extra.append(node('summary',`Additional metadata (${extraFields.filter(([k])=>changes.some(c=>c.field===k)).length} updates)`));for(const [k,l] of extraFields)row(k,l,extra);out.append(extra);
     const confirmed=(report?.games||[]).filter(r=>decisionFor(r.game_id)?.status==='Confirmed'&&decisionFor(r.game_id)?.fingerprint===report?.source_fingerprint).length;
-    const pending=Math.max(0,(report?.games?.length||0)-ready.length-confirmed);
-    const linkBox=node('div',null,'gv-ci-approval-intro');linkBox.append(node('h3','Game connections'),node('p',`${ready.length} strong matches ready · ${confirmed} already connected · ${pending} other leads (optional review).`,'sub'));
+    const pending=Math.max(0,(report?.games||[]).filter(r=>!rejected(r.game_id)).length-ready.length-confirmed);
+    const rejectedCount=decisions.filter(d=>d.status==='Rejected').length;
+    const linkBox=node('div',null,'gv-ci-approval-intro');linkBox.append(node('h3','Game connections'),node('p',`${ready.length} strong matches ready · ${confirmed} already connected · ${pending} other leads (optional review) · ${rejectedCount} rejected (hidden).`,'sub'));
     const label=node('label',null,'gv-ci-toggle'),cb=node('input');cb.type='checkbox';cb.checked=approveLinks;cb.disabled=busy||!complete||!ready.length;cb.onchange=()=>{approveLinks=cb.checked;updateApply();};label.append(cb,node('span','Save strong catalog matches and reader page links'));linkBox.append(label);
     const openGames=node('button','Review game matches (optional)','ghost');openGames.type='button';openGames.disabled=busy;openGames.onclick=()=>{view='games';render();};linkBox.append(openGames);out.append(linkBox);
     all.onclick=()=>{selectedFields.clear();for(const c of changes)if(!reviewOnly(c))selectedFields.add(c.field);for(const [k,t] of toggles){t.select.value=selectedFields.has(k)?'accept':'keep';t.sync();}updateApply();};
