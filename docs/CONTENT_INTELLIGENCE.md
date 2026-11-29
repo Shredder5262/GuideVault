@@ -134,3 +134,7 @@ Use **Not a match** on a game, unresolved or reference candidate. Rejection save
 ### v20 — Printed contents navigation
 
 Sections review uses mixed-case contents headings with leading, trailing or separate page numbers from indexed OCR and cached vision, independently of game matching. Printed locators are not digital reader IDs: source pages remain linked even when a destination is not mapped. Reuses corroborated footer mapping; no fixed contents page or magazine profile. Clean & Merge removes generic legacy section topics when actual contents headings are available, retaining other existing headings. Rejection controls stay in expanded match details.
+
+### v21 — contents-derived catalog links and bounded scan allowance
+
+The Sections view precedes Game matches. Explicit platform-qualified contents headings are checked against the LaunchBox catalog (exact title or unambiguous catalog alias); a mapped digital article start is used as the feature reader page, not the contents page. Ambiguous editions remain unresolved; existing rejection and approval behavior remains in force. Unnumbered departments remain navigation only. The initial two-minute target is extended for missing pages (two effective seconds per page plus 90 seconds of analysis headroom and elapsed preparation), capped at six minutes; the analysis subprocess retains its own 180-second safety limit. These are allowances, not predicted durations. Completed index pages remain reusable.

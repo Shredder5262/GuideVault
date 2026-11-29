@@ -556,9 +556,17 @@ def printed_contents(pages, label, year, total):
         if not w or not h:return []
         result=[]; used=set()
         def add(n,t,r,kind,number=None):
+            # A locator and the first title line may be fused into one OCR row.
+            # Complete obvious line wraps before deduplication, regardless of locator style.
+            rx,ry,tw,th=r[1:5]
+            evidence=[number[0],r[0]] if number else [r[0]]
+            if t.count('(')>t.count(')') or re.search(r'(?i)\b(?:the|of|and|in|a|to)\s*$',t):
+                next_rows=[q for q in rows if 0<q[2]-ry<=th*2.2 and abs(q[1]-rx)<=max(24,w*.10) and .70*th<=q[4]<=1.4*th and heading(q[0]) and not re.match(r'^\d+\s',q[0])]
+                if next_rows:
+                    continuation=min(next_rows,key=lambda q:q[2]); t+=' '+continuation[0]; evidence.append(continuation[0])
             t=heading(t)
-            if not t or not 1<=n<=total*2+8 or r[2]>h*.94:return
-            result.append({'heading':t,'printed_start':n,'contents_digital_page':p['page'],'source':source,'box':list(r[1:5]),'locator_evidence':([number[0],r[0]] if number else r[0]),'layout_method':kind})
+            if not t or not 1<=n<=total*2+8:return
+            result.append({'heading':t,'printed_start':n,'contents_digital_page':p['page'],'source':source,'box':list(r[1:5]),'locator_evidence':evidence,'layout_method':kind})
         numbers=[r for r in rows if re.fullmatch(r'\d{1,3}',r[0].strip())]
         # A standalone locator can be on either side of a mixed-case title.
         for n in numbers:
@@ -572,10 +580,6 @@ def printed_contents(pages, label, year, total):
             if not options:continue
             _,j,r=min(options,key=lambda v:v[0]); used.add(j)
             text=r[0]; rx,ry,tw,th=r[1:5]
-            # Join an obvious wrapped title, not the smaller description beneath it.
-            if text.count('(')>text.count(')') or re.search(r'(?i)\b(?:the|of|and|in|a|to)\s*$',text):
-                nxt=[q for q in rows if 0<q[2]-ry<=th*1.9 and abs(q[1]-rx)<=max(12,w*.035) and .72*th<=q[4]<=1.35*th and heading(q[0]) and not re.match(r'^\d+\s',q[0])]
-                if nxt:text+=' '+min(nxt,key=lambda q:q[2])[0]
             add(int(n[0]),text,r,'separate_locator',n)
         for j,r in enumerate(rows):
             if j in used:continue
@@ -593,10 +597,12 @@ def printed_contents(pages, label, year, total):
         for source in ('layout_lines','cached_vision_lines'):rows.extend(rows_for(p,source))
         # Prefer clean separated vision readings but retain distinct headings sharing a page.
         by={}
-        for r in sorted(rows,key=lambda r:(r['source']!='cached_vision_lines',r['layout_method']!='separate_locator')):
+        for r in sorted(rows,key=lambda r:(r['heading'].count('(')>r['heading'].count(')') or bool(re.search(r'(?i)\b(?:the|of|and|in|a|to)$',r['heading'])),r['source']!='cached_vision_lines',r['layout_method']!='separate_locator',-len(r['heading']))):
             k=r['printed_start']; key=' '.join(tokens(r['heading']))
             existing=by.setdefault(k,[])
-            if any(key==a or key in a or a in key for a,_ in existing):continue
+            if any(key==a or a.startswith(key+' ') for a,_ in existing):continue
+            # A full reading of the same heading takes precedence over a truncated prefix.
+            existing[:]=[(a,x) for a,x in existing if not key.startswith(a+' ')]
             # Prefer vision for conflicting OCR at a single printed locator; do not invent a heading.
             if existing and any(x['source']=='cached_vision_lines' for _,x in existing) and r['source']!='cached_vision_lines':continue
             existing.append((key,r))
@@ -899,7 +905,7 @@ def discovery_main():
     ap.add_argument('--issue-year',type=int,help='Optional explicit publication year when the catalog report has no cover date')
     pick=ap.add_mutually_exclusive_group(); pick.add_argument('--list',action='store_true'); pick.add_argument('--latest',action='store_true'); pick.add_argument('--select'); pick.add_argument('--index-directory',type=Path)
     a=ap.parse_args()
-    if not 1<=a.budget_seconds<=120: ap.error('Budget must be between 1 and 120 seconds')
+    if not 1<=a.budget_seconds<=180: ap.error('Budget must be between 1 and 180 seconds')
     if a.issue_year is not None and not 1900<=a.issue_year<=2100: ap.error('Invalid issue year')
     if a.index_directory: directory=a.index_directory; label=a.label or 'Explicit index directory'
     else:
@@ -1787,7 +1793,22 @@ def targeted_article_vision(a,out,baseline):
         report['error']=str(exc)[:500]; return finish('runtime_error')
 
 
-def unified_review(out, document_key=None):
+def contents_game_candidates(heading, exact, aliases, year):
+    """Use only explicitly printed platform qualifiers, never infer from issue majority."""
+    m=re.fullmatch(r'(.+?)\s*\(([^()]+)\)\s*',heading)
+    if not m: return '',None,[]
+    title=m[1].strip(); platform=PLATFORM_HEADINGS.get(' '.join(tokens(m[2])))
+    if not platform:return title,None,[]
+    # A labelled feature may introduce a game title (e.g. ProClassic – ...).
+    title=re.sub(r'(?i)^(?:proclassic|review|preview|game review|game preview|game feature|walkthrough|strategy guide|special feature)\s*[:–—-]\s*','',title)
+    key=' '.join(tokens(title)); pk=platform_key(platform)
+    candidates={str(g['id']):g for g in exact.get(key,[]) if platform_key(g['platform'])==pk}
+    if not candidates:
+        candidates={str(g['id']):g for g,kind in aliases.get(key,[]) if platform_key(g['platform'])==pk}
+    return title,platform,[dict(g,chronology=chronology(g,year)) for g in candidates.values()]
+
+
+def unified_review(out, document_key=None, catalog_path=None):
     """Create a read-only review contract; never promote a candidate into a relationship."""
     out=Path(out)
     base=read(out/'content-candidates.json')
@@ -2064,6 +2085,38 @@ def unified_review(out, document_key=None):
              'range_status':'unverified_navigation_upper_bound'},'unverified_section_lead')
         nav['related_review_game_ids']=[selected['id']]
 
+    # Use the same real contents entries displayed in Sections, not the older
+    # experimental section parser. A unique exact/explicit alias + printed
+    # platform + mapped article destination is strong feature evidence.
+    contents=printed_contents(list(page_map.values()),base['label'],base.get('issue_year'),total)
+    exact=defaultdict(list); aliases={}
+    if catalog_path is not None and contents:
+        catalog=catalog_rows(read(Path(catalog_path)))
+        for row in catalog: exact[' '.join(tokens(row['title']))].append(game_info(row))
+        # Scope aliases to the printed platform: an arcade exact title must not
+        # suppress a legitimate subtitle abbreviation for a console release.
+        by_platform=defaultdict(list); alias_deadline=time.monotonic()+15
+        for row in catalog: by_platform[platform_key(row['platform'])].append(row)
+        for rows in by_platform.values():
+            for alias,values in build_aliases(rows,alias_deadline).items():aliases.setdefault(alias,[]).extend(values)
+    for i,r in enumerate(contents):
+        title,platform,candidates=contents_game_candidates(r['heading'],exact,aliases,base.get('issue_year'))
+        if not platform:continue
+        start=r['digital_start'].get('digital'); viable=[c for c in candidates if eligible(c)]
+        r['catalog_candidates']=viable
+        if not start or start==r['contents_digital_page'] or not page_map.get(start):continue
+        chosen=viable[0] if len(viable)==1 else None
+        r['related_review_game_ids']=[chosen['id']] if chosen else []
+        if not candidates:continue
+        add('printed-contents.json',i,start,title,'Game feature / article (TOC lead)',candidates,chosen,
+            'platform_supported_review' if chosen else 'unresolved',
+            {'collection':'printed_contents','identity_method':'explicit_contents_title_and_platform',
+             'article_platform_hint':platform,'context_compatible_catalog_ids':[c['id'] for c in viable],
+             'contents_observations':[r['locator_evidence']], 'contents_digital_page':r['contents_digital_page'],
+             'printed_start':r['printed_start'],'digital_start_mapping':r['digital_start'],
+             'quotes':[{'quote':r['heading'],'source':'contents heading'}]},'unverified_section_lead')
+    save(out/'printed-contents.json',{'source_fingerprint':fp,'records':contents})
+
     for i,r in enumerate(regions):
         selected=r['selected']
         if selected:
@@ -2095,6 +2148,7 @@ def unified_review(out, document_key=None):
         g['digital_pages']=sorted({e['digital_page'] for e in g['evidence']})
         def priority(e):
             k=e['content_kind'].casefold()
+            if e.get('source_ref',{}).get('file')=='printed-contents.json': return -1
             if 'review (explicit' in k: return 0
             if 'game feature' in k or 'cheat' in k or 'guide' in k or 'tips' in k or 'password' in k or 'walkthrough' in k or 'gameplay coverage' in k: return 1
             if 'profile' in k or 'preview' in k: return 2
@@ -2113,7 +2167,7 @@ def unified_review(out, document_key=None):
             'issue_platform_scope':issue_scope,'issue_platform_evidence':scope_evidence,
             'complete_index_discovery':base.get('complete_discovery',False),'visual_status':raw.get('status','not_requested'),
             'visual_resolution_status':raw.get('resolution_status','not_requested'),'games':ordered,'unresolved_evidence':unresolved,'navigation_leads':navigation,
-            'printed_contents':printed_contents(list(page_map.values()),base['label'],base.get('issue_year'),total),
+            'printed_contents':contents,
             'suppressed_evidence':suppressed,'overview_discovery':overview_discovery(ordered,unresolved,issue_scope or inferred_platform),
             'article_vision':{k:v for k,v in article_vision.items() if k not in ('records','attempts')},'engine_revision':REV,'inferred_platform_scope':inferred_platform,'inferred_platform_evidence':inferred_scope,'page_contexts':[{ 'digital_page':n,**c} for n,c in sorted(contexts.items()) if c['kind']!='unclassified'],
             'summary':{'region_review_observations':len(regions),'suppressed_evidence':len(suppressed),'distinct_game_review_rows':len(ordered),'platform_supported_review':sum(g['confidence']=='platform_supported_review' for g in ordered),
@@ -2121,7 +2175,7 @@ def unified_review(out, document_key=None):
                        'indexed_review_observations':len(indexed.get('records',[])),'visual_records':len(visual.get('records',[])),
                        'original_profile_blocks_reused':len(consumed),'navigation_leads':len(navigation),
                        'section_article_review_entries':sum(any(e['source_ref']['file']=='section-leads.json' for e in g['evidence']) for g in ordered)},
-            'note':'Read-only review contract. No confirmed relationships or verified content coverage. Game IDs are grouped only when a report supplies a unique platform-supported, tentative section, or substantive full-title candidate. Article leads require in-section title evidence and explicit issue platform scope; TOC boundaries are unverified upper bounds, not confirmed article lengths. Original evidence remains in the source reports. Record indices are zero-based.'}
+            'note':'Read-only review contract. No confirmed relationships or verified content coverage. Game IDs are grouped only when a report supplies a unique platform-supported, tentative section, or substantive full-title candidate. Older contextual article leads require in-section title evidence and explicit issue platform scope; explicit contents title/platform leads use mapped starts. TOC boundaries are unverified upper bounds, not confirmed article lengths. Original evidence remains in the source reports. Record indices are zero-based.'}
     save(out/'magazine-review.json',report)
     print('Magazine review:',json.dumps(report['summary']),flush=True)
     return report
@@ -2157,7 +2211,7 @@ def entry():
     helper.add_argument('--budget-seconds',type=int,default=120)
     helper.add_argument('--catalog',type=Path,default=DATA/'config/launchbox.integration.json')
     b,_=helper.parse_known_args(rest)
-    if not 1<=b.budget_seconds<=120: ap.error('Budget must be 1–120 seconds')
+    if not 1<=b.budget_seconds<=180: ap.error('Budget must be 1–180 seconds')
     if not a.internal_run:
         deadline=started+b.budget_seconds
         proc=subprocess.Popen([sys.executable,str(Path(__file__).resolve()),*sys.argv[1:],'--internal-run','--absolute-deadline',str(deadline)],start_new_session=True)
@@ -2178,7 +2232,7 @@ def entry():
     if out is None: return 0
     key=a.document_key or next((rest[i+1] for i,v in enumerate(rest[:-1]) if v=='--select' and re.fullmatch(r'[0-9a-f]{64}/[0-9a-f]{64}',rest[i+1])),None)
     if not a.visual:
-        unified_review(out,key); return 0
+        unified_review(out,key,b.catalog); return 0
     report=read(out/'content-candidates.json')
     profiles=read(out/'profile-leads.json')
     a.fingerprint=report['source_fingerprint']
@@ -2194,11 +2248,11 @@ def entry():
         if rc: return rc  # preserve existing profile pass failure contract
     else:
         print('Profile visual stage skipped: no unresolved profile regions or insufficient budget.',flush=True)
-    baseline=unified_review(out,key)
+    baseline=unified_review(out,key,b.catalog)
     if a.source and not a.reuse_report and a.year is not None and baseline.get('complete_index_discovery'):
         targeted_article_vision(a,out,baseline)
         article=read(out/'article-vision.json')
-        if article.get('records'): unified_review(out,key)
+        if article.get('records'): unified_review(out,key,b.catalog)
         else:
             baseline['article_vision']={k:v for k,v in article.items() if k not in ('records','attempts')}
             save(out/'magazine-review.json',baseline)

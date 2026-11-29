@@ -18719,7 +18719,7 @@ function gvPublicationVerificationRows(report) {
 function gvAttachContentIntelligence(dialog, session, item) {
   const panel = document.createElement('section');
   panel.className = 'gv-magscan-content gv-scan-workspace gv-ci-workspace';
-  panel.innerHTML = `<section class="gv-scan-card gv-ci-card"><div class="gv-scan-heading"><h2>Content Intelligence</h2><small>v20 · Quick approval</small></div>
+  panel.innerHTML = `<section class="gv-scan-card gv-ci-card"><div class="gv-scan-heading"><h2>Content Intelligence</h2><small>v21 · Quick approval</small></div>
     <p class="sub">Indexes missing pages, analyzes publication metadata and game coverage. Metadata and game links are saved only when explicitly approved.</p>
     <div class="gv-scan-actions"><button type="button" class="primary" data-ci-run>Analyze Content</button><button type="button" class="ghost" data-ci-stop disabled>Stop</button><button type="button" class="ghost" data-ci-refresh>Load Last Scan</button></div>
     <details class="gv-ci-approval-extra"><summary>Scan options</summary><label class="gv-ci-toggle"><input type="checkbox" data-ci-visual><span>Recover missing headings and examine unresolved articles (PDF / CBZ)</span></label>
@@ -18727,7 +18727,7 @@ function gvAttachContentIntelligence(dialog, session, item) {
     <p class="sub" role="status" data-ci-status>Loading saved review…</p>
     <progress data-ci-progress max="1" value="0" aria-label="Current processing stage"></progress><p class="sub" data-ci-timing aria-live="polite"></p><p class="sub" data-ci-active></p>
     <div class="gv-scan-metrics" data-ci-metrics></div>
-    <div class="gv-ci-tools" data-ci-tools hidden><div class="gv-ci-tabs" role="group" aria-label="Review category"><button type="button" data-ci-view="overview" aria-pressed="true">Publication review</button><button type="button" data-ci-view="games" aria-pressed="false">Game matches</button><button type="button" data-ci-view="navigation_leads" aria-pressed="false">Sections</button><button type="button" data-ci-view="references" aria-pressed="false">References</button><button type="button" data-ci-view="unresolved_evidence" aria-pressed="false">Unresolved</button></div><label class="gv-ci-filter">Filter <input type="search" data-ci-search placeholder="Game, platform, page…"></label></div>
+    <div class="gv-ci-tools" data-ci-tools hidden><div class="gv-ci-tabs" role="group" aria-label="Review category"><button type="button" data-ci-view="overview" aria-pressed="true">Publication review</button><button type="button" data-ci-view="navigation_leads" aria-pressed="false">Sections</button><button type="button" data-ci-view="games" aria-pressed="false">Game matches</button><button type="button" data-ci-view="references" aria-pressed="false">References</button><button type="button" data-ci-view="unresolved_evidence" aria-pressed="false">Unresolved</button></div><label class="gv-ci-filter">Filter <input type="search" data-ci-search placeholder="Game, platform, page…"></label></div>
     <div data-ci-results></div></section>`;
   dialog.append(panel);
   const q = s => panel.querySelector(s);
@@ -18884,7 +18884,7 @@ function gvAttachContentIntelligence(dialog, session, item) {
       out.append(node('p','Printed contents headings · Reader destinations appear only when pagination can be mapped.','sub'));
       const grid=node('div',null,'gv-ci-contents-list');
       const head=node('div',null,'gv-ci-contents-row gv-ci-table-head');for(const label of ['Section / heading','Printed page','Digital page','Contents source'])head.append(node('span',label));grid.append(head);
-      for(const r of rows){const line=node('div',null,'gv-ci-contents-row');line.append(node('strong',r.heading),node('span',r.printed_start??'—'),Number.isInteger(r.digital_start?.digital)?pageLink(r.digital_start.digital):node('span','Not mapped','sub'),pageLink(r.contents_digital_page));grid.append(line);}
+      for(const r of rows){const line=node('div',null,'gv-ci-contents-row');const title=node('div');title.append(node('strong',r.heading));for(const id of r.related_review_game_ids||[]){const game=activeGames.find(g=>g.game_id===id);if(!game)continue;const link=node('button',`${game.title} · ${game.platform}`,'ghost');link.type='button';link.addEventListener('click',()=>{view='games';search.value=game.title;render();});title.append(link);}line.append(title,node('span',r.printed_start??'—'),Number.isInteger(r.digital_start?.digital)?pageLink(r.digital_start.digital):node('span','Not mapped','sub'),pageLink(r.contents_digital_page));grid.append(line);}
       if(!rows.length)grid.append(node('p','No sections match this filter.','sub'));out.append(grid);return;
     }
     const records=(view==='unresolved_evidence'?grouped:view==='references'?refs:view==='games'?activeGames:report?.[view]||[]).filter(matches);
@@ -19002,7 +19002,7 @@ function gvAttachContentIntelligence(dialog, session, item) {
     else if(scanning){progress.removeAttribute('value');}
     else {progress.max=1;progress.value=0;}
     const elapsed=Number(j.seconds||0),eta=j.remainingSeconds;
-    timing.textContent=`${total?`${indexed}/${total} digital pages indexed · `:''}${stageTotal?`${done}/${stageTotal} stage units · `:''}Elapsed ${seconds(elapsed)}${scanning?(eta!=null?` · ${phase==='indexing'?'Index':'Stage'} ETA ${seconds(eta)} · Finish at ${seconds(elapsed+Number(eta))} elapsed`:' · Remaining: estimating…'):''}${j.budgetSeconds?` · Run budget ${seconds(j.budgetSeconds)}`:''}`;
+    timing.textContent=`${total?`${indexed}/${total} digital pages indexed · `:''}${stageTotal?`${done}/${stageTotal} stage units · `:''}Elapsed ${seconds(elapsed)}${scanning?(eta!=null?` · ${phase==='indexing'?'Index':'Stage'} ETA ${seconds(eta)} · Finish at ${seconds(elapsed+Number(eta))} elapsed`:' · Remaining: estimating…'):''}${j.budgetSeconds?` · Scan allowance ${seconds(j.budgetSeconds)}`:''}`;
     active.textContent=[...(j.active||[]).map(p=>`Page ${p.page}: ${p.stage}`),...(j.failed||[]).map(p=>`Page ${p.page}: ${p.error}`)].join(' · ');
     status.textContent=j.message||j.state;
     if(j.state==='complete'&&j.unified&&j.report){metadata=j.report;if(initializedReviewJob!==j.jobId){initializedReviewJob=j.jobId;selectedFields.clear();approveLinks=true;if(metadata.preview)for(const c of metadata.changes||[])if(!reviewOnly(c))selectedFields.add(c.field);}if(!metadata.preview)selectedFields.clear();status.textContent=metadata.preview?'Analysis complete. Review the recommended values, then Approve & Save.':'Metadata saved. Remaining strong game links can be approved here.';}

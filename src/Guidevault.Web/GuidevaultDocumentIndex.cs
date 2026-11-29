@@ -1845,7 +1845,7 @@ public static class GuidevaultDocumentIndex
         {
             if(!Jobs.TryGetValue(item.Id,out var j)||!j.Unified||j.State!="running")return "no active unified deadline";
             // OCR-only stage: reserve the remainder of the existing job budget for indexing and game matching.
-            budget=Math.Min(45,(int)(120-(DateTimeOffset.UtcNow-j.Started).TotalSeconds)-30);
+            budget=Math.Min(45,(int)(j.BudgetSeconds-(DateTimeOffset.UtcNow-j.Started).TotalSeconds)-30);
         }
         if(budget<42)return "insufficient time for original-image recognition";
         SetUnifiedStage(item.Id,"metadata","Reading original cover and publication credits");
@@ -2383,6 +2383,7 @@ public static class GuidevaultDocumentIndex
         public bool Force { get; init; }
         public bool Catalog { get; init; }
         public bool Unified { get; init; }
+        public int BudgetSeconds { get; set; } = 360;
         public string Phase { get; set; } = "preparing";
         public DateTimeOffset? IndexStarted { get; set; }
         public DateTimeOffset? StageStarted { get; set; }
@@ -2418,7 +2419,7 @@ public static class GuidevaultDocumentIndex
         return new { jobId=j.Id, state=j.State, message=j.Message, unified=j.Unified, phase=j.Phase, stageDone=j.StageDone, stageTotal=j.StageTotal, totalPages=j.Total, indexed=j.Indexed,
             processed=j.Processed, target=j.Target, force=j.Force, catalog=j.Catalog, workers=j.Workers,
             seconds=Math.Round(elapsed,1), pagesPerMinute=Math.Round(j.Processed*60/elapsed,1),
-            remainingSeconds=remaining, estimatedStageFinishSeconds=remaining.HasValue?(double?)Math.Round(elapsed+remaining.Value,1):null, budgetSeconds=j.Unified?120:(int?)null,
+            remainingSeconds=remaining, estimatedStageFinishSeconds=remaining.HasValue?(double?)Math.Round(elapsed+remaining.Value,1):null, budgetSeconds=j.Unified?j.BudgetSeconds:(int?)null,
             active=j.Active.OrderBy(p=>p.Key).Select(p=>new{page=p.Key,stage=p.Value}).ToArray(),
             failed=j.Failed.OrderBy(p=>p.Key).Select(p=>new{page=p.Key,error=p.Value}).ToArray(), recovered=j.Recovered.OrderBy(p=>p).ToArray(), missing=j.Missing, report=j.Report };
     }
@@ -2491,7 +2492,7 @@ public static class GuidevaultDocumentIndex
             _=Task.Run(async()=>
             {
                 using var linked=CancellationTokenSource.CreateLinkedTokenSource(j.Stop.Token,shutdown);
-                if(j.Unified)linked.CancelAfter(TimeSpan.FromSeconds(120));
+                if(j.Unified)linked.CancelAfter(TimeSpan.FromSeconds(j.BudgetSeconds));
                 var token=linked.Token;
                 try
                 {
@@ -2516,6 +2517,15 @@ public static class GuidevaultDocumentIndex
                     var done=new HashSet<int>();
                     for(int p=1;p<=m.TotalPages;p++)if(await ReadPage(dir,p,token)is not null)done.Add(p);
                     var todo=Enumerable.Range(1,m.TotalPages).Where(p=>force||!done.Contains(p)).ToArray();
+                    // Two minutes is a target, not a hard stop. Budget missing pages at
+                    // two effective seconds per page plus analysis headroom, capped at six minutes.
+                    if(j.Unified)
+                    {
+                        var elapsed=(DateTimeOffset.UtcNow-j.Started).TotalSeconds;
+                        var allowance=Math.Clamp((int)Math.Ceiling(elapsed+90+2.0*todo.Length),120,360);
+                        lock(JobLock)j.BudgetSeconds=allowance;
+                        linked.CancelAfter(TimeSpan.FromSeconds(Math.Max(1,allowance-elapsed)));
+                    }
                     lock(JobLock){j.Total=m.TotalPages;j.Indexed=done.Count;j.Target=todo.Length;j.Phase="indexing";j.IndexStarted=DateTimeOffset.UtcNow;j.Message="Indexing missing pages";}
                     await Parallel.ForEachAsync(todo,new ParallelOptions{MaxDegreeOfParallelism=j.Workers,CancellationToken=token},async(page,ct)=>
                     {
@@ -2560,7 +2570,7 @@ public static class GuidevaultDocumentIndex
                     }
                     lock(JobLock){lease.Dispose();j.State=complete?"complete":"incomplete";j.Phase=j.State;j.Message=complete?(catalog?(j.ApplyPreview is not null?"Scan complete; suggestions ready":"Cataloging complete"):"Indexing complete"):"Failed pages retained in report. Resume to retry; cataloging not started.";}
                 }
-                catch(OperationCanceledException){lock(JobLock){j.State=j.Unified&&!j.Stop.IsCancellationRequested&&!shutdown.IsCancellationRequested?"budget":"stopped";j.Message=j.State=="budget"?"120-second budget reached. Completed index pages retained; Analyze Content resumes missing pages.":"Stopped; completed page records retained.";}}
+                catch(OperationCanceledException){lock(JobLock){j.State=j.Unified&&!j.Stop.IsCancellationRequested&&!shutdown.IsCancellationRequested?"budget":"stopped";j.Message=j.State=="budget"?$"{j.BudgetSeconds}-second scan allowance reached. Completed pages retained; Analyze Content resumes missing pages.":"Stopped; completed page records retained.";}}
                 catch(Exception ex){logger.LogError(ex,"Document index job {Job} failed",j.Id);lock(JobLock){j.State="failed";j.Message=ex.Message;}}
                 finally{lock(JobLock){j.Active.Clear();j.Finished=DateTimeOffset.UtcNow;}lease.Dispose();logger.LogInformation("Document index job {Job} finished: {State}, {Indexed}/{Total} indexed, {Seconds:0.0}s. {Message}",j.Id,j.State,j.Indexed,j.Total,(j.Finished.Value-j.Started).TotalSeconds,j.Message);}
             });

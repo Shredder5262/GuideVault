@@ -144,13 +144,13 @@ internal static class GuidevaultContentIntelligence
             UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true
         }};
         foreach (var arg in new[] { Script, "--index-directory", index, "--document-key", key, "--label", label,
-            "--catalog", catalogPath, "--output", run, "--budget-seconds", "118" }) process.StartInfo.ArgumentList.Add(arg);
+            "--catalog", catalogPath, "--output", run, "--budget-seconds", "178" }) process.StartInfo.ArgumentList.Add(arg);
         if (visual) foreach (var arg in new[] { "--visual", "--source", item.Path }) process.StartInfo.ArgumentList.Add(arg);
         process.StartInfo.Environment["GUIDEVAULT_DATA"] = root;
         process.StartInfo.Environment["HF_HUB_OFFLINE"] = "1";
         process.StartInfo.Environment["OMP_THREAD_LIMIT"] = "2";
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
-        deadline.CancelAfter(TimeSpan.FromSeconds(120));
+        deadline.CancelAfter(TimeSpan.FromSeconds(180));
         var watch = Stopwatch.StartNew();
         process.Start();
         async Task ReadProgress()
@@ -196,7 +196,7 @@ internal static class GuidevaultContentIntelligence
             return (report, Math.Round(watch.Elapsed.TotalSeconds, 2));
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested)
-        { throw new InvalidOperationException("Content Intelligence reached the 120-second request budget. Previous review retained."); }
+        { throw new InvalidOperationException("Content Intelligence reached the 180-second analysis safety limit. Previous review retained."); }
         finally
         {
             try { if (!process.HasExited) { process.Kill(entireProcessTree: true); await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(3)); } } catch { }
