@@ -201,6 +201,72 @@ def supplementary(pages,vis,t):
         language=field('English','inferred',[e for _,e in scored[:3]],'English prose in sampled OCR; not a multilingual language classifier.')
     return {'magazine_category':category,'country':country,'language':language}
 
+# Publication-only evidence: keep game release dates and cover expiry dates separate.
+def editorial_metadata(pages, vis, cover):
+    import datetime
+    result={}
+    months=r'(?:January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)'
+    dates_found=collections.defaultdict(list)
+    for page, rows in pages.items():
+        for e in rows:
+            m=re.search(r'\b(?:publication date|published on|date of publication)\s*[:–-]?\s*('+months+r'\.?\s+(?:\d{1,2},?\s+)?(?:19|20)\d{2}|(?:19|20)\d{2})\b',e['text'],re.I)
+            if not m: continue
+            raw=m[1].replace('.','').replace(',',''); parts=raw.split()
+            try:
+                if len(parts)==3: val=datetime.datetime.strptime(' '.join(parts), '%B %d %Y').strftime('%B %d, %Y').replace(' 0',' ')
+                elif len(parts)==2: val=datetime.datetime.strptime(' '.join(parts), '%B %Y').strftime('%B %Y')
+                else: val=raw
+            except ValueError:
+                try: val=datetime.datetime.strptime(' '.join(parts), '%b %d %Y' if len(parts)==3 else '%b %Y').strftime('%B %d, %Y' if len(parts)==3 else '%B %Y').replace(' 0',' ')
+                except ValueError: continue
+            dates_found[val].append(e)
+    if dates_found:
+        best=max(len(v.split()) for v in dates_found)
+        # Conflicting years or equally precise dates must remain unresolved.
+        if len({v[-4:] for v in dates_found})==1:
+            choices={v:e for v,e in dates_found.items() if len(v.split())==best}
+            result['publication_date']=field(next(iter(choices)),'detected',next(iter(choices.values())),'Explicit publication date statement.') if len(choices)==1 else field(None,'conflicting',[e for rows in choices.values() for e in rows],'Conflicting explicit dates.')
+        else: result['publication_date']=field(note='Conflicting printed publication dates.')
+    elif cover.get('value') and cover['status']=='detected':
+        val=cover['value']; m=re.fullmatch(months+r'\s+(?:19|20)\d{2}',val,re.I)
+        result['publication_date']=field(val if m else val[-4:],'inferred',cover['evidence'],'Cover date used as estimated publication period; actual release date not established.')
+    # Explicit main-cover story cue, not the complete list of cover callouts.
+    subject=[]
+    for i,e in enumerate(vis):
+        m=re.fullmatch(r'(?:special feature|cover story|main feature|main story)\s*[:!–-]?\s*(.*)',e['text'],re.I)
+        if not m: continue
+        next_e=vis[i+1] if i+1<len(vis) else None
+        val=m[1].strip()
+        if not val and next_e and abs(next_e.get('x',0)-e.get('x',0))<180 and 0<next_e.get('y',0)-e.get('y',0)<180: val=next_e['text']
+        val=val.strip(' !:™®')
+        if 3<=len(val)<=90 and not re.search(r'^(?:see|page|inside|more|tips|strategies|in.depth)\b',val,re.I):
+            subject.append((val,[e]+([next_e] if next_e and not m[1].strip() else [])))
+    if len({norm(v) for v,_ in subject})==1 and subject:
+        result['cover_game_subject']=field(subject[0][0],'detected',subject[0][1],'Explicit main feature label on cover; review before applying.')
+    # Actual short named TOC headings, including subcategories. Require a contents
+    # marker or multiple distinct heading cues plus an editorial imprint on the page.
+    sections=[]
+    heading=re.compile(r'^(?:letter from|(?:surprise[.!… ]+)?more\s+|classic\s+|sports\s+|[\w.]+(?:[ \w.]+){0,4}\s+(?:mailbag|spotlight|journal|achievers|proview|maps|corner|scoreboard|roundup|review|preview|central)|puzzle page|index|tech talk|tips from|challenge the|subscriptions|next issue|next month|features|departments|reviews|previews|news|classified information|pak watch|mailbox|top \d+)',re.I)
+    for page,rows in pages.items():
+        if page==1: continue
+        candidates=[]
+        for e in rows:
+            text=e['text'].strip(' |_'); text=re.sub(r'\s*[.·…]{2,}\s*\d*\s*$','',text).strip()
+            text=re.sub(r'^NEW!\s*','',text,flags=re.I)
+            text=re.sub(r'(?<!\w)[$§](?=\.[A-Z]\.)','S',text)
+            text=re.sub(r'\s+\d{1,3}$','',text).strip(' :;_') if not re.search(r'\btop\s+\d+$',text,re.I) else text
+            if not 4<=len(text)<=75 or len(text.split())>10 or not (heading.search(text) or re.fullmatch(r'(?:[A-Z]\.){2,}[A-Z]\.?\s*\([A-Za-z ]{5,65}\)',text)) or ('“' in text and '”' not in text) or re.search(r'[.!?]\s+\w+|\b(?:see page|published by|copyright|check out|try out|get up|we |you |your )\b',text,re.I): continue
+            candidates.append((text,e))
+        flat=' '.join(e['text'] for e in rows)
+        toc=any(re.fullmatch(r'\s*\|?\s*(?:table of )?contents\s*[:|]?\s*',e['text'],re.I) for e in rows)
+        if toc or (len({norm(v) for v,e in candidates})>=3 and re.search(r'\b(?:ISSN|all rights reserved|published monthly|copyright)\b|©',flat,re.I)):
+            sections.extend(candidates)
+    unique={}
+    for v,e in sections: unique.setdefault(norm(v),(v,e))
+    if unique:
+        result['sections_and_departments']=field([v for v,e in unique.values()],'candidate',[e for v,e in unique.values()],'Named headings on a likely table of contents; partial extraction, review required.')
+    return result
+
 def interpret(s):
     pages,vis,sig,n=parse(s); t=title(pages,vis); d=dates(sig); disp=dates(sig,True)
     i=issue(pages,sig,t,d); pub=publisher(pages,vis,t)
@@ -223,7 +289,8 @@ def interpret(s):
     f['publication_date']=field(note='No explicit distribution/publication date extracted; not copied from cover date.')
     f.update(supplementary(pages,vis,t))
     for key in ('cover_game_subject','description','editor','barcode_upc','sections_and_departments','primary_system','featured_platforms','featured_games','mentioned_games'):
-        f[key]=field(note='Deferred until foundational identity extraction is validated.')
+        f[key]=field(note='No supported evidence extracted.')
+    f.update(editorial_metadata(pages,vis,d))
     return {'schema':'publication-probe-v4','digital_image_count':n,'fields':f,'notes':['Only raw report evidence is used; archive filenames and existing metadata are ignored.','Candidates are not approved metadata; no changes are written to GuideVault.']}
 
 def main():

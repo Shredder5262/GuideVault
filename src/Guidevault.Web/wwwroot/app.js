@@ -12748,6 +12748,7 @@ const METADATA_LOCKABLE_FIELDS = {
   editVolume: 'volume',
   editCoverDate: 'coverDate',
   editBarcodeUpcIssn: 'barcodeUpcIssn',
+  editIssn: 'issn',
   editPublicationDate: 'publicationDate',
   editPublisher: 'publisher',
   editRegion: 'region',
@@ -12806,8 +12807,8 @@ const METADATA_PAYLOAD_LOCK_ALIASES = {
   isbn13: ['isbn13', 'isbn'],
   barcode: ['barcodeUpcIssn', 'barcode'],
   upc: ['barcodeUpcIssn', 'upc'],
-  issn: ['barcodeUpcIssn', 'issn'],
-  barcodeUpcIssn: ['barcodeUpcIssn', 'barcode', 'upc', 'issn'],
+  issn: ['issn', 'barcodeUpcIssn'],
+  barcodeUpcIssn: ['barcodeUpcIssn', 'barcode', 'upc'],
   pageCount: ['pageCount', 'metadataPageCount'],
   metadataPageCount: ['pageCount', 'metadataPageCount'],
   gameDeveloper: ['developer', 'gameDeveloper'],
@@ -13114,7 +13115,8 @@ const METADATA_FIELD_HELP = {
   editFranchise: 'Game franchise or series, such as Resident Evil, Final Fantasy, Zelda, or Sonic.',
   editSeries: 'Legacy series/grouping value. For magazines, use Magazine Title as the publication name instead.',
   editIssue: 'Magazine issue number.',
-  editBarcodeUpcIssn: 'Barcode, UPC, or ISSN printed on the magazine issue when known. Use this for exact physical issue identification.',
+  editBarcodeUpcIssn: 'Retail barcode or UPC printed on the issue.',
+  editIssn: 'Serial publication identifier printed in the publication credits, when known.',
   editMagazineTitle: 'Magazine publication title, such as Nintendo Power, EGM, GamePro, or Official PlayStation Magazine.',
   editVolume: 'Magazine volume value when printed or known.',
   editCoverDate: 'Date printed on the magazine cover. This can differ from actual publication date.',
@@ -13657,6 +13659,7 @@ function buildCurrentMetadataPayloadFromForm(extra = {}) {
     volume: $('editVolume')?.value || '',
     coverDate: $('editCoverDate')?.value || '',
     barcodeUpcIssn: $('editBarcodeUpcIssn')?.value || '',
+    issn: $('editIssn')?.value || '',
     publicationDate: $('editPublicationDate')?.value || '',
     region: $('editRegion')?.value || '',
     platformFocus: $('editPlatformFocus')?.value || '',
@@ -16178,7 +16181,8 @@ const METADATA_MANAGER_ALL_COLUMNS = [
   { key:'issueNumber', label:'Issue Number', description:'Magazine issue number.' },
   { key:'volume', label:'Volume', description:'Magazine volume value.' },
   { key:'coverDate', label:'Cover Date', description:'Cover date printed on the issue.' },
-  { key:'barcodeUpcIssn', label:'Barcode / UPC / ISSN', description:'Magazine barcode, UPC, or ISSN when known.' },
+  { key:'barcodeUpcIssn', label:'Barcode / UPC', description:'Retail barcode or UPC when known.' },
+  { key:'issn', label:'ISSN', description:'Serial publication identifier when known.' },
   { key:'publicationDate', label:'Publication Date', description:'Publication/release date.' },
   { key:'platformFocus', label:'Platform / Audience Focus', description:'Magazine platform or audience focus.' },
   { key:'primarySystem', label:'Primary System', description:'Main platform/system this magazine issue is focused on.' },
@@ -16219,7 +16223,7 @@ const METADATA_MANAGER_GAME_FIELDS = ['gameTitle','category','franchise','develo
 const METADATA_MANAGER_AUTO_COLUMNS_BY_KIND = {
   Manual: [...METADATA_MANAGER_COMMON_FIELDS,...METADATA_MANAGER_GAME_FIELDS,'manualType','includedSections','controlScheme','itemsCovered','warrantySupport'],
   'Strategy Guide': [...METADATA_MANAGER_COMMON_FIELDS,...METADATA_MANAGER_GAME_FIELDS,'associatedPlatforms','publicationDate','isbn10','isbn13','guideType','edition','coveredGames','coveredPlatforms','guideTopics','specialFeatures','locationsCovered'],
-  Magazine: [...METADATA_MANAGER_COMMON_FIELDS,'magazineTitle','issueNumber','volume','coverDate','publicationDate','barcodeUpcIssn','platformFocus','primarySystem','magazineCategory','coverSubject','featuredGames','mentionedGames','featuredPlatforms','specialFeatures','year']
+  Magazine: [...METADATA_MANAGER_COMMON_FIELDS,'magazineTitle','issueNumber','volume','coverDate','publicationDate','barcodeUpcIssn','issn','platformFocus','primarySystem','magazineCategory','coverSubject','featuredGames','mentionedGames','featuredPlatforms','specialFeatures']
 };
 function metadataManagerFieldsForKind(kind) {
   return new Set(METADATA_MANAGER_AUTO_COLUMNS_BY_KIND[kind] || []);
@@ -16445,7 +16449,7 @@ function metadataManagerFieldValue(item, field) {
   if (field === 'series') return metadataManagerSeriesValue(item);
   if (field === 'publisher') return item.publisher || '';
   if (field === 'topics') return metadataManagerTopicValue(item);
-  const value = item?.[field];
+  const value = field==='publicationDate'&&item?.kind==='Magazine' ? (item.publicationDate || item.year) : item?.[field];
   if (Array.isArray(value)) return value.join(', ');
   return value ?? '';
 }
@@ -16786,7 +16790,7 @@ function metadataManagerColumnGroupKey(column) {
   if (['isbn10','isbn13','publicationDate','year'].includes(key)) return 'book';
   if (['guideType','edition','associatedPlatforms','coveredGames','coveredPlatforms','guideTopics','locationsCovered'].includes(key)) return 'strategy';
   if (['manualTitle','manualType','includedSections','controlScheme','itemsCovered','warrantySupport'].includes(key)) return 'manual';
-  if (['magazineTitle','issueNumber','volume','coverDate','barcodeUpcIssn','platformFocus','primarySystem','magazineCategory','coverSubject','featuredGames','mentionedGames','featuredPlatforms'].includes(key)) return 'magazine';
+  if (['magazineTitle','issueNumber','volume','coverDate','barcodeUpcIssn','issn','platformFocus','primarySystem','magazineCategory','coverSubject','featuredGames','mentionedGames','featuredPlatforms'].includes(key)) return 'magazine';
   if (['metadataSource','platformMatchTitle','platformResolverSource'].includes(key)) return 'lookup';
   return 'notes';
 }
@@ -18609,7 +18613,7 @@ async function metadataManagerImportFile(file, format = 'json') {
     if (!entries || entries.some(e => !e || typeof e !== 'object' || Array.isArray(e))) throw new Error('Expected a list of metadata records.');
     const validFields = metadataManagerValidColumnKeys();
     const lookup = metadataManagerBuildImportLookup();
-    const importAliases = { title:'name', Name:'name', system:'category', primarySystem:'category', tags:'tags', language:'languageTag', metadataPageCount:'pageCount' };
+    const importAliases = { title:'name', Name:'name', system:'category', primarySystem:'category', tags:'tags', language:'languageTag', metadataPageCount:'pageCount', barcode:'barcodeUpcIssn', upc:'barcodeUpcIssn' };
     const pending = new Map();
     let matched = 0, changedFields = 0;
     for (let entryIndex = 0; entryIndex < entries.length; entryIndex++) {
@@ -18624,7 +18628,8 @@ async function metadataManagerImportFile(file, format = 'json') {
           Object.entries(entry).forEach(([rawField, rawValue]) => {
             if (['id','Id','schema','generatedAt','items','matchName','sourceName','originalName'].includes(rawField)) return;
             // CSV uses exported canonical keys. JSON retains the existing alias behavior.
-            const field = format === 'csv' ? rawField : (rawField === 'primarySystem' && item.kind === 'Magazine' ? 'primarySystem' : (Object.hasOwn(importAliases, rawField) ? importAliases[rawField] : rawField));
+            let field = format === 'csv' ? rawField : (rawField === 'primarySystem' && item.kind === 'Magazine' ? 'primarySystem' : (Object.hasOwn(importAliases, rawField) ? importAliases[rawField] : rawField));
+            if (item.kind === 'Magazine' && field === 'barcodeUpcIssn' && /^(?:ISSN\s*\d{4}-?\d{3}[0-9X]|\d{4}-\d{3}[0-9X])$/i.test(String(rawValue ?? '').trim())) { if (String(entry.issn ?? '').trim()) return; field = 'issn'; }
             if (!validFields.has(field) || METADATA_MANAGER_READONLY_COLUMNS.has(field)) return;
             if (format === 'csv' && (!metadataManagerFieldsForKind(item.kind).has(field) || !String(rawValue ?? '').trim())) return;
             let value = rawValue;
@@ -18865,7 +18870,7 @@ function gvAttachContentIntelligence(dialog, session, item) {
   }
   const display=v=>Array.isArray(v)?v.join(', ')||'—':v==null||v===''||v===0?'—':String(v);
   function renderOverview(out){
-    const fields=[['magazineTitle','Publication title'],['issueNumber','Issue number'],['coverDate','Cover date'],['primarySystem','Primary system'],['publisher','Publisher'],['pageCount','Physical page count'],['region','Country of publication / region'],['languageTag','Language'],['magazineCategory','Magazine category'],['coverSubject','Cover game subject'],['summary','Description'],['volume','Volume'],['year','Publication year'],['publicationDate','Publication date'],['barcodeUpcIssn','Barcode / UPC / ISSN'],['writer','Editor'],['specialFeatures','Sections and departments'],['mentionedGames','Mentioned games'],['featuredPlatforms','Featured platforms'],['featuredGames','Featured games']];
+    const fields=[['magazineTitle','Publication title'],['issueNumber','Issue number'],['coverDate','Cover date'],['primarySystem','Primary system'],['publisher','Publisher'],['pageCount','Physical page count'],['region','Country of publication / region'],['languageTag','Language'],['magazineCategory','Magazine category'],['coverSubject','Cover Subject'],['summary','Description'],['volume','Volume'],['publicationDate','Publication date'],['barcodeUpcIssn','Barcode / UPC'],['issn','ISSN'],['writer','Editor'],['specialFeatures','Sections and departments'],['mentionedGames','Mentioned games'],['featuredPlatforms','Featured platforms'],['featuredGames','Featured games']];
     if(!metadata){out.append(node('p','Analyze Content to generate a publication metadata preview. Existing game review results remain available in Game Matches.','sub'));}
     const current=metadata?.item||item, changes=metadata?.changes||[], proof=gvPublicationVerificationRows(metadata), editable=metadata?.preview===true&&job?.state==='complete'&&job?.unified;
     if(report?.overview_discovery?.platformVotes?.length)out.append(node('p','Platform evidence (distinct covered titles): '+report.overview_discovery.platformVotes.map(p=>`${p.platform}: ${p.distinct_games}`).join(' · '),'sub'));
@@ -18878,7 +18883,7 @@ function gvAttachContentIntelligence(dialog, session, item) {
       const c=changes.find(c=>c.field===key),v=proof.find(p=>p.field===key),held=(metadata?.held||[]).filter(h=>String(h).startsWith(key+':'));
       const d=node('details',null,'gv-verify-row'),head=node('summary',null,'gv-verify-head'),name=node('span',null,'gv-verify-field');name.append(node('strong',label));
       if(editable&&c){const cb=node('input');cb.type='checkbox';cb.checked=selectedFields.has(key);cb.setAttribute('aria-label','Apply '+label);cb.onclick=e=>e.stopPropagation();cb.onchange=()=>{if(cb.checked)selectedFields.add(key);else selectedFields.delete(key);updateApply();};toggles.set(key,cb);name.append(cb);}
-      const before=node('span',null,'gv-verify-cell');before.append(node('small','Existing'),node('span',display(c?.before??current[key]??v?.current)));
+      const before=node('span',null,'gv-verify-cell');before.append(node('small','Existing'),node('span',display(c?.before??(key==='publicationDate'?(current.publicationDate||current.year):current[key])??v?.current)));
       const detected=node('span',null,'gv-verify-cell');const discovery=report?.overview_discovery;const discovered=key==='platformFocus'?discovery?.primarySystem:discovery?.[key];const candidate=key==='pageCount'&&!c?'Not verified (physical total)':discovered!=null?display(discovered):v?.candidates?.map(p=>display(p.value)).join(' / ');detected.append(node('small',c?'Proposed / applied':'Detected'),node('span',c?display(c.after):candidate||'—'));
       const st=node('span',null,'gv-verify-cell');st.append(node('small',c?(editable?(key==='pageCount'&&/Inferred from final printed folio/.test(c.reason||'')?'Estimated · verify':'Proposal'):metadata?.preview===false?'Applied':'Saved proposal'):key==='pageCount'?'Verify printed total':held.some(h=>/protected metadata/.test(h))?'Protected · detected only':v?.status||'No new proposal'));head.append(name,before,detected,st);d.append(head);
       const body=node('div',null,'gv-verify-evidence');if(c)body.append(node('p',c.reason,'sub'));for(const h of held)body.append(node('p',h,'sub'));if(key!=='pageCount')for(const candidate of v?.candidates||[]){for(const e of candidate.evidence||[])body.append(node('p',`${e.page?'Page '+e.page+' · ':''}${e.source||'Evidence'}: ${e.evidence||display(e.value)}`,'sub'));}else if(!c)body.append(node('p','Digital image count is not evidence of physical pagination.','sub'));d.append(body);list.append(d);
@@ -19204,7 +19209,7 @@ function gvMagazineScanDialog(items, fromDetail = false, inlineHost = null) {
   };
   if (!inlineHost) dialog.showModal();
 }
-const GV_MAG_SCAN_FIELDS = ['name','magazineTitle','issueNumber','volume','coverDate','barcodeUpcIssn','publicationDate','year','publisher','region','languageTag','platformFocus','primarySystem','magazineCategory','coverSubject','pageCount','writer','summary','featuredGames','mentionedGames','featuredPlatforms','specialFeatures','includedExtras','tags'];
+const GV_MAG_SCAN_FIELDS = ['name','magazineTitle','issueNumber','volume','coverDate','barcodeUpcIssn','issn','publicationDate','publisher','region','languageTag','platformFocus','primarySystem','magazineCategory','coverSubject','pageCount','writer','summary','featuredGames','mentionedGames','featuredPlatforms','specialFeatures','includedExtras','tags'];
 function gvMagazineEditableCorrection(row,field,value,reason) {
   const dirty=state.metadataManager.dirty[metadataManagerItemId(row.item)]||{};
   if(Object.hasOwn(dirty,field)||isMetadataFieldLocked(row.item,field)||!metadataManagerFieldsForKind('Magazine').has(field)||METADATA_MANAGER_READONLY_COLUMNS.has(field))return null;
@@ -19755,11 +19760,11 @@ function magazineOverviewHtml(item) {
   const publicationTitle = guidevaultCleanDisplayText(item.magazineTitle || item.series || item.title || 'Video Game Magazine');
   const coverDate = guidevaultCleanDisplayText(item.coverDate || item.publicationDate || item.year);
   const primarySystem = guidevaultCleanDisplayText(item.primarySystem || item.system || detailSystemLabelForItem(item));
-  const publicationDate = guidevaultCleanDisplayText(item.publicationDate || '');
+  const publicationDate = guidevaultCleanDisplayText(item.publicationDate || item.year || '');
   const pages = Number(item.pageCount ?? item.PageCount ?? 0) || 0;
   const coverSubject = gvMagazineValidCover(item.coverSubject,publicationTitle) ? item.coverSubject : 'Not identified';
   const summary = String(item.summary || '').trim();
-  const extra = [magazineOverviewField('Volume',item.volume),magazineOverviewField('Publication Year',item.year),magazineOverviewField('Publication Date',publicationDate),magazineOverviewField('Barcode / UPC / ISSN',item.barcodeUpcIssn || item.BarcodeUpcIssn || item.barcode || item.upc || item.issn),magazineOverviewField('Editor',item.writer)].join('');
+  const extra = [magazineOverviewField('Volume',item.volume),magazineOverviewField('Publication Date',publicationDate),magazineOverviewField('Barcode / UPC',item.barcodeUpcIssn || item.BarcodeUpcIssn || item.barcode || item.upc),magazineOverviewField('ISSN',item.issn),magazineOverviewField('Editor',item.writer)].join('');
   return `
     <section class="overview-card magazine-issue-overview-v42">
       <h3>Issue Overview</h3>
@@ -20715,8 +20720,9 @@ function renderDetails(item) {
   if ($('editIssueLabel')) $('editIssueLabel').classList.toggle('hidden', !isMagazine);
   setMaybeValue('editVolume', isMagazine ? item.volume : '');
   setMaybeValue('editCoverDate', isMagazine ? item.coverDate : '');
-  setMaybeValue('editBarcodeUpcIssn', isMagazine ? (item.barcodeUpcIssn || item.BarcodeUpcIssn || item.barcode || item.upc || item.issn || '') : '');
-  setMaybeValue('editPublicationDate', isMagazine ? item.publicationDate : '');
+  setMaybeValue('editBarcodeUpcIssn', isMagazine ? (item.barcodeUpcIssn || item.BarcodeUpcIssn || item.barcode || item.upc || '') : '');
+  setMaybeValue('editIssn', isMagazine ? (item.issn || item.Issn || '') : '');
+  setMaybeValue('editPublicationDate', isMagazine ? (item.publicationDate || item.year || '') : '');
   $('editPublisher').value = item.publisher || '';
   setMaybeValue('editRegion', (isMagazine || isStrategyGuide || isManual) ? item.region : '');
   setMaybeValue('editLanguageTag', (isMagazine || isStrategyGuide || isManual) ? item.languageTag : '');
@@ -20804,6 +20810,7 @@ async function saveSelectedMetadata(extra = {}, options = {}) {
       volume: $('editVolume')?.value || '',
       coverDate: $('editCoverDate')?.value || '',
       barcodeUpcIssn: $('editBarcodeUpcIssn')?.value || '',
+    issn: $('editIssn')?.value || '',
       publicationDate: $('editPublicationDate')?.value || '',
       region: $('editRegion')?.value || '',
       platformFocus: $('editPlatformFocus')?.value || '',

@@ -1392,6 +1392,7 @@ app.MapGet("/api/client/launchbox/game/{launchBoxGameId}/literature", (HttpReque
                 description = item.Summary,
                 publisher = item.Publisher,
                 barcode = isMagazine ? item.BarcodeUpcIssn : string.Empty,
+                issn = isMagazine ? item.Issn : string.Empty,
                 language = item.LanguageTag,
                 year = item.Year,
                 edition = item.Edition,
@@ -5244,7 +5245,8 @@ static IEnumerable<(string Label, string Value)> OpdsItemDetailRows(LibraryItem 
     AddIf(rows, "Rating", item.Rating);
     AddIf(rows, "ISBN-13", item.Isbn13);
     AddIf(rows, "ISBN-10", item.Isbn10);
-    AddIf(rows, "ISSN / Barcode / UPC", item.BarcodeUpcIssn);
+    AddIf(rows, "Barcode / UPC", item.BarcodeUpcIssn);
+    AddIf(rows, "ISSN", item.Issn);
     AddIf(rows, "Page Count", item.PageCount > 0 ? item.PageCount.ToString() : string.Empty);
     AddIf(rows, "File", item.FileName);
     AddIf(rows, "Size", FormatOpdsBytes(item.SizeBytes));
@@ -5985,6 +5987,7 @@ static ItemMetadataUpdate CreateMetadataSnapshotForMove(LibraryItem item)
         MagazineCategory: item.MagazineCategory,
         CoverSubject: item.CoverSubject,
         BarcodeUpcIssn: item.BarcodeUpcIssn,
+        Issn: item.Issn,
         FeaturedGames: item.FeaturedGames,
         MentionedGames: item.MentionedGames,
         FeaturedPlatforms: item.FeaturedPlatforms,
@@ -14787,6 +14790,7 @@ public sealed record LibraryItem(
     string WarrantySupport = "",
     string MetadataSource = "",
     string BarcodeUpcIssn = "",
+    string Issn = "",
     string MetadataStatus = "Unreviewed",
     string LaunchBoxGameId = "",
     string LaunchBoxGameTitle = "",
@@ -14839,6 +14843,7 @@ public sealed record ItemMetadataUpdate(
     string? MagazineCategory = null,
     string? CoverSubject = null,
     string? BarcodeUpcIssn = null,
+    string? Issn = null,
     string[]? FeaturedGames = null,
     string[]? MentionedGames = null,
     string[]? FeaturedPlatforms = null,
@@ -14877,6 +14882,24 @@ public sealed record ItemMetadataUpdate(
     string? LaunchBoxMatchSource = null,
     string? LaunchBoxMatchedAt = null,
     Dictionary<string, MetadataFieldLock>? MetadataLocks = null);
+
+public static class MagazineIdentifiers
+{
+    public static bool IsIssn(string? value) => !string.IsNullOrWhiteSpace(value) &&
+        System.Text.RegularExpressions.Regex.IsMatch(value.Trim(), @"^(?:ISSN\s*\d{4}-?\d{3}[0-9Xx]|\d{4}-\d{3}[0-9Xx])$", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+    public static string? Barcode(string? value) => IsIssn(value) ? null : value;
+    public static string? LegacyIssn(string? value) => IsIssn(value) ? value : null;
+    public static LibraryItem Normalize(LibraryItem item)
+    {
+        if (!item.Kind.Equals("Magazine", StringComparison.OrdinalIgnoreCase)) return item;
+        var year = System.Text.RegularExpressions.Regex.Match(item.PublicationDate ?? "", @"\b(?:19|20)\d{2}\b");
+        if (year.Success) item = item with { Year = year.Value };
+        if (!IsIssn(item.BarcodeUpcIssn)) return item;
+        // If two distinct serial numbers exist, retain the legacy value for manual review.
+        if (!string.IsNullOrWhiteSpace(item.Issn) && !string.Equals(item.Issn.Replace("-", ""), item.BarcodeUpcIssn.Replace("-", ""), StringComparison.OrdinalIgnoreCase)) return item;
+        return item with { Issn = string.IsNullOrWhiteSpace(item.Issn) ? item.BarcodeUpcIssn : item.Issn, BarcodeUpcIssn = "" };
+    }
+}
 
 public static class ItemMetadataJsonReader
 {
@@ -14936,7 +14959,8 @@ public static class ItemMetadataJsonReader
             PrimarySystem: GetString(payload, "primarySystem"),
             MagazineCategory: GetString(payload, "magazineCategory"),
             CoverSubject: coverSubject,
-            BarcodeUpcIssn: FirstText(GetString(payload, "barcodeUpcIssn"), GetString(payload, "barcode"), GetString(payload, "upc"), GetString(payload, "issn")),
+            BarcodeUpcIssn: GetString(payload, "barcode") ?? GetString(payload, "upc") ?? MagazineIdentifiers.Barcode(GetString(payload, "barcodeUpcIssn")),
+            Issn: GetString(payload, "issn") ?? MagazineIdentifiers.LegacyIssn(GetString(payload, "barcodeUpcIssn")),
             FeaturedGames: GetStringArray(payload, "featuredGames"),
             MentionedGames: GetStringArray(payload, "mentionedGames"),
             FeaturedPlatforms: GetStringArray(payload, "featuredPlatforms"),
@@ -15577,7 +15601,8 @@ public static class MetadataLockHelper
             PrimarySystem: S("primarySystem", update.PrimarySystem),
             MagazineCategory: S("magazineCategory", update.MagazineCategory),
             CoverSubject: S("coverSubject", update.CoverSubject, "coverStory"),
-            BarcodeUpcIssn: S("barcodeUpcIssn", update.BarcodeUpcIssn, "barcode", "upc", "issn"),
+            BarcodeUpcIssn: S("barcodeUpcIssn", update.BarcodeUpcIssn, "barcode", "upc"),
+            Issn: S("issn", update.Issn, "barcodeUpcIssn"),
             FeaturedGames: A("featuredGames", update.FeaturedGames),
             MentionedGames: A("mentionedGames", update.MentionedGames),
             FeaturedPlatforms: A("featuredPlatforms", update.FeaturedPlatforms),
@@ -15635,6 +15660,7 @@ public sealed class MetadataStore
 
     public LibraryItem ApplyOverride(LibraryItem item)
     {
+        item = MagazineIdentifiers.Normalize(item);
         lock (_gate)
         {
             if (!_overrides.TryGetValue(item.Id, out var o))
@@ -15654,7 +15680,7 @@ public sealed class MetadataStore
             var year = kind.Equals("Manual", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(gameReleaseYear)
                 ? gameReleaseYear
                 : First(o.Year, item.Year);
-            return item with
+            return MagazineIdentifiers.Normalize(item with
             {
                 Title = First(o.Title, item.Title),
                 Kind = kind,
@@ -15686,7 +15712,8 @@ public sealed class MetadataStore
                 PrimarySystem = kind == "Magazine" ? First(o.PrimarySystem, item.PrimarySystem) : string.Empty,
                 MagazineCategory = kind == "Magazine" ? First(o.MagazineCategory, item.MagazineCategory) : string.Empty,
                 CoverSubject = kind == "Magazine" ? (o.CoverSubject?.Trim() ?? item.CoverSubject) : string.Empty,
-                BarcodeUpcIssn = kind == "Magazine" ? First(o.BarcodeUpcIssn, item.BarcodeUpcIssn) : string.Empty,
+                BarcodeUpcIssn = kind == "Magazine" ? (MagazineIdentifiers.Barcode(o.BarcodeUpcIssn) ?? item.BarcodeUpcIssn) : string.Empty,
+                Issn = kind == "Magazine" ? (o.Issn ?? MagazineIdentifiers.LegacyIssn(o.BarcodeUpcIssn) ?? item.Issn) : string.Empty,
                 FeaturedGames = kind == "Magazine" && o.FeaturedGames is not null ? CleanDistinct(o.FeaturedGames) : item.FeaturedGames,
                 MentionedGames = kind == "Magazine" && o.MentionedGames is not null ? CleanDistinct(o.MentionedGames) : item.MentionedGames,
                 FeaturedPlatforms = kind == "Magazine" && o.FeaturedPlatforms is not null ? CleanDistinct(o.FeaturedPlatforms) : item.FeaturedPlatforms,
@@ -15724,12 +15751,13 @@ public sealed class MetadataStore
                 LaunchBoxMatchSource = First(o.LaunchBoxMatchSource, item.LaunchBoxMatchSource),
                 LaunchBoxMatchedAt = First(o.LaunchBoxMatchedAt, item.LaunchBoxMatchedAt),
                 MetadataLocks = MetadataLockHelper.NormalizeLocks(o.MetadataLocks ?? item.MetadataLocks)
-            };
+            });
         }
     }
 
     public static LibraryItem ApplyUpdateSnapshot(LibraryItem item, ItemMetadataUpdate update)
     {
+        item = MagazineIdentifiers.Normalize(item);
         var kind = string.IsNullOrWhiteSpace(update.Kind) ? item.Kind : update.Kind.Trim();
         var category = string.IsNullOrWhiteSpace(update.Category) ? item.Category : update.Category.Trim();
         var system = string.IsNullOrWhiteSpace(update.System) ? item.System : update.System.Trim();
@@ -15737,7 +15765,7 @@ public sealed class MetadataStore
         var year = kind.Equals("Manual", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(gameReleaseYear)
             ? gameReleaseYear
             : Keep(update.Year, item.Year);
-        return item with
+        return MagazineIdentifiers.Normalize(item with
         {
             Title = Keep(update.Title, item.Title),
             Kind = kind,
@@ -15769,7 +15797,8 @@ public sealed class MetadataStore
             PrimarySystem = kind == "Magazine" ? Keep(update.PrimarySystem, item.PrimarySystem) : item.PrimarySystem,
             MagazineCategory = kind == "Magazine" ? Keep(update.MagazineCategory, item.MagazineCategory) : item.MagazineCategory,
             CoverSubject = kind == "Magazine" ? (update.CoverSubject?.Trim() ?? item.CoverSubject) : item.CoverSubject,
-            BarcodeUpcIssn = kind == "Magazine" ? Keep(update.BarcodeUpcIssn, item.BarcodeUpcIssn) : item.BarcodeUpcIssn,
+            BarcodeUpcIssn = kind == "Magazine" ? (MagazineIdentifiers.Barcode(update.BarcodeUpcIssn) ?? item.BarcodeUpcIssn) : item.BarcodeUpcIssn,
+            Issn = kind == "Magazine" ? (update.Issn ?? MagazineIdentifiers.LegacyIssn(update.BarcodeUpcIssn) ?? item.Issn) : item.Issn,
             FeaturedGames = kind == "Magazine" && update.FeaturedGames is not null ? CleanDistinct(update.FeaturedGames) : item.FeaturedGames,
             MentionedGames = kind == "Magazine" && update.MentionedGames is not null ? CleanDistinct(update.MentionedGames) : item.MentionedGames,
             FeaturedPlatforms = kind == "Magazine" && update.FeaturedPlatforms is not null ? CleanDistinct(update.FeaturedPlatforms) : item.FeaturedPlatforms,
@@ -15807,7 +15836,7 @@ public sealed class MetadataStore
             LaunchBoxMatchSource = Keep(update.LaunchBoxMatchSource, item.LaunchBoxMatchSource),
             LaunchBoxMatchedAt = Keep(update.LaunchBoxMatchedAt, item.LaunchBoxMatchedAt),
             MetadataLocks = MetadataLockHelper.MergeLocks(item.MetadataLocks, update.MetadataLocks)
-        };
+        });
     }
 
     // Phase 4: journal the exact override under the same lock used by normal metadata writes.
@@ -16011,7 +16040,8 @@ public sealed class MetadataStore
             PrimarySystem: update.PrimarySystem ?? existing?.PrimarySystem,
             MagazineCategory: update.MagazineCategory ?? existing?.MagazineCategory,
             CoverSubject: update.CoverSubject ?? existing?.CoverSubject,
-            BarcodeUpcIssn: update.BarcodeUpcIssn ?? existing?.BarcodeUpcIssn,
+            BarcodeUpcIssn: MagazineIdentifiers.Barcode(update.BarcodeUpcIssn) ?? MagazineIdentifiers.Barcode(existing?.BarcodeUpcIssn),
+            Issn: update.Issn ?? MagazineIdentifiers.LegacyIssn(update.BarcodeUpcIssn) ?? existing?.Issn ?? MagazineIdentifiers.LegacyIssn(existing?.BarcodeUpcIssn),
             FeaturedGames: update.FeaturedGames ?? existing?.FeaturedGames,
             MentionedGames: update.MentionedGames ?? existing?.MentionedGames,
             FeaturedPlatforms: update.FeaturedPlatforms ?? existing?.FeaturedPlatforms,
@@ -18432,7 +18462,8 @@ public static class GuidevaultNativeMetadata
             Put(metadata, "primarySystem", First(update.PrimarySystem, item.PrimarySystem));
             Put(metadata, "magazineCategory", First(update.MagazineCategory, item.MagazineCategory));
             Put(metadata, "coverSubject", First(update.CoverSubject, item.CoverSubject));
-            Put(metadata, "barcodeUpcIssn", First(update.BarcodeUpcIssn, item.BarcodeUpcIssn));
+            Put(metadata, "barcodeUpcIssn", First(MagazineIdentifiers.Barcode(update.BarcodeUpcIssn), item.BarcodeUpcIssn));
+            Put(metadata, "issn", First(update.Issn, First(MagazineIdentifiers.LegacyIssn(update.BarcodeUpcIssn), item.Issn)));
             Put(metadata, "featuredGames", update.FeaturedGames ?? item.FeaturedGames);
             // Keep an explicitly empty list so clearing mentions survives export/reimport.
             if ((update.MentionedGames ?? item.MentionedGames) is { } mentionedGames)
@@ -18566,7 +18597,8 @@ public static class GuidevaultNativeMetadata
         PutIfMissing("strategyGuideTitle", First(update.Title, item.Title));
         PutIfMissing("manualTitle", First(update.ManualTitle, item.ManualTitle));
         PutIfMissing("magazineTitle", First(update.MagazineTitle, item.MagazineTitle));
-        PutIfMissing("barcodeUpcIssn", First(update.BarcodeUpcIssn, item.BarcodeUpcIssn));
+        PutIfMissing("barcodeUpcIssn", First(MagazineIdentifiers.Barcode(update.BarcodeUpcIssn), item.BarcodeUpcIssn));
+        PutIfMissing("issn", First(update.Issn, First(MagazineIdentifiers.LegacyIssn(update.BarcodeUpcIssn), item.Issn)));
 
         var launchBoxMatch = BuildConfirmedLaunchBoxAssociation(item, update, kind, launchBoxData);
         ClearLaunchBoxAssociation(metadata);
@@ -18641,7 +18673,8 @@ public static class GuidevaultNativeMetadata
                 PutIfMissing(metadata, "manualType", First(update.ManualType, item.ManualType));
                 PutIfMissing(metadata, "controlScheme", First(update.ControlScheme, item.ControlScheme));
                 PutIfMissing(metadata, "coverStory", First(update.CoverSubject, item.CoverSubject));
-                PutIfMissing(metadata, "barcodeUpcIssn", First(update.BarcodeUpcIssn, item.BarcodeUpcIssn));
+                PutIfMissing(metadata, "barcodeUpcIssn", First(MagazineIdentifiers.Barcode(update.BarcodeUpcIssn), item.BarcodeUpcIssn));
+                PutIfMissing(metadata, "issn", First(update.Issn, First(MagazineIdentifiers.LegacyIssn(update.BarcodeUpcIssn), item.Issn)));
                 if (pageCount > 0) PutIfMissing(metadata, "pageCount", pageCount);
 
                 return SanitizeSuggestedFileName(ApplyNamingSchema(schema, item, metadata), item.FileName);
@@ -18741,7 +18774,8 @@ public static class GuidevaultNativeMetadata
             ["manualType"] = FirstValue(metadata, "manualType"),
             ["controlScheme"] = FirstValue(metadata, "controlScheme"),
             ["coverStory"] = FirstValue(metadata, "coverStory", "coverSubject"),
-            ["barcodeUpcIssn"] = FirstValue(metadata, "barcodeUpcIssn", "barcode", "upc", "issn")
+            ["barcodeUpcIssn"] = MagazineIdentifiers.Barcode(FirstValue(metadata, "barcodeUpcIssn", "barcode", "upc")) ?? "",
+            ["issn"] = First(FirstValue(metadata, "issn"), MagazineIdentifiers.LegacyIssn(FirstValue(metadata, "barcodeUpcIssn")) ?? "")
         };
 
         var normalizedTokens = tokens

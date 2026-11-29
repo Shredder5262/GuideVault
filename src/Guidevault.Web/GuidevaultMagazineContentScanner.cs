@@ -804,7 +804,7 @@ public static class GuidevaultMagazineContentScanner
             {
                 string code = match.Groups[1].Value.Replace("-", "").Replace(" ", "").ToUpperInvariant();
                 int sum = 0; for (int j = 0; j < 8; j++) sum += (code[j] == 'X' ? 10 : code[j] - '0') * (8 - j);
-                if (sum % 11 == 0) Add("barcodeUpcIssn", code.Insert(4, "-"), match.Value, "Checksum valid");
+                if (sum % 11 == 0) Add("issn", code.Insert(4, "-"), match.Value, "Checksum valid");
             }
             foreach (Match match in Regex.Matches(text, @"\b(?:UPC|EAN|barcode)\s*[:#]?\s*(\d{12,13})\b", RegexOptions.IgnoreCase))
             {

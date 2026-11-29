@@ -201,7 +201,8 @@ public static class GuidevaultDocumentIndex
             ("publicationDate","Publication date",item.PublicationDate,false), ("publisher","Publisher",item.Publisher,true),
             ("copyrightHolder","Copyright holder (index only)","",false), ("writer","Editor",item.Writer,false), ("region","Region",item.Region,true), ("languageTag","Language",item.LanguageTag,true),
             ("primarySystem","Primary system",item.PrimarySystem,true), ("platformFocus","Platform focus",item.PlatformFocus,true),
-            ("magazineCategory","Magazine category",item.MagazineCategory,true), ("barcodeUpcIssn","ISSN / barcode",item.BarcodeUpcIssn,false),
+            ("magazineCategory","Magazine category",item.MagazineCategory,true), ("barcodeUpcIssn","Barcode / UPC",item.BarcodeUpcIssn,false), ("issn","ISSN",item.Issn,false),
+            ("coverSubject","Cover Subject",item.CoverSubject,false),
             ("coverPrice","Cover price (index only)","",false), ("frequency","Publication frequency (index only)","",false),
             ("pageCount","Digital page count",item.PageCount>0?item.PageCount.ToString(CultureInfo.InvariantCulture):"",false)
         };
@@ -488,7 +489,7 @@ public static class GuidevaultDocumentIndex
                 {
                     var code=Regex.Replace(m.Groups[1].Value,@"[- ]","").ToUpperInvariant(); int sum=0;
                     for(int j=0;j<8;j++)sum+=(code[j]=='X'?10:code[j]-'0')*(8-j);
-                    if(sum%11==0)Add("barcodeUpcIssn",code.Insert(4,"-"),page,"Checksum-valid printed ISSN",text);
+                    if(sum%11==0)Add("issn",code.Insert(4,"-"),page,"Checksum-valid printed ISSN",text);
                 }
             }
 
@@ -1827,7 +1828,7 @@ public static class GuidevaultDocumentIndex
     // Read the original cover before the game scan, once per document fingerprint.
     // Persist the evidence independently so a resumed index/game job does not repeat it.
     private sealed record OriginalPublicationCache(JsonElement Result);
-    private static string OriginalPublicationPath(string root,LibraryItem item,string fp)=>Path.Combine(DirectoryFor(root,item,fp),"publication-evidence-v16.json");
+    private static string OriginalPublicationPath(string root,LibraryItem item,string fp)=>Path.Combine(DirectoryFor(root,item,fp),"publication-evidence-v17.json");
     private static async Task<string> PrepareOriginalPublicationAsync(string root,LibraryItem item,string fp,CancellationToken token)
     {
         if(Path.GetExtension(item.Path).ToLowerInvariant() is not (".cbz" or ".zip"))return "unsupported archive format";
@@ -1876,7 +1877,7 @@ public static class GuidevaultDocumentIndex
             var node=System.Text.Json.Nodes.JsonNode.Parse(publication.GetRawText())!.AsObject();
             var fields=node["fields"]!.AsArray();
             // Scope: identity and credits only. Editorial/game evidence stays untouched.
-            var mapping=new Dictionary<string,string>{{"magazineTitle","publication_title"},{"issueNumber","issue_number"},{"coverDate","cover_date"},{"year","publication_year"},{"volume","volume"},{"publisher","publisher"},{"writer","editor"},{"publicationDate","publication_date"},{"barcodeUpcIssn","issn"},{"region","country"},{"languageTag","language"},{"magazineCategory","magazine_category"}};
+            var mapping=new Dictionary<string,string>{{"magazineTitle","publication_title"},{"issueNumber","issue_number"},{"coverDate","cover_date"},{"year","publication_year"},{"volume","volume"},{"publisher","publisher"},{"writer","editor"},{"publicationDate","publication_date"},{"issn","issn"},{"coverSubject","cover_game_subject"},{"region","country"},{"languageTag","language"},{"magazineCategory","magazine_category"}};
             foreach(var entry in fields)
             {
                 var f=entry!.AsObject(); var name=f["field"]!.GetValue<string>();
@@ -1890,6 +1891,7 @@ public static class GuidevaultDocumentIndex
                 // still pass normal mode, lock, manual-source and preview checks.
                 if(valid)
                 {
+                    if(name=="publicationDate"&&status=="inferred"&&f["candidates"] is System.Text.Json.Nodes.JsonArray existingDates&&existingDates.Count>0)continue;
                     // A shortened masthead or imprint is not a safe replacement for a fuller current name.
                     var existing=f["current"]?.GetValue<string>()??"";
                     if((name is "magazineTitle" or "publisher")&&Key(existing).Length>Key(val).Length&&Key(existing).Contains(Key(val),StringComparison.Ordinal))status="candidate";
@@ -1995,20 +1997,25 @@ public static class GuidevaultDocumentIndex
             var after=JsonSerializer.SerializeToElement(value,Json); if(!Nonempty(after))return;
             var before=current.TryGetProperty(field,out var old)?old:JsonSerializer.SerializeToElement<object?>(null,Json);
             if(Equal(field,before,after))return;
+            if(field=="publicationDate" && before.ValueKind==JsonValueKind.String && after.ValueKind==JsonValueKind.String)
+            {
+                int Precision(string? v)=>string.IsNullOrWhiteSpace(v)?0:Regex.IsMatch(v,@"^\d{4}$")?1:Regex.IsMatch(v,@"\b\d{1,2}\b")?3:2;
+                if(Precision(before.GetString())>Precision(after.GetString()))return;
+            }
             if(protectedItem){held.Add(field+": protected metadata (record status: "+MetadataStatusHelper.Normalize(item.MetadataStatus)+") — "+reason+(contentReview.HasValue?" — Detected: "+after.ToString():""));return;}
             if(MetadataLockHelper.IsLocked(item.MetadataLocks,field)){held.Add(field+": protected metadata (field locked) — "+reason+(contentReview.HasValue?" — Detected: "+after.ToString():""));return;}
-            bool dateEnrichment=field=="coverDate"&&canReplace&&before.ValueKind==JsonValueKind.String&&Regex.IsMatch(before.GetString()??"",@"^(?:19|20)\d{2}$")&&after.ValueKind==JsonValueKind.String&&Regex.IsMatch(after.GetString()??"",@"^[\p{L}]+\s+"+Regex.Escape(before.GetString()??"")+"$");
+            bool dateEnrichment=(field is "coverDate" or "publicationDate")&&canReplace&&before.ValueKind==JsonValueKind.String&&Regex.IsMatch(before.GetString()??"",@"^(?:19|20)\d{2}$")&&after.ValueKind==JsonValueKind.String&&Regex.IsMatch(after.GetString()??"",@"^[\p{L}]+\s+"+Regex.Escape(before.GetString()??"")+"$");
             bool emptyPlaceholder=before.ValueKind==JsonValueKind.String&&Regex.IsMatch(before.GetString()??"",@"^\s*(?:unknown|unspecified|not specified|n/?a)\s*$",RegexOptions.IgnoreCase);
             bool populated=Nonempty(before)||before.ValueKind==JsonValueKind.String&&!string.IsNullOrWhiteSpace(before.GetString());
             // Explicit replacement of an unreviewed record may correct manually entered data.
             // Unified preview may propose changes to Reviewed records; Locked/ManualOnly and field locks remain protected.
-            bool manualProtected=manual&&!replaceMode&&!(appendList&&addMode)&&!(cleanMode&&field=="summary"&&canReplace);
-            bool replacementDisabled=!(appendList&&addMode)&&!(cleanMode&&field=="summary"&&canReplace)&&(addMode&&!emptyPlaceholder||!replace&&!dateEnrichment&&!emptyPlaceholder);
+            bool manualProtected=manual&&!replaceMode&&!(appendList&&addMode)&&!(cleanMode&&(field is "summary" or "coverSubject" or "publicationDate")&&canReplace);
+            bool replacementDisabled=!(appendList&&addMode)&&!(cleanMode&&(field is "summary" or "coverSubject" or "publicationDate")&&canReplace)&&(addMode&&!emptyPlaceholder||!replace&&!dateEnrichment&&!emptyPlaceholder);
             if(populated&&(manualProtected||!canReplace||replacementDisabled)){held.Add(field+": existing value retained ("+(manualProtected?"manual edit source":replacementDisabled?"replacement option disabled":"insufficient replacement evidence")+") — "+reason+(contentReview.HasValue?" — Detected: "+after.ToString():""));return;}
             values[field]=value;changes.Add(new(field,before,after,reason));
         }
         var conflicting=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var permitted=new HashSet<string>(StringComparer.OrdinalIgnoreCase){"magazineTitle","issueNumber","volume","coverDate","year","publicationDate","publisher","writer","region","languageTag","primarySystem","platformFocus","magazineCategory","barcodeUpcIssn","pageCount"};
+        var permitted=new HashSet<string>(StringComparer.OrdinalIgnoreCase){"magazineTitle","issueNumber","volume","coverDate","publicationDate","publisher","writer","region","languageTag","primarySystem","platformFocus","magazineCategory","barcodeUpcIssn","issn","coverSubject","pageCount"};
         foreach(var field in publication.GetProperty("fields").EnumerateArray())
         {
             var key=S(field,"field");if(!permitted.Contains(key))continue;
@@ -2024,6 +2031,11 @@ public static class GuidevaultDocumentIndex
             if(key=="publisher"&&Regex.IsMatch(val,@"\b(?:in conjunction with|in association with|in cooperation with|in partnership with|together with|on behalf of)\b",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant))
             {held.Add(key+": compound publishing credit retained for review — "+val);continue;}
             if(key=="pageCount"){if(contentReview is null && int.TryParse(val,out var count))Offer(key,count,"Indexed digital page count",replaceMode);}
+            else if(key=="publicationDate"&&originalReview&&Meaningful(item.PublicationDate))
+            {
+                // Cover-derived date is an estimate; do not override established publication dates.
+                held.Add(key+": inferred publication period — "+val);
+            }
             else Offer(key,val,support+" — "+val,direct||key=="region"&&repeatedContact);
         }
         var gameRows=editorial.GetProperty("games").EnumerateArray().ToArray();
@@ -2092,7 +2104,7 @@ public static class GuidevaultDocumentIndex
         Enrich("mentionedGames",mentioned,"Context-supported exact references; lower-confidence matches retained in report");
         var covers=editorial.GetProperty("coverCandidates").EnumerateArray().ToArray();
         // A text mention alone does not establish the main cover story. Do not promote an unverified contents-only candidate.
-        if(covers.Length>0)
+        if(covers.Length>0&&!values.ContainsKey("coverSubject"))
         {
             var best=covers[0];var title=S(best,"title");
             var verifiedText=covers.Length==1&&S(best,"source")=="Cover text"&&featured.Contains(title,StringComparer.OrdinalIgnoreCase)&&relevant.Any(g=>S(g,"title")==title&&g.GetProperty("contents").GetBoolean()&&A(g,"kinds").Any(k=>k is "Review" or "Preview" or "Feature"));
@@ -2220,15 +2232,23 @@ public static class GuidevaultDocumentIndex
             if(Meaningful(dominant))
             {
                 var platformReason=namedPlatforms.Length>1?"Multiple named platforms in supported editorial coverage":"Content Intelligence supported platform coverage; ambiguous ports do not vote";
-                if(!conflicting.Contains("primarySystem"))Offer("primarySystem",dominant,platformReason);
-                if(!conflicting.Contains("platformFocus"))Offer("platformFocus",dominant,platformReason);
+                if(!conflicting.Contains("primarySystem")||namedPlatforms.Length>1)Offer("primarySystem",dominant,platformReason);
+                if(!conflicting.Contains("platformFocus")||namedPlatforms.Length>1)Offer("platformFocus",dominant,platformReason);
             }
             var nav=ciReport.GetProperty("navigation_leads").EnumerateArray().Select(n=>S(n,"heading")).Where(Meaningful).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
             // Only named department headings from editorial evidence, not generic coverage labels or game names.
             values.Remove("specialFeatures");changes.RemoveAll(c=>c.Field=="specialFeatures");held.RemoveAll(h=>h.StartsWith("specialFeatures:",StringComparison.Ordinal));
-            var namedDepartments=departments.Concat(mainRanges.Where(g=>g.GetProperty("department").GetBoolean()).Select(g=>S(g,"printedTitle")))
+            var originalDepartments=Array.Empty<string>();
+            if(publication.TryGetProperty("originalImageEvidence",out var originalImage)&&originalImage.TryGetProperty("fields",out var originalFields)&&originalFields.TryGetProperty("sections_and_departments",out var originalSections))
+                originalDepartments=A(originalSections,"value");
+            var namedDepartments=originalDepartments.Concat(departments).Concat(mainRanges.Where(g=>g.GetProperty("department").GetBoolean()).Select(g=>S(g,"printedTitle")))
                 .Select(CleanDepartment).Where(v=>Meaningful(v)&&!GenericDepartment(v)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-            CiList("specialFeatures",namedDepartments,"Named departments from indexed editorial evidence");
+            if(cleanMode&&originalDepartments.Length>0)
+            {
+                var prior=A(current,"specialFeatures").Where(v=>!Regex.IsMatch(v,@"\bguide content\b",RegexOptions.IgnoreCase));
+                Offer("specialFeatures",prior.Concat(namedDepartments).DistinctBy(ContentsCompact).ToArray(),"Printed contents headings (partial); retain existing named sections",appendList:true);
+            }
+            else CiList("specialFeatures",namedDepartments,"Named departments from contents evidence");
             if(namedDepartments.Length==0&&nav.Length>0)held.Add("specialFeatures: navigation headings are available under Sections; no named department independently validated.");
             if(ciFeatured.Length>0)
             {
@@ -2280,7 +2300,7 @@ public static class GuidevaultDocumentIndex
                 }
                 if(footerNumbers.Count==1)folios.Add((footerNumbers.Single(),page));
             }
-            if(printedDepartments.Count>0)
+            if(printedDepartments.Count>0&&originalDepartments.Length==0)
             {
                 values.Remove("specialFeatures");changes.RemoveAll(c=>c.Field=="specialFeatures");held.RemoveAll(h=>h.StartsWith("specialFeatures:",StringComparison.Ordinal));
                 CiList("specialFeatures",namedDepartments.Concat(printedDepartments),"Printed named department headings from layout and editorial evidence");
