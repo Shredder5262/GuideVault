@@ -151,29 +151,9 @@ def main():
         budget=min(38,max(1,int(deadline-time.monotonic()-3)))
         proc=subprocess.run([sys.executable,str(ROOT/'publication_probe.py'),str(a.source),'--pages','4','--budget',str(budget),'--vision'],capture_output=True,encoding='utf-8',errors='replace',env=env,timeout=max(1,min(budget+2,deadline-time.monotonic()-1)),check=True)
         report=proc.stdout; result=reconcile_crops(interpret(report),report)
-        result['semantic_status']='skipped: insufficient remaining time'
-        remaining=deadline-time.monotonic()-1
-        if remaining>=10:
-            p=Path(tmp)/'report.txt';p.write_text(report,encoding='utf-8')
-            try:
-                sem=subprocess.run([sys.executable,str(Path(__file__).resolve()),'--semantic-report',str(p)],capture_output=True,encoding='utf-8',errors='replace',env=env,timeout=remaining,check=True)
-                before=json.dumps(result['fields'],sort_keys=True)
-                answer=json.loads(sem.stdout)
-                apply_semantic(result,evidence_rows(report),answer)
-                # A response containing only malformed non-null selections is not a successful interpretation.
-                picks=[answer[k] for k in SEMANTIC_KEYS if isinstance(answer,dict) and answer.get(k) is not None]
-                def shaped(pick):
-                    return ((isinstance(pick,dict) and type(pick.get('id')) is int and isinstance(pick.get('value'),str)) or
-                            (isinstance(pick,list) and len(pick)==2 and type(pick[0]) is int and isinstance(pick[1],str)))
-                if picks and not any(shaped(pick) for pick in picks):
-                    result['semantic_status']='unavailable: malformed semantic selections'
-                else:
-                    result['semantic_status']='completed: accepted review candidates' if before!=json.dumps(result['fields'],sort_keys=True) else 'completed: no additional supported selections'
-            except subprocess.TimeoutExpired: result['semantic_status']='skipped: time budget'
-            except subprocess.CalledProcessError as ex:
-                detail=(ex.stderr or '').strip().splitlines()
-                result['semantic_status']='unavailable: '+(detail[-1][:220] if detail else f'semantic worker exit {ex.returncode}')
-            except (ValueError,OSError) as ex: result['semantic_status']='unavailable: '+str(ex)[:220]
+        # Automatic magazine analysis is OCR-only. Keep the diagnostic CLI available,
+        # but never spend the unified job budget on unproven language-model inference.
+        result['semantic_status']='disabled: OCR-only publication analysis'
         result['seconds']=round(time.monotonic()-start,2)
         print(json.dumps(result,ensure_ascii=False))
 

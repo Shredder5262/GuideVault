@@ -1827,7 +1827,7 @@ public static class GuidevaultDocumentIndex
     // Read the original cover before the game scan, once per document fingerprint.
     // Persist the evidence independently so a resumed index/game job does not repeat it.
     private sealed record OriginalPublicationCache(JsonElement Result);
-    private static string OriginalPublicationPath(string root,LibraryItem item,string fp)=>Path.Combine(DirectoryFor(root,item,fp),"publication-evidence-v15.json");
+    private static string OriginalPublicationPath(string root,LibraryItem item,string fp)=>Path.Combine(DirectoryFor(root,item,fp),"publication-evidence-v16.json");
     private static async Task<string> PrepareOriginalPublicationAsync(string root,LibraryItem item,string fp,CancellationToken token)
     {
         if(Path.GetExtension(item.Path).ToLowerInvariant() is not (".cbz" or ".zip"))return "unsupported archive format";
@@ -1835,18 +1835,16 @@ public static class GuidevaultDocumentIndex
         if(!File.Exists(python)||!File.Exists(script))return "runtime unavailable";
         var path=OriginalPublicationPath(root,item,fp);
         var prior=await Read<OriginalPublicationCache>(path,token);
-        // Reuse usable OCR even if the optional semantic pass failed. Otherwise a
-        // slow model can consume the publication allowance on every resumed job.
+        // Reuse only results from the new OCR-only publication stage.
         if(prior is not null&&prior.Result.TryGetProperty("fields",out var priorFields)&&priorFields.ValueKind==JsonValueKind.Object&&
             prior.Result.TryGetProperty("semantic_status",out var priorStatus)&&priorStatus.ValueKind==JsonValueKind.String)
-            return "cached original-image evidence; Qwen: "+(priorStatus.GetString()??"unknown");
+            return "cached original-image OCR evidence";
         int budget;
         lock(JobLock)
         {
             if(!Jobs.TryGetValue(item.Id,out var j)||!j.Unified||j.State!="running")return "no active unified deadline";
-            // Give the original-image worker its allowance at job start, before
-            // indexing or game matching. Keep at least 30 seconds for other work.
-            budget=Math.Min(90,(int)(120-(DateTimeOffset.UtcNow-j.Started).TotalSeconds)-30);
+            // OCR-only stage: reserve the remainder of the existing job budget for indexing and game matching.
+            budget=Math.Min(45,(int)(120-(DateTimeOffset.UtcNow-j.Started).TotalSeconds)-30);
         }
         if(budget<42)return "insufficient time for original-image recognition";
         SetUnifiedStage(item.Id,"metadata","Reading original cover and publication credits");
@@ -1857,7 +1855,7 @@ public static class GuidevaultDocumentIndex
             if(!result.TryGetProperty("fields",out var fields)||fields.ValueKind!=JsonValueKind.Object)throw new InvalidOperationException("Missing publication fields.");
             if(Fingerprint(item)!=fp)throw new InvalidOperationException("Source changed during publication recognition.");
             await Write(path,new OriginalPublicationCache(result.Clone()),token);
-            return "OCR evidence ready; Qwen: "+(result.GetProperty("semantic_status").GetString()??"unknown");
+            return "original-image OCR evidence ready (language model disabled)";
         }
         catch(Exception ex) when(ex is not OperationCanceledException)
         {return "failed: "+ex.Message[..Math.Min(300,ex.Message.Length)];}
@@ -1899,14 +1897,16 @@ public static class GuidevaultDocumentIndex
                     f["candidates"]=JsonSerializer.SerializeToNode(new[]{candidate},Json);
                     f["status"]=status=="detected"?(EvidenceKey(name,f["current"]?.GetValue<string>())==EvidenceKey(name,val)?"Matches current":"Original image evidence"):"Review candidate";
                 }
-                else
+                else if(status=="conflicting")
                 {
+                    // Conflicting original-image readings must not become automatic replacements.
                     f["candidates"]=new System.Text.Json.Nodes.JsonArray();
-                    f["status"]=status=="conflicting"?"Conflicting original-image evidence":"No reliable original-image evidence";
+                    f["status"]="Conflicting original-image evidence";
                 }
+                // Unknown is not contradictory evidence. Preserve the indexed candidates and their provenance.
             }
             node["originalImageEvidence"]=System.Text.Json.Nodes.JsonNode.Parse(result.GetRawText());
-            return (JsonSerializer.SerializeToElement(node,Json),"Original-image publication stage: OCR evidence ready; Qwen: "+result.GetProperty("semantic_status").GetString()+". Identity fields use original-image evidence; existing values retained when uncertain.");
+            return (JsonSerializer.SerializeToElement(node,Json),"Original-image publication stage: OCR evidence ready (language model disabled). Indexed candidates retained when original-image evidence is missing.");
         }
         catch(Exception ex) when(ex is not OperationCanceledException)
         {return (publication,"Original-image publication stage failed; existing indexed evidence retained: "+ex.Message[..Math.Min(300,ex.Message.Length)]);}
@@ -2214,10 +2214,14 @@ public static class GuidevaultDocumentIndex
             CiList("featuredGames",ciFeatured,"Content Intelligence substantive game coverage; partial discovery, valid existing titles retained");
             CiList("mentionedGames",ciMentions,"Content Intelligence reference-only titles; valid existing entries retained");
             CiList("featuredPlatforms",ciPlatforms,"Content Intelligence supported editorial platforms");
+            // Platform coverage is not the same as the platform with the most recognized games.
+            var namedPlatforms=ciPlatforms.Where(v=>Meaningful(v)&&!BroadPlatform(v)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            if(namedPlatforms.Length>1)dominant="Multi-Platform";
             if(Meaningful(dominant))
             {
-                if(!conflicting.Contains("primarySystem"))Offer("primarySystem",dominant,"Content Intelligence distinct supported game counts; ambiguous ports do not vote");
-                if(!conflicting.Contains("platformFocus"))Offer("platformFocus",dominant,"Content Intelligence distinct supported game counts; ambiguous ports do not vote");
+                var platformReason=namedPlatforms.Length>1?"Multiple named platforms in supported editorial coverage":"Content Intelligence supported platform coverage; ambiguous ports do not vote";
+                if(!conflicting.Contains("primarySystem"))Offer("primarySystem",dominant,platformReason);
+                if(!conflicting.Contains("platformFocus"))Offer("platformFocus",dominant,platformReason);
             }
             var nav=ciReport.GetProperty("navigation_leads").EnumerateArray().Select(n=>S(n,"heading")).Where(Meaningful).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
             // Only named department headings from editorial evidence, not generic coverage labels or game names.

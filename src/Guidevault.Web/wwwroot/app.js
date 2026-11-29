@@ -18687,7 +18687,7 @@ function gvPublicationVerificationRows(report) {
   const pub=report?.publication||{}, changes=Array.isArray(report?.changes)?report.changes:[], held=Array.isArray(report?.held)?report.held:[];
   const fields=Array.isArray(pub.fields)?pub.fields:[];
   const key=v=>String(v??'').toLowerCase().replace(/[^\p{L}\p{N}]/gu,'');
-  const directSource=e=>e&&typeof e.page==='number'&&e.page>0&&/^(?:Printed\b|Checksum-valid printed\b|Explicit\b|Repeated running issue date$|Issue marker near cover date$|Publication-linked publisher credit$|Wrapped masthead\b|Adjacent masthead credit$|Masthead credit$|Signed editorial credit$)/i.test(String(e.source||''))&&!/candidate|inference/i.test(String(e.source||''));
+  const directSource=e=>e&&typeof e.page==='number'&&e.page>0&&/^(?:Original-image detected:|Printed\b|Checksum-valid printed\b|Explicit\b|Repeated running issue date$|Issue marker near cover date$|Publication-linked publisher credit$|Wrapped masthead\b|Adjacent masthead credit$|Masthead credit$|Signed editorial credit$)/i.test(String(e.source||''))&&!/candidate|inference/i.test(String(e.source||''));
   return fields.map(f=>{
     const candidates=Array.isArray(f.candidates)?f.candidates:[], evidence=candidates.flatMap(c=>Array.isArray(c.evidence)?c.evidence:[]);
     const direct=evidence.filter(directSource), peer=evidence.some(e=>e.source==='Reviewed publication peer'), filename=evidence.some(e=>/filename/i.test(e.source||'')), inferred=evidence.some(e=>/inference/i.test(e.source||''));
