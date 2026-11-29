@@ -89,6 +89,13 @@ body.colorscape-active #detailMagazineScanHost .gv-verify-evidence{background:rg
 #detailMagazineScanHost .gv-ci-contents-row{display:grid;grid-template-columns:minmax(180px,1fr) minmax(70px,.26fr) minmax(85px,.3fr) minmax(85px,.3fr);align-items:center;gap:12px;padding:10px 12px;border-bottom:1px solid rgba(150,150,150,.22)}
 #detailMagazineScanHost .gv-ci-contents-list{overflow-x:auto}
 #detailMagazineScanHost .gv-ci-contents-row strong{overflow-wrap:anywhere}
+#detailMagazineScanHost .gv-ci-contents-group>summary{cursor:pointer;background:rgba(100,160,200,.08);list-style:none}
+#detailMagazineScanHost .gv-ci-contents-group>summary::-webkit-details-marker{display:none}
+#detailMagazineScanHost .gv-ci-contents-group>summary strong:before{content:'▸ ';opacity:.75}
+#detailMagazineScanHost .gv-ci-contents-group[open]>summary strong:before{content:'▾ '}
+#detailMagazineScanHost .gv-ci-contents-child>div:first-child{padding-left:18px}
+#detailMagazineScanHost .gv-ci-contents-child small{display:block;margin-top:3px}
+
 #detailMagazineScanHost .gv-ci-row-actions{display:grid;gap:6px;justify-items:start}
 #detailMagazineScanHost .gv-ci-reject{font-size:.78rem;padding:5px 9px;white-space:nowrap}
 #detailMagazineScanHost .gv-ci-reject-line{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap}
