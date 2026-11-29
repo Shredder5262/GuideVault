@@ -2243,7 +2243,18 @@ public static class GuidevaultDocumentIndex
                 originalDepartments=A(originalSections,"value");
             var namedDepartments=originalDepartments.Concat(departments).Concat(mainRanges.Where(g=>g.GetProperty("department").GetBoolean()).Select(g=>S(g,"printedTitle")))
                 .Select(CleanDepartment).Where(v=>Meaningful(v)&&!GenericDepartment(v)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-            if(cleanMode&&originalDepartments.Length>0)
+            var tocNames=ciReport.TryGetProperty("printed_contents",out var tocRows)&&tocRows.ValueKind==JsonValueKind.Array
+                ?tocRows.EnumerateArray().Select(r=>S(r,"heading")).Where(Meaningful).DistinctBy(ContentsCompact).ToArray():Array.Empty<string>();
+            if(tocNames.Length>0)
+            {
+                // The contents list includes printed article headings as well as named departments.
+                // Preserve real legacy headings when OCR is partial; remove only generic topic labels in clean mode.
+                var prior=A(current,"specialFeatures").Where(v=>!cleanMode||!Regex.IsMatch(v.Trim(),@"^(?:cheats|tips|tactics|walkthroughs|strategies|passwords|reviews|previews|game tips|secret weapons and tactics guide content)$",RegexOptions.IgnoreCase));
+                var merged=tocNames.Concat(prior).DistinctBy(ContentsCompact).ToArray();
+                Offer("specialFeatures",merged,"Printed table of contents headings; printed and mapped digital page references available under Sections",appendList:true);
+                namedDepartments=tocNames;
+            }
+            else if(cleanMode&&originalDepartments.Length>0)
             {
                 var prior=A(current,"specialFeatures").Where(v=>!Regex.IsMatch(v,@"\bguide content\b",RegexOptions.IgnoreCase));
                 Offer("specialFeatures",prior.Concat(namedDepartments).DistinctBy(ContentsCompact).ToArray(),"Printed contents headings (partial); retain existing named sections",appendList:true);
@@ -2300,7 +2311,7 @@ public static class GuidevaultDocumentIndex
                 }
                 if(footerNumbers.Count==1)folios.Add((footerNumbers.Single(),page));
             }
-            if(printedDepartments.Count>0&&originalDepartments.Length==0)
+            if(printedDepartments.Count>0&&originalDepartments.Length==0&&tocNames.Length==0)
             {
                 values.Remove("specialFeatures");changes.RemoveAll(c=>c.Field=="specialFeatures");held.RemoveAll(h=>h.StartsWith("specialFeatures:",StringComparison.Ordinal));
                 CiList("specialFeatures",namedDepartments.Concat(printedDepartments),"Printed named department headings from layout and editorial evidence");

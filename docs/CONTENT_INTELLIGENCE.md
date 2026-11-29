@@ -130,3 +130,7 @@ The original-image stage remains OCR-only, with the v16 time budget. Its cache k
 ### v19 — Reject incorrect catalog connections
 
 Use **Not a match** on a game, unresolved or reference candidate. Rejection saves the existing issue/game-specific Rejected relationship, without a reader page, and hides it from the review and bulk confirmation. It survives rescans/rematches; other editions and magazines are unaffected. For multiple candidates, reject only the incorrect game/platform in expanded evidence. Raw OCR and existing descriptive metadata are not deleted. A blank primary system may preselect the supported Multi-Platform classification.
+
+### v20 — Printed contents navigation
+
+Sections review uses mixed-case contents headings with leading, trailing or separate page numbers from indexed OCR and cached vision, independently of game matching. Printed locators are not digital reader IDs: source pages remain linked even when a destination is not mapped. Reuses corroborated footer mapping; no fixed contents page or magazine profile. Clean & Merge removes generic legacy section topics when actual contents headings are available, retaining other existing headings. Rejection controls stay in expanded match details.

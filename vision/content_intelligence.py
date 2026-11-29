@@ -540,6 +540,110 @@ def footer_map(pages,label,year,deadline):
         return {'digital':None,'method':'unresolved','support':[]}
     return {'anchors':accepted,'unconfirmed_anchors':[a for a in anchors if a not in accepted],'conflicts':conflicts,'offset_counts':dict(counts)},locate
 
+def printed_contents(pages, label, year, total):
+    """Contents-only navigation, independent of catalog/game matching.
+    Retain printed locators and source pages even if destination cannot be mapped.
+    """
+    def heading(t):
+        t=' '.join(t.split()).strip(' |_.–—-')
+        if not 4<=len(t)<=145 or len(tokens(t))>19 or not re.search(r'[A-Za-z]{3}',t): return ''
+        if re.search(r'(?i)^(?:see (?:pg|page)|page\s+|copyright|available|published|subscribe|check out|you |your |we |get the |compare your |jump into |avoid |keep )|[©]|\b(?:all rights reserved|trademarks? of|see (?:pg|page))\b',t): return ''
+        return t
+    def rows_for(p, source):
+        rows=[r for r in p.get(source,[]) if coords(r)]
+        if not rows:return []
+        w=max(r[1]+r[3] for r in rows); h=max(r[2]+r[4] for r in rows)
+        if not w or not h:return []
+        result=[]; used=set()
+        def add(n,t,r,kind,number=None):
+            t=heading(t)
+            if not t or not 1<=n<=total*2+8 or r[2]>h*.94:return
+            result.append({'heading':t,'printed_start':n,'contents_digital_page':p['page'],'source':source,'box':list(r[1:5]),'locator_evidence':([number[0],r[0]] if number else r[0]),'layout_method':kind})
+        numbers=[r for r in rows if re.fullmatch(r'\d{1,3}',r[0].strip())]
+        # A standalone locator can be on either side of a mixed-case title.
+        for n in numbers:
+            x,y,rw,rh=n[1:5]; cy=y+rh/2
+            options=[]
+            for j,r in enumerate(rows):
+                t,rx,ry,tw,th=r[:5]; gap=max(rx-x-rw,x-rx-tw)
+                if gap< -3 or gap>w*.85 or abs(ry+th/2-cy)>max(5,min(th,rh)*.52) or not heading(t):continue
+                if re.match(r'^\d{1,3}\s+',t) or th<rh*.45 or th>rh*2.5:continue
+                options.append((max(0,gap)+abs(ry+th/2-cy)*3,j,r))
+            if not options:continue
+            _,j,r=min(options,key=lambda v:v[0]); used.add(j)
+            text=r[0]; rx,ry,tw,th=r[1:5]
+            # Join an obvious wrapped title, not the smaller description beneath it.
+            if text.count('(')>text.count(')') or re.search(r'(?i)\b(?:the|of|and|in|a|to)\s*$',text):
+                nxt=[q for q in rows if 0<q[2]-ry<=th*1.9 and abs(q[1]-rx)<=max(12,w*.035) and .72*th<=q[4]<=1.35*th and heading(q[0]) and not re.match(r'^\d+\s',q[0])]
+                if nxt:text+=' '+min(nxt,key=lambda q:q[2])[0]
+            add(int(n[0]),text,r,'separate_locator',n)
+        for j,r in enumerate(rows):
+            if j in used:continue
+            t=r[0].strip(' |');
+            m=re.fullmatch(r'(\d{1,3})\s*[.·:–—-]?\s+(.+)',t)
+            if m:add(int(m[1]),m[2],r,'leading_locator');continue
+            m=re.fullmatch(r'(.+?)(?:\s*[.·…]{2,}\s*|\s+[—–-]\s*|\s+)(\d{1,3})',t)
+            if m and (r[3]>=w*.40 or re.search(r'[.·…]{2,}',t)):
+                add(int(m[2]),m[1],r,'trailing_locator')
+        return result
+    detected=[]; prior=None
+    for p in pages[:min(12,len(pages))]:
+        if p['page']==1:continue
+        rows=[]
+        for source in ('layout_lines','cached_vision_lines'):rows.extend(rows_for(p,source))
+        # Prefer clean separated vision readings but retain distinct headings sharing a page.
+        by={}
+        for r in sorted(rows,key=lambda r:(r['source']!='cached_vision_lines',r['layout_method']!='separate_locator')):
+            k=r['printed_start']; key=' '.join(tokens(r['heading']))
+            existing=by.setdefault(k,[])
+            if any(key==a or key in a or a in key for a,_ in existing):continue
+            # Prefer vision for conflicting OCR at a single printed locator; do not invent a heading.
+            if existing and any(x['source']=='cached_vision_lines' for _,x in existing) and r['source']!='cached_vision_lines':continue
+            existing.append((key,r))
+        entries=[r for k in sorted(by) for _,r in by[k]]
+        # Dense alphabetical game indexes are not feature/department TOCs even
+        # when they carry a Contents masthead. Look for display hierarchy or
+        # leading numbered heading rows instead of ordinary directory lines.
+        layout=[r for r in p.get('layout_lines',[]) if coords(r) and len(tokens(r[0]))>=2]
+        body_height=statistics.median(r[4] for r in layout) if layout else 0
+        display_count=sum(r['box'][3]>=body_height*1.35 for r in entries if body_height and r['source']=='layout_lines')
+        leading_count=sum(r['layout_method']=='leading_locator' or (r['layout_method']=='separate_locator' and isinstance(r['locator_evidence'],list) and any(coords(q) and q[0].strip()==r['locator_evidence'][0].strip() and q[1]<r['box'][0] and abs(q[2]-r['box'][1])<r['box'][3] for q in p.get(r['source'],[]))) for r in entries)
+        if len(layout)>65 and display_count<3:continue
+        explicit=any(' '.join(tokens(r[0])) in ('contents','table of contents') for source in ('layout_lines','cached_vision_lines') for r in p.get(source,[]) if coords(r)) or any(re.fullmatch(r'\s*[| ]*(?:table of )?contents[| :]*\s*',t,re.I) for t in p.get('text','').splitlines())
+        imprint=bool(re.search(r'(?i)\b(?:ISSN|all rights reserved|published monthly)\b|©',p.get('text','')))
+        locators={r['printed_start'] for r in entries}
+        continuation=prior is not None and p['page']==prior+1 and len(locators)>=4 and len(locators&{r['printed_start'] for r in detected})<=1
+        if len(locators)>=2 and (explicit or (imprint and len(locators)>=4 and (display_count>=3 or leading_count>=4)) or continuation):
+            detected.extend(entries);prior=p['page']
+    if not detected:return []
+    # Use existing anchored pagination. Add standalone footer folios only when a
+    # stable offset is corroborated on several distinct digital pages.
+    try: _,locate=footer_map(pages,label,year,time.monotonic()+2)
+    except TimeoutError: locate=lambda n:{'digital':None,'method':'unresolved','support':[]}
+    anchors=[]
+    for p in pages:
+        h=(p.get('layout_size') or [0,0])[1]
+        if not isinstance(h,(int,float)) or not h:continue
+        nums={int(r[0].strip()) for r in p.get('layout_lines',[]) if coords(r) and r[2]>=h*.89 and re.fullmatch(r'\d{1,3}',r[0].strip()) and 1<=int(r[0].strip())<=total*2+8 and abs(p['page']-int(r[0].strip()))<=12}
+        if len(nums)==1:
+            n=next(iter(nums));anchors.append((n,p['page']))
+    offsets=Counter(d-n for n,d in anchors)
+    stable=offsets.most_common(1)
+    valid=stable and stable[0][1]>=3 and stable[0][1]>=len(anchors)*.8
+    seen=set();out=[]
+    for r in detected:
+        n=r['printed_start'];k=(' '.join(tokens(r['heading'])),n)
+        if k in seen:continue
+        seen.add(k);mapping=locate(n)
+        if mapping['digital'] is None and valid:
+            off=stable[0][0];support=[(a,b) for a,b in anchors if b-a==off];d=n+off
+            if 1<=d<=total and min(a for a,b in support)<=n<=max(a for a,b in support) and not any(a==n and b!=d for a,b in anchors):
+                mapping={'digital':d,'method':'corroborated_footer_offset','support':[{'printed':a,'digital':b} for a,b in support]}
+        if mapping['digital'] is not None and not 1<=mapping['digital']<=total:mapping={'digital':None,'method':'unresolved','support':[]}
+        out.append({**r,'digital_start':mapping})
+    return out
+
+
 def section_report(ranked,pages,toc,label,year,deadline):
     toc_pages={t['page'] for t in toc}; pmap={p['page']:p for p in pages}; total=len(pages)
     found={n:section_locators(pmap[n],total) for n in toc_pages}
@@ -2009,6 +2113,7 @@ def unified_review(out, document_key=None):
             'issue_platform_scope':issue_scope,'issue_platform_evidence':scope_evidence,
             'complete_index_discovery':base.get('complete_discovery',False),'visual_status':raw.get('status','not_requested'),
             'visual_resolution_status':raw.get('resolution_status','not_requested'),'games':ordered,'unresolved_evidence':unresolved,'navigation_leads':navigation,
+            'printed_contents':printed_contents(list(page_map.values()),base['label'],base.get('issue_year'),total),
             'suppressed_evidence':suppressed,'overview_discovery':overview_discovery(ordered,unresolved,issue_scope or inferred_platform),
             'article_vision':{k:v for k,v in article_vision.items() if k not in ('records','attempts')},'engine_revision':REV,'inferred_platform_scope':inferred_platform,'inferred_platform_evidence':inferred_scope,'page_contexts':[{ 'digital_page':n,**c} for n,c in sorted(contexts.items()) if c['kind']!='unclassified'],
             'summary':{'region_review_observations':len(regions),'suppressed_evidence':len(suppressed),'distinct_game_review_rows':len(ordered),'platform_supported_review':sum(g['confidence']=='platform_supported_review' for g in ordered),
