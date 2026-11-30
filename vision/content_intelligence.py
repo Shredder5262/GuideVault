@@ -3,7 +3,7 @@
 import argparse, json, os, re, sys, time, tempfile, unicodedata, statistics
 from collections import Counter, defaultdict
 from pathlib import Path
-REV = 'content-intelligence-v7.1.1-report-identity'
+REV = 'content-intelligence-v7.2-targeted-row-recovery'
 DATA = Path(os.environ.get("GUIDEVAULT_DATA", "/data"))
 def read(p):
     return json.loads(p.read_text(encoding='utf-8-sig'))
@@ -2955,6 +2955,204 @@ def locate_mixed_contents_article(entry,pages,contexts,trie,year,platform,deadli
     entry['digital_start']={'digital':n,'method':'corroborated_toc_article_titles','support':[{'digital':n,'title_keys':matched}]}
 
 
+def toc_row_reading(text):
+    """Read a single cropped row, keeping the title and folio separate."""
+    text=' '.join(text.split()).strip()
+    m=re.search(r'(?:\s|[.·…-])(\d{1,3})\s*$',text)
+    if not m:return None
+    prefix=text[:m.start()].strip()
+    leader=re.search(r'(?:[.·…]\s*){2,}',prefix)
+    if not leader:return None
+    title=prefix[:leader.start()].strip(' .:;–—-')
+    if not re.search(r'[A-Za-z]{3}',title) or len(tokens(title))>12:return None
+    return title,int(m[1])
+
+
+def toc_repair_rows(contents,pages,contexts,exact,year,platform,crop_report,deadline):
+    """Repair individual rows, not the validated TOC hierarchy or original OCR."""
+    def compact(s):return ''.join(tokens(s))
+    def body_match(p,title):
+        words=' '.join(tokens(title)); body=' '.join(tokens(p.get('text','')))
+        if not words:return False
+        pattern=r'(?<!\w)'+r'\s*'.join(map(re.escape,words.split()))+r'(?!\w)'
+        # Also permit OCR word splitting in a title (e.g. Break Point).
+        if re.search(pattern,body):return True
+        needle=compact(title)
+        ws=body.split()
+        return len(needle)>=8 and any(''.join(ws[i:i+k])==needle for k in range(1,min(8,len(words.split())+2)+1) for i in range(max(0,len(ws)-k+1)))
+    def good_page(n):
+        p=pages.get(n)
+        return p if p and contexts.get(n,{}).get('kind') not in ('advertisement','contents','cover','directory','checklist','scoreboard') and not strong_promotion(p) else None
+    def same_lane(a,b):return a.get('contents_digital_page')==b.get('contents_digital_page') and a.get('parent_section_id')==b.get('parent_section_id')
+    crops={(o.get('page'),tuple(o.get('box',[]))):o for o in crop_report.get('attempts',[]) if o.get('status')=='read'}
+    for r in contents:
+        if time.monotonic()>=deadline:break
+        if not r.get('numbered_structure') or r.get('section_role')=='category' or not (r.get('heading_unverified') or r.get('printed_start') is None):continue
+        original=r['heading']; n=r.get('printed_start'); start=r['digital_start'].get('digital')
+        hint=r.get('section_platform_hint') or platform
+        neighbors=[q for q in contents if q is not r and same_lane(r,q) and q.get('printed_start') is not None and q['digital_start'].get('digital') is not None]
+        left=[q for q in neighbors if q['box'][1]<r['box'][1]]; right=[q for q in neighbors if q['box'][1]>r['box'][1]]
+        before=max(left,key=lambda q:q['box'][1],default=None); after=min(right,key=lambda q:q['box'][1],default=None)
+        # Offset mapping requires existing independently corroborated anchors on the same TOC.
+        anchors=[q for q in contents if q.get('contents_digital_page')==r['contents_digital_page'] and q.get('printed_start') is not None and q.get('digital_start',{}).get('digital') is not None and q['digital_start'].get('method') in ('corroborated_toc_title_offset','corroborated_footer_offset')]
+        offsets=Counter(q['digital_start']['digital']-q['printed_start'] for q in anchors)
+        off=next(iter(offsets)) if len(offsets)==1 and len(anchors)>=5 else None
+        crop=crops.get((r['contents_digital_page'],tuple(r['box'])))
+        reading=toc_row_reading(crop.get('text','')) if crop else None
+        if reading:
+            title,folio=reading
+            if n is not None and n!=folio:reading=None
+            elif n is None and (not before or not after or not before['printed_start']<folio<after['printed_start']):reading=None
+            elif not 1<=folio<=len(pages)*2+8:reading=None
+        if reading:
+            title,folio=reading
+            # A clean independent row reading is navigation evidence, not a catalog match.
+            r['original_heading_ocr']=original;r['heading']=title;r['heading_unverified']=False;r['title_recovery']='targeted_row_ocr';r['row_recovery_evidence']=crop
+            if n is None:r['printed_start']=n=folio;r['printed_locator_recovery']='targeted_row_ocr'
+            if start is None and off is not None and good_page(n+off) and before and after and before['printed_start']<=n<=after['printed_start']:
+                start=n+off;r['digital_start']={'digital':start,'method':'recovered_row_corroborated_offset','support':[{'printed':q['printed_start'],'digital':q['digital_start']['digital']} for q in anchors]}
+            # Existing early/late rows with a readable printed folio can be mapped using the same stable offset only inside the supported span.
+            if start is None and off is not None and min(q['printed_start'] for q in anchors)<=n<=max(q['printed_start'] for q in anchors) and good_page(n+off):
+                start=n+off;r['digital_start']={'digital':start,'method':'recovered_row_corroborated_offset','support':[{'printed':q['printed_start'],'digital':q['digital_start']['digital']} for q in anchors]}
+        # A readable row with an unmapped folio can use a matching footer at
+        # the independently predicted digital page, even outside the anchor span.
+        if n is not None and r['digital_start'].get('digital') is None and off is not None:
+            p=good_page(n+off)
+            h=(p.get('layout_size') or [0,0])[1] if p else 0
+            if h and any(coords(q) and q[2]>=h*.90 and re.search(r'(?<!\d)'+str(n)+r'(?!\d)',q[0]) and len(tokens(q[0]))<=8 for q in p.get('layout_lines',[])):
+                start=n+off;r['digital_start']={'digital':start,'method':'recovered_row_offset_with_footer','support':[{'printed':n,'digital':start}]}
+        if r.get('section_role')!='article':continue
+        # A cropped title may still contain a single OCR character error. Only
+        # consider full catalog titles recurring on the destination article;
+        # a different explicit numeral or ambiguous repair is never selected.
+        if reading and start and hint:
+            from difflib import SequenceMatcher
+            actual=compact(r['heading']); repair={}
+            has_exact=any(platform_key(g['platform'])==platform_key(hint) for g in exact.get(region_key(r['heading']),[]))
+            if not has_exact and len(actual)>=7:
+                for k,gs in exact.items():
+                    if time.monotonic()>=deadline:break
+                    candidate=compact(k)
+                    if abs(len(candidate)-len(actual))>2 or SequenceMatcher(None,actual,candidate).ratio()<.82:continue
+                    nums=lambda t:re.findall(r'\d+',t)
+                    # If both readings contain numerals, require the same digits.
+                    if nums(actual)!=nums(candidate) and (nums(actual) or len(actual)!=len(candidate)):continue
+                    if not any(good_page(d) and body_match(good_page(d),k) for d in range(start,min(start+3,after['digital_start']['digital'] if after else start+3))):continue
+                    for g in gs:
+                        if platform_key(g['platform'])==platform_key(hint) and chronology(g,year) not in ('release_later_than_issue','platform_later_era'):repair[g['id']]=g
+                if len(repair)==1:
+                    r['heading']=next(iter(repair.values()))['title'];r['title_recovery']='targeted_row_ocr_and_destination_title'
+                elif len(repair)>1:r['heading_unverified']=True
+        # Existing title prefix plus exact destination text can repair OCR junk without image inference.
+        if r.get('heading_unverified') and start and hint and good_page(start):
+            prefix=re.split(r'[:.\s]+(?=[^A-Za-z0-9]|$)',original,maxsplit=1)[0]
+            prefix=original.split(':',1)[0].strip() if ':' in original else prefix
+            # Restrict to a complete title before an explicit colon separator.
+            if ':' in original and len(compact(prefix))>=6:
+                candidates={g['id']:g for k,gs in exact.items() if compact(k)==compact(prefix) for g in gs if platform_key(g['platform'])==platform_key(hint) and chronology(g,year) not in ('release_later_than_issue','platform_later_era') and body_match(good_page(start),prefix)}
+                if len(candidates)==1:
+                    r['original_heading_ocr']=original;r['heading']=next(iter(candidates.values()))['title'];r['heading_unverified']=False;r['title_recovery']='destination_full_title_prefix'
+        # Missing folio: infer a digital destination only if the title is uniquely
+        # present within a bounded gap. Never manufacture a printed page number.
+        if r['digital_start'].get('digital') is None and not r.get('heading_unverified') and before and after:
+            lo=before['digital_start']['digital']+1;hi=after['digital_start']['digital']
+            if 0<hi-lo<=5 and len(compact(r['heading']))>=8:
+                hits=[d for d in range(lo,hi) if good_page(d) and body_match(good_page(d),r['heading'])]
+                if len(hits)==1:r['digital_start']={'digital':hits[0],'method':'unique_title_between_mapped_neighbors','support':[{'digital':lo-1},{'digital':hi},{'digital':hits[0],'title_evidence':r['heading']}]}
+
+
+def targeted_toc_rows(a,out,baseline):
+    """Bounded single-line Tesseract retries for damaged validated TOC rows."""
+    import subprocess
+    rows=[r for r in baseline.get('printed_contents',[]) if r.get('numbered_structure') and r.get('section_role')!='category' and (r.get('heading_unverified') or r.get('printed_start') is None)]
+    rows.sort(key=lambda r:r.get('section_role')!='article')
+    rows=rows[:16]
+    report=dict(source_fingerprint=baseline['source_fingerprint'],engine='Tesseract PSM 7 row crop',status='not_needed',planned=len(rows),attempts=[])
+    dest=out/'toc-row-recovery.json'
+    def finish(status):
+        report['status']=status;save(dest,report);return report
+    if not rows:return finish('not_needed')
+    stop=min(a.deadline-18,time.monotonic()+22)
+    if stop-time.monotonic()<3:return finish('insufficient_budget')
+    pages={p['page']:p for p in read(out/'magazine-evidence.json')['source_pages']}
+    try:
+        from PIL import ImageOps, ImageStat
+        get,close=source_reader(a.source,baseline['total_pages'])
+        try:
+            images={}
+            with tempfile.TemporaryDirectory(prefix='gv-toc-row-') as tmp:
+                for r in rows:
+                    if stop-time.monotonic()<1:break
+                    n=r['contents_digital_page']; box=r['box']; attempt=dict(page=n,box=box,status='error')
+                    try:
+                        if n not in images:images[n]=get(n)[0]
+                        im=images[n];w,h=pages[n]['layout_size'][:2];x,y,bw,bh=box
+                        if not all(isinstance(v,(int,float)) and v>0 for v in (w,h,bw,bh)):raise ValueError('Invalid index geometry')
+                        if abs((im.width/im.height)/(w/h)-1)>.06:raise ValueError('Page geometry differs from index')
+                        # Keep the folio, but exclude neighboring rows; OCR at original resolution.
+                        crop=im.crop((max(0,int((x-bh*.14)*im.width/w)),max(0,int((y-bh*.22)*im.height/h)),min(im.width,int((x+bw+bh*.2)*im.width/w)),min(im.height,int((y+bh*.95)*im.height/h))))
+                        if crop.width<10 or crop.height<8:raise ValueError('Invalid row crop')
+                        crop=crop.convert('L')
+                        if crop.height<90:crop=crop.resize((int(crop.width*90/crop.height),90))
+                        if ImageStat.Stat(crop).median[0]<128:crop=ImageOps.invert(crop)
+                        crop=ImageOps.autocontrast(crop).point(lambda v:255 if v>130 else 0)
+                        crop=ImageOps.expand(crop,border=12,fill=255)
+                        path=Path(tmp)/'row.png';crop.save(path)
+                        res=subprocess.run(['tesseract',str(path),'stdout','-l','eng','--psm','7'],capture_output=True,text=True,encoding='utf-8',errors='replace',check=True,timeout=max(.1,min(3,stop-time.monotonic())))
+                        attempt.update(status='read',text=res.stdout.strip())
+                    except (OSError,ValueError,KeyError,subprocess.SubprocessError) as exc:attempt['error']=str(exc)[:180]
+                    report['attempts'].append(attempt);save(dest,report)
+                    print(f"{len(report['attempts'])}/{len(rows)} page {n}: TOC row recovery",flush=True)
+        finally:close()
+    except (ImportError,OSError,ValueError,subprocess.SubprocessError) as exc:report['error']=str(exc)[:200];return finish('runtime_error')
+    return finish('completed' if len(report['attempts'])==len(rows) else 'budget_reached')
+
+
+def department_tip_leads(contents,pages,contexts,exact,aliases,year,platform):
+    """Read game-led tip subheadings inside a mapped, bounded tips department."""
+    leads=[]
+    for i,r in enumerate(contents):
+        if r.get('heading_unverified') or r.get('section_role')!='department' or not re.search(r'(?i)\b(?:tips|cheats|codes|hints|secrets|tricks|passwords)\b',r['heading']):continue
+        start=r.get('digital_start',{}).get('digital'); hint=r.get('section_platform_hint') or platform
+        if not start or not hint:continue
+        later=[q['digital_start']['digital'] for q in contents if q.get('digital_start',{}).get('digital') and q['digital_start']['digital']>start]
+        # The next printed department boundary can limit the scan even if it
+        # has no digital destination; never extend beyond four digital pages.
+        folio=r.get('printed_start'); following=[q['printed_start'] for q in contents if folio is not None and q.get('printed_start') is not None and q['printed_start']>folio]
+        end=min([start+4,*later,*([start+min(following)-folio] if following and folio is not None else [])])
+        for n in range(start,end):
+            p=pages.get(n)
+            if not p or contexts.get(n,{}).get('kind') in ('advertisement','contents','cover','directory','checklist','scoreboard') or strong_promotion(p):continue
+            local_platform,local_evidence=page_platform_hint(p)
+            if local_platform and platform_key(local_platform)!=platform_key(hint) or len({platform_key(e['platform']) for e in local_evidence})>1:continue
+            size=p.get('layout_size') or [0,0]
+            if len(size)<2:continue
+            w,h=size[:2]
+            if not w or not h:continue
+            rows=[q for q in p.get('layout_lines',[]) if coords(q) and q[3]>q[4] and q[2]<h*.94]
+            if not rows:continue
+            median=statistics.median(q[4] for q in rows)
+            heads=[]
+            for q in rows:
+                if q[4]<max(h*.014,median*1.15) or len(tokens(q[0]))>9:continue
+                key=region_key(q[0]); cs=exact.get(key,[])
+                if not cs:cs=[g for g,kind in aliases.get(key,[]) if kind=='catalog_alias']
+                if cs:heads.append((q,cs))
+            for q,cs in heads:
+                x,y,bw,bh=q[1:5]
+                next_heads=[a[2] for a,_ in heads if a[2]>y and abs(a[1]-x)<w*.10]
+                stop=min([y+h*.15,*next_heads])
+                local=[a for a in rows if y+bh*.65<=a[2]<stop and abs(a[1]-x)<w*.10 and a[4]<=bh*1.1 and len(tokens(a[0]))<=12]
+                proof=next((a[0] for a in sorted(local,key=lambda a:a[2]) if re.search(r'(?i)\b(?:play as|level (?:skip|select|pass\s*codes?)|(?:game|additional|secret|invincib\w*|cheat|pass)\s*codes?|\d+\s+continues|defeating the|unlock|secret teams|create player tip|wireframe mode|unlimited (?:lives|bullets|ammo)|view fmv)\b',a[0])),None)
+                if not proof:continue
+                candidates=[dict(g,chronology=chronology(g,year)) for g in cs]
+                viable={g['id']:g for g in candidates if platform_key(g['platform'])==platform_key(hint) and g['chronology'] not in ('release_later_than_issue','platform_later_era')}
+                if len(viable)!=1:continue
+                chosen=next(iter(viable.values()))
+                leads.append((i,n,q[0],candidates,chosen,{'collection':'mapped_tips_department','department':r['heading'],'article_platform_hint':hint,'context_compatible_catalog_ids':[chosen['id']],'identity_method':'exact_game_heading_and_local_tip_label','quotes':[{'source':'layout_lines','quote':q[0],'page':n},{'source':'layout_lines','quote':proof,'page':n}]}))
+    return leads
+
+
 def unified_review(out, document_key=None, catalog_path=None):
     """Create a read-only review contract; never promote a candidate into a relationship."""
     out=Path(out)
@@ -3307,6 +3505,8 @@ def unified_review(out, document_key=None, catalog_path=None):
                         if len(alias_key.replace(' ',''))>=4:subtitle_aliases[(alias_key,platform_key(row['platform']))][str(row['id'])]=game_info(row)
         try:mention_trie=build_contents_mention_trie(catalog,time.monotonic()+15)
         except TimeoutError:mention_trie={}
+    row_recovery=optional('toc-row-recovery.json') or {}
+    toc_repair_rows(contents,page_map,contexts,exact,base.get('issue_year'),issue_scope or metadata_platform,row_recovery,time.monotonic()+4)
     mapping_deadline=time.monotonic()+5
     for r in contents:
         try:locate_mixed_contents_article(r,list(page_map.values()),contexts,mention_trie,base.get('issue_year'),r.get('section_platform_hint') or issue_scope,mapping_deadline)
@@ -3402,7 +3602,7 @@ def unified_review(out, document_key=None, catalog_path=None):
             {'collection':'printed_contents','identity_method':'platform_qualified_subtitle_root_candidate' if subtitle_candidate else 'explicit_contents_title_and_platform' if strong_platform_scope else 'library_metadata_platform_hint' if r.get('platform_scope_source')=='library_metadata' else 'article_page_platform_context' if platform else 'unique_unqualified_catalog_title' if chosen else 'contents_title_platform_unverified',
              'article_platform_hint':platform,'article_platform_evidence':page_platform_evidence,'platform_conflict':scope_conflict,
              'context_compatible_catalog_ids':[c['id'] for c in viable],
-             'contents_observations':[r['locator_evidence']], 'contents_digital_page':r['contents_digital_page'],
+             'contents_observations':[r['locator_evidence']], 'title_recovery':r.get('title_recovery'),'row_recovery_evidence':r.get('row_recovery_evidence'),'contents_digital_page':r['contents_digital_page'],
              'printed_start':r['printed_start'],'digital_start_mapping':r['digital_start'],
              'quotes':[{'quote':r['heading'],'source':'contents heading'}]},'unverified_section_lead')
     mention_index=0;seen_toc_mentions=set();mention_deadline=time.monotonic()+15
@@ -3469,6 +3669,10 @@ def unified_review(out, document_key=None, catalog_path=None):
                     'candidates':[{'id':g['id'],'title':g['title'],'platform':g['platform']} for g in viable],'digital_page':start})
                 if selected and selected['id'] not in r['related_review_game_ids']:r['related_review_game_ids'].append(selected['id'])
                 mention_index+=1
+    for i,n,title,candidates,chosen,evidence in department_tip_leads(contents,page_map,contexts,exact,aliases,base.get('issue_year'),issue_scope or metadata_platform):
+        add('printed-contents.json',i,n,title,'Tips & Tricks',candidates,chosen,'section_inferred_review',evidence,'unverified_section_lead')
+        related=contents[i]['related_review_game_ids']
+        if chosen['id'] not in related:related.append(chosen['id'])
     save(out/'printed-contents.json',{'source_fingerprint':fp,'records':contents})
 
     for i,r in enumerate(regions):
@@ -3510,6 +3714,10 @@ def unified_review(out, document_key=None, catalog_path=None):
                  'contents_digital_page':r['contents_digital_page'],'digital_start_mapping':r['digital_start'],'identity_method':'exact_destination_article_heading',
                  'quotes':[{'quote':heading_text,'source':'layout_lines'}]},'unverified_section_lead')
             related.append(gid)
+    for i,n,title,candidates,chosen,evidence in department_tip_leads(contents,page_map,contexts,exact,aliases,base.get('issue_year'),issue_scope or metadata_platform):
+        add('printed-contents.json',i,n,title,'Tips & Tricks',candidates,chosen,'section_inferred_review',evidence,'unverified_section_lead')
+        related=contents[i]['related_review_game_ids']
+        if chosen['id'] not in related:related.append(chosen['id'])
     save(out/'printed-contents.json',{'source_fingerprint':fp,'records':contents})
     # Attach weak secondary heading evidence only to an already independently
     # matched identity, with a unique compatible ID and no conflicting title/platform.
@@ -3522,6 +3730,24 @@ def unified_review(out, document_key=None, catalog_path=None):
         if not any(title_line_match(region_key(item['printed_title'] or ''),h[0]) for h in ev['heading_evidence']) and ev.get('review_tier') not in ('priority_review','review'): continue
         item['confidence']='unresolved'; item['resolution_reason']='Secondary title heading; coverage needs review'
         games[gid]['evidence'].append(item); unresolved.remove(item)
+    # Consolidate duplicate unresolved observations only when the full printed
+    # title, platform-compatible identity and already matched page agree.
+    # Retain the weaker record and its uncertainty as secondary evidence.
+    for item in list(unresolved):
+        ev=item['evidence']; key=region_key(item.get('printed_title') or '')
+        if not key or ev.get('platform_conflict') or ev.get('fragmented_heading') or ev.get('article_platform_hint') and metadata_platform and platform_key(ev['article_platform_hint'])!=platform_key(metadata_platform):continue
+        hint=ev.get('article_platform_hint') or issue_scope or metadata_platform
+        candidates=[c for c in item['viable_catalog_candidates'] if region_key(c['title'])==key and (not hint or platform_key(c['platform'])==platform_key(hint))]
+        if len({c['id'] for c in candidates})!=1:continue
+        gid=candidates[0]['id']
+        if gid not in games:continue
+        g=games[gid]
+        same_page=any(e['digital_page']==item['digital_page'] for e in g['evidence'])
+        same_toc=any(gid in r.get('related_review_game_ids',[]) and r['contents_digital_page']==item['digital_page'] and region_key(r['heading'])==key for r in contents)
+        if not (same_page or same_toc):continue
+        # No new substantive coverage or approval is created by consolidation.
+        if substantive_kind(item['content_kind']):continue
+        item['resolution_reason']='Secondary observation of an independently matched title';g['evidence'].append(item);unresolved.remove(item)
     # Only exact matching ID and page can cross-reference existing weaker mentions; never merge on title alone.
     by_game_page={(gid,e['digital_page']) for gid,g in games.items() for e in g['evidence']}
     for r in unresolved:
@@ -3552,6 +3778,7 @@ def unified_review(out, document_key=None, catalog_path=None):
             'printed_contents':contents,
             'toc_recovery':{k:v for k,v in toc_recovery.items() if k!='pages'},
             'visual_toc':{k:v for k,v in visual_toc.items() if k!='pages'},
+            'toc_row_recovery':row_recovery,
             'suppressed_evidence':suppressed,'overview_discovery':overview_discovery(ordered,unresolved,issue_scope or inferred_platform,contents),
             'article_vision':{k:v for k,v in article_vision.items() if k not in ('records','attempts')},'engine_revision':REV,'inferred_platform_scope':inferred_platform,'inferred_platform_evidence':inferred_scope,'page_contexts':[{ 'digital_page':n,**c} for n,c in sorted(contexts.items()) if c['kind']!='unclassified'],
             'summary':{'region_review_observations':len(regions),'suppressed_evidence':len(suppressed),'distinct_game_review_rows':len(ordered),'platform_supported_review':sum(g['confidence']=='platform_supported_review' for g in ordered),
@@ -3633,7 +3860,10 @@ def entry():
             targeted_toc_recovery(a,out,baseline)
             baseline=unified_review(out,key,b.catalog)
             if not baseline.get('printed_contents'):
-                targeted_visual_toc(a,out,baseline)
+                if targeted_visual_toc(a,out,baseline):
+                    baseline=unified_review(out,key,b.catalog)
+    if a.source and not a.reuse_report and baseline.get('complete_index_discovery') and baseline.get('printed_contents'):
+        targeted_toc_rows(a,out,baseline)
     if a.year is None:
         print('Profile visual stage skipped: issue year unknown.',flush=True)
     elif profiles.get('unresolved_profiles') and time.monotonic()<a.visual_deadline:

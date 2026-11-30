@@ -27,7 +27,8 @@ class OneClickConfirmationV24Tests(unittest.TestCase):
 
     def test_workspace_version_is_updated(self):
         app = APP.read_text(encoding="utf-8")
-        self.assertIn("v24 · One-click confirmation", app)
+        self.assertIn("data-ci-engine", app)
+        self.assertIn("report?.engine_revision", app)
 
 
 if __name__ == "__main__":

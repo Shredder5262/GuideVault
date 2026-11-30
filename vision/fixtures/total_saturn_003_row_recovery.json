@@ -1,0 +1,151 @@
+{
+  "source_fingerprint": "24069a04631ccc8ef05d1fd4a243e3963cc1f0676b09ad44d1599807b5c3a0ad",
+  "engine": "Tesseract PSM 7 row crop",
+  "status": "completed",
+  "planned": 13,
+  "attempts": [
+    {
+      "page": 3,
+      "box": [
+        115,
+        727,
+        946,
+        68
+      ],
+      "status": "read",
+      "text": "Reloaded .............-.. 16"
+    },
+    {
+      "page": 3,
+      "box": [
+        115,
+        884,
+        946,
+        68
+      ],
+      "status": "read",
+      "text": "Return Fire .............. 22"
+    },
+    {
+      "page": 3,
+      "box": [
+        114,
+        1278,
+        949,
+        69
+      ],
+      "status": "read",
+      "text": "Tunnel Ba .......220044-- 30"
+    },
+    {
+      "page": 3,
+      "box": [
+        119,
+        1515,
+        944,
+        67
+      ],
+      "status": "read",
+      "text": "Hardcore 4x4 ..........2+++.+ 42"
+    },
+    {
+      "page": 3,
+      "box": [
+        115,
+        1673,
+        950,
+        70
+      ],
+      "status": "read",
+      "text": "Virtua Cop 2 .............- 46"
+    },
+    {
+      "page": 3,
+      "box": [
+        120,
+        1906,
+        945,
+        68
+      ],
+      "status": "read",
+      "text": "Breakpoint Tennis ......... 52"
+    },
+    {
+      "page": 3,
+      "box": [
+        122,
+        2305,
+        947,
+        65
+      ],
+      "status": "read",
+      "text": "NewS ......-2cccccrevees"
+    },
+    {
+      "page": 3,
+      "box": [
+        123,
+        2382,
+        945,
+        67
+      ],
+      "status": "read",
+      "text": "Letters ........eeee0e000 26"
+    },
+    {
+      "page": 3,
+      "box": [
+        119,
+        2421,
+        947,
+        107
+      ],
+      "status": "read",
+      "text": ""
+    },
+    {
+      "page": 3,
+      "box": [
+        122,
+        2616,
+        946,
+        71
+      ],
+      "status": "read",
+      "text": "Mini Tips ............... 60"
+    },
+    {
+      "page": 3,
+      "box": [
+        124,
+        2696,
+        946,
+        67
+      ],
+      "status": "read",
+      "text": "Back Issues ............-+ 64"
+    },
+    {
+      "page": 3,
+      "box": [
+        121,
+        2776,
+        947,
+        64
+      ],
+      "status": "read",
+      "text": "Subscriptions ............ 65"
+    },
+    {
+      "page": 3,
+      "box": [
+        124,
+        2853,
+        855,
+        98
+      ],
+      "status": "read",
+      "text": "Next Month ..............6"
+    }
+  ]
+}

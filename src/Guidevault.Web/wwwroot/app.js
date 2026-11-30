@@ -18719,7 +18719,7 @@ function gvPublicationVerificationRows(report) {
 function gvAttachContentIntelligence(dialog, session, item) {
   const panel = document.createElement('section');
   panel.className = 'gv-magscan-content gv-scan-workspace gv-ci-workspace';
-  panel.innerHTML = `<section class="gv-scan-card gv-ci-card"><div class="gv-scan-heading"><h2>Content Intelligence</h2><small>v24 · One-click confirmation</small></div>
+  panel.innerHTML = `<section class="gv-scan-card gv-ci-card"><div class="gv-scan-heading"><h2>Content Intelligence</h2><small data-ci-engine>Content analysis</small></div>
     <p class="sub">Indexes missing pages, analyzes publication metadata and game coverage. Metadata and game links are saved only when explicitly approved.</p>
     <div class="gv-scan-actions"><button type="button" class="primary" data-ci-run>Analyze Content</button><button type="button" class="ghost" data-ci-stop disabled>Stop</button><button type="button" class="ghost" data-ci-refresh>Load Last Scan</button></div>
     <details class="gv-ci-approval-extra"><summary>Scan options</summary><label class="gv-ci-toggle"><input type="checkbox" data-ci-visual><span>Recover missing headings and examine unresolved articles (PDF / CBZ)</span></label>
@@ -18909,6 +18909,7 @@ function gvAttachContentIntelligence(dialog, session, item) {
     const actionCell=node('div',null,'gv-ci-row-actions');actionCell.append(node('span',state,state==='Confirmed'?'gv-ci-confirmed':'gv-ci-warning'));head.append(node('strong',title),node('span',platform||'—'),node('span',coverage||'—'),node('span',pages||'—'),actionCell);d.append(head);d.addEventListener('toggle',()=>{if(d.open&&d.childNodes.length===1){const body=node('div',null,'gv-ci-row-body');fillBody(body);d.append(body);}});return d;
   }
   function render(){
+    q('[data-ci-engine]').textContent=report?.engine_revision||'Content analysis';
     const out=q('[data-ci-results]'), metrics=q('[data-ci-metrics]');out.replaceChildren();metrics.replaceChildren();q('[data-ci-tools]').hidden=!report&&!metadata;if(!report&&!metadata)return;
     const av=report?.article_vision;if(av?.status){const v=node('div',null,'gv-scan-metric');v.append(node('strong',`${av.completed||0}/${av.selected||0}`),node('small',`Article vision · ${human(av.status)} · ${av.eligible||0} eligible`));metrics.append(v);}
     const raw=(report?.unresolved_evidence||[]).filter(visibleEvidence);
@@ -18957,6 +18958,8 @@ function gvAttachContentIntelligence(dialog, session, item) {
           if(r.printed_start!=null)detail.append(node('small','Printed page: '+r.printed_start));else detail.append(node('small','Printed page not recovered'));
           const source=node('div');source.append(node('span','Contents source: '),pageLink(r.contents_digital_page));detail.append(source);
           if(r.heading_unverified||r.original_heading_ocr)detail.append(node('small','OCR reading: '+(r.original_heading_ocr||r.heading),'sub'));
+          if(r.row_recovery_evidence?.text)detail.append(node('small','Targeted OCR: '+r.row_recovery_evidence.text,'sub'));
+          if(r.title_recovery)detail.append(node('small','Recovery: '+String(r.title_recovery).replaceAll('_',' '),'sub'));
           if(r.description_text)detail.append(node('small',r.description_text,'sub'));
           evidence.append(detail);title.append(evidence);
         }
