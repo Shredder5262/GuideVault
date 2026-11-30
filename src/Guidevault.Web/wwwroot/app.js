@@ -18925,7 +18925,7 @@ function gvAttachContentIntelligence(dialog, session, item) {
     search.disabled=view==='overview';search.closest('label').hidden=view==='overview';metrics.hidden=view==='overview';if(view==='overview'){renderOverview(out);return;}
     const filter=search.value.trim().toLowerCase();const matches=r=>!filter||JSON.stringify(r).toLowerCase().includes(filter);
     if(view==='navigation_leads'&&!printedContents.length){
-      const stages=[['Visual TOC discovery',report?.visual_toc],['Alternate layout OCR',report?.toc_recovery]].filter(([,r])=>r?.status);
+      const stages=[['Independent layout discovery',report?.layout_discovery],['Visual TOC discovery',report?.visual_toc],['Alternate layout OCR',report?.toc_recovery]].filter(([,r])=>r?.status);
       const detail=stages.map(([label,r])=>{const attempts=(r.attempts||[]).map(a=>`page ${a.page}${a.status==='error'?' (OCR failed)':''}`).join(', ');return `${label}: ${String(r.status).replaceAll('_',' ')}${attempts?' — '+attempts:''}`;}).join('. ');
       out.append(node('p',`No printed Table of Contents validated. ${detail||'No visual recovery result recorded for this scan; enable recovery of missing headings and analyze again.'}. Existing publication metadata is retained.`, 'sub'));
     }

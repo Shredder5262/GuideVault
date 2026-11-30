@@ -53,7 +53,7 @@ def capture(root, key, partition):
         except (OSError, ValueError, TypeError):
             continue
         evidence = source; provenance = 'matching_published_run'
-        for name in ('toc-recovery.json','visual-toc.json','toc-row-recovery.json','article-vision.json'):
+        for name in ('layout-discovery.json','toc-recovery.json','visual-toc.json','toc-row-recovery.json','article-vision.json'):
             f = p.parent/name
             if f.exists():
                 d = ci.read(f)

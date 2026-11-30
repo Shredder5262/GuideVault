@@ -3,7 +3,7 @@
 import argparse, json, os, re, sys, time, tempfile, unicodedata, statistics
 from collections import Counter, defaultdict
 from pathlib import Path
-REV = 'content-intelligence-v7.3-recognition-foundation'
+REV = 'content-intelligence-v7.4-independent-layout'
 DATA = Path(os.environ.get("GUIDEVAULT_DATA", "/data"))
 def read(p):
     return json.loads(p.read_text(encoding='utf-8-sig'))
@@ -2987,6 +2987,7 @@ def toc_repair_rows(contents,pages,contexts,exact,year,platform,crop_report,dead
     crops={(o.get('page'),tuple(o.get('box',[]))):o for o in crop_report.get('attempts',[]) if o.get('status')=='read'}
     for r in contents:
         if time.monotonic()>=deadline:break
+        if r.get('source')=='independent_layout_ocr':continue  # unresolved structural readings remain independent
         if not r.get('numbered_structure') or r.get('section_role')=='category' or not (r.get('heading_unverified') or r.get('printed_start') is None):continue
         original=r['heading']; n=r.get('printed_start'); start=r['digital_start'].get('digital')
         hint=r.get('section_platform_hint') or platform
@@ -3076,7 +3077,7 @@ def toc_repair_rows(contents,pages,contexts,exact,year,platform,crop_report,dead
 def targeted_toc_rows(a,out,baseline):
     """Bounded single-line Tesseract retries for damaged validated TOC rows."""
     import subprocess
-    rows=[r for r in baseline.get('printed_contents',[]) if r.get('numbered_structure') and r.get('section_role')!='category' and (r.get('heading_unverified') or r.get('printed_start') is None)]
+    rows=[r for r in baseline.get('printed_contents',[]) if r.get('source')!='independent_layout_ocr' and r.get('numbered_structure') and r.get('section_role')!='category' and (r.get('heading_unverified') or r.get('printed_start') is None)]
     rows.sort(key=lambda r:r.get('section_role')!='article')
     rows=rows[:16]
     report=dict(source_fingerprint=baseline['source_fingerprint'],engine='Tesseract PSM 7 row crop',status='not_needed',planned=len(rows),attempts=[])
@@ -3225,6 +3226,9 @@ def unified_review(out, document_key=None, catalog_path=None):
     for r in indexed.get('records',[]): indexed_by_page[r['page']].append(r)
     contexts={n:directory_context(p,indexed_by_page[n],page_context(p,title_counts[n])) for n,p in page_map.items()}
     contents=printed_contents(list(page_map.values()),base['label'],base.get('issue_year'),total)
+    layout_discovery=optional('layout-discovery.json') or {}
+    if not contents and layout_discovery.get('status')=='recovered':
+        contents=layout_discovery.get('records',[])
     toc_recovery=optional('toc-recovery.json') or {}
     visual_toc=optional('visual-toc.json') or {}
     if not contents and visual_toc.get('status')=='recovered' and visual_toc.get('pages'):
@@ -3537,7 +3541,7 @@ def unified_review(out, document_key=None, catalog_path=None):
         lookup_heading=r.get('game_title_hint') or r['heading']
         # Repair only very constrained OCR variants with independent article text.
         # Never shorten an unknown sequel or replace a garbled title wholesale.
-        if r.get('numbered_structure') and start and inherited_platform:
+        if r.get('numbered_structure') and r.get('source')!='independent_layout_ocr' and start and inherited_platform:
             local=' '.join(tokens(' '.join(page_map[n].get('text','') for n in (start,start+1) if n in page_map and contexts.get(n,{}).get('kind')!='advertisement')))
             title_lookup_key=' '.join(tokens(lookup_heading)); variants=set()
             if ' and ' in title_lookup_key:variants.add(title_lookup_key.replace(' and ',' '))
@@ -3790,6 +3794,7 @@ def unified_review(out, document_key=None, catalog_path=None):
             'complete_index_discovery':base.get('complete_discovery',False),'visual_status':raw.get('status','not_requested'),
             'visual_resolution_status':raw.get('resolution_status','not_requested'),'games':ordered,'unresolved_evidence':unresolved,'navigation_leads':navigation,
             'printed_contents':contents,'structural_contents':structural_contents,
+            'layout_discovery':{k:v for k,v in layout_discovery.items() if k not in ('records','observations')},
             'toc_recovery':{k:v for k,v in toc_recovery.items() if k!='pages'},
             'visual_toc':{k:v for k,v in visual_toc.items() if k!='pages'},
             'toc_row_recovery':row_recovery,
@@ -3806,6 +3811,40 @@ def unified_review(out, document_key=None, catalog_path=None):
     return report
 
 
+def independent_layout_recovery(a,out,baseline):
+    import layout_discovery as ld
+    import subprocess
+    pages=read(out/'magazine-evidence.json')['source_pages']; by={p['page']:p for p in pages}
+    candidates=[n for n in ld.candidate_pages(pages) if not strong_promotion(by[n])]
+    report=dict(source_fingerprint=baseline['source_fingerprint'],engine='Independent locator-column OCR',status='not_needed',candidates=candidates,attempts=[],observations=[],records=[])
+    dest=out/'layout-discovery.json'
+    def finish(status):
+        report['status']=status;save(dest,report);return status=='recovered'
+    stop=min(a.deadline-25,time.monotonic()+40)
+    if stop-time.monotonic()<5:return finish('insufficient_budget')
+    try:
+        get,close=source_reader(a.source,baseline['total_pages'])
+        try:
+            with tempfile.TemporaryDirectory(prefix='gv-layout-') as tmp:
+                for n in candidates:
+                    if stop-time.monotonic()<2:break
+                    try:
+                        im,_=get(n); target=by[n].get('layout_size') or []
+                        if len(target)<2 or min(target[:2])<=0 or abs((im.width/im.height)/(target[0]/target[1])-1)>.06:raise ValueError('Source/index geometry mismatch')
+                        regions=ld.discover_page(im,n,target[:2],baseline['total_pages'],tmp,stop)
+                        report['observations'].append(dict(page=n,regions=regions));report['attempts'].append(dict(page=n,status='read',regions=len(regions),rows=sum(len(r['rows']) for r in regions)))
+                        rows=ld.corroborate(ld.validated_columns(report['observations']),pages,baseline['total_pages'])
+                        if rows:
+                            report['records']=rows;return finish('recovered')
+                    except (OSError,ValueError,TimeoutError,subprocess.SubprocessError) as exc:report['attempts'].append(dict(page=n,status='error',error=str(exc)[:200]))
+                    save(dest,report)
+                    print(f"{len(report['attempts'])}/{len(candidates)} page {n}: independent layout discovery",flush=True)
+        finally:close()
+    except (ImportError,OSError,ValueError,subprocess.SubprocessError) as exc:
+        report['error']=str(exc)[:200];return finish('runtime_error')
+    return finish('budget_reached' if time.monotonic()>=stop-2 else 'not_recovered')
+
+
 def automatic_contents_recovery(a,out,key,catalog,baseline):
     """Always run inexpensive source OCR when possible; Florence stays optional."""
     fp=baseline['source_fingerprint']
@@ -3814,10 +3853,15 @@ def automatic_contents_recovery(a,out,key,catalog,baseline):
     available=bool(a.source and not a.reuse_report and baseline.get('complete_index_discovery'))
     reason='reused_report' if a.reuse_report else 'source_unavailable' if not a.source else 'incomplete_index'
     if not available:
+        status('layout-discovery.json','Independent locator-column OCR',reason)
         status('toc-recovery.json','Tesseract PSM 11',reason)
         status('toc-row-recovery.json','Tesseract PSM 7 row crop',reason)
         status('visual-toc.json','Florence-2 regional OCR','not_requested' if not a.visual else reason)
     else:
+        if not baseline.get('printed_contents'):
+            if independent_layout_recovery(a,out,baseline):
+                baseline=unified_review(out,key,catalog)
+        else:status('layout-discovery.json','Independent locator-column OCR','not_needed')
         if not baseline.get('printed_contents'):
             if targeted_toc_recovery(a,out,baseline):
                 baseline=unified_review(out,key,catalog)
@@ -3832,9 +3876,9 @@ def automatic_contents_recovery(a,out,key,catalog,baseline):
                 baseline=unified_review(out,key,catalog)
         else:status('toc-row-recovery.json','Tesseract PSM 7 row crop','no_validated_toc')
     # Always publish the reason for a skipped/failed pass, even if no OCR changed.
-    for field,name in [('toc_recovery','toc-recovery.json'),('visual_toc','visual-toc.json'),('toc_row_recovery','toc-row-recovery.json')]:
+    for field,name in [('layout_discovery','layout-discovery.json'),('toc_recovery','toc-recovery.json'),('visual_toc','visual-toc.json'),('toc_row_recovery','toc-row-recovery.json')]:
         report=read(out/name)
-        baseline[field]={k:v for k,v in report.items() if k!='pages'}
+        baseline[field]={k:v for k,v in report.items() if k not in ('pages','records','observations')}
     save(out/'magazine-review.json',baseline)
     return baseline
 

@@ -40,7 +40,7 @@ RUN apt-get update \
     && /opt/guidevault-vision/bin/pip install --no-cache-dir transformers==4.57.2 pillow==11.3.0 \
     && /opt/guidevault-vision/bin/python -c 'from pathlib import Path; import transformers.tokenization_utils_base as t; p=Path(t.__file__); s=p.read_text(); old="_config.model_type not in"; new="_config.get(\"model_type\") not in"; assert old in s or new in s, "Unexpected tokenizer source"; p.write_text(s.replace(old,new))' \
     && rm -rf /var/lib/apt/lists/*
-COPY vision/recognition_benchmark.py vision/cover_ocr.py vision/florence_model.py vision/content_intelligence.py vision/publication_probe.py vision/publication_interpret.py vision/publication_metadata.py /opt/guidevault-vision/
+COPY vision/layout_discovery.py vision/recognition_benchmark.py vision/cover_ocr.py vision/florence_model.py vision/content_intelligence.py vision/publication_probe.py vision/publication_interpret.py vision/publication_metadata.py /opt/guidevault-vision/
 RUN /opt/guidevault-vision/bin/python -m py_compile /opt/guidevault-vision/cover_ocr.py /opt/guidevault-vision/florence_model.py && test "$(/opt/guidevault-vision/bin/python /opt/guidevault-vision/cover_ocr.py --self-test)" = "guidevault-vision-deep-v7.1.3"
 # Exercise the packaged CLI and verify OCR dependencies without downloading weights.
 RUN /opt/guidevault-vision/bin/python -m py_compile /opt/guidevault-vision/content_intelligence.py \
