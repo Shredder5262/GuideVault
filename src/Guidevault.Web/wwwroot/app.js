@@ -18921,6 +18921,11 @@ function gvAttachContentIntelligence(dialog, session, item) {
     const names={overview:'Publication review',games:'Game matches',navigation_leads:'Table of Contents',references:'References',unresolved_evidence:'Unresolved'};for(const tab of tabs){const key=tab.dataset.ciView;tab.textContent=key==='overview'?`${names[key]} (${counts[key]} proposals)`:`${names[key]} (${counts[key]})`;tab.setAttribute('aria-pressed',String(key===view));}
     search.disabled=view==='overview';search.closest('label').hidden=view==='overview';metrics.hidden=view==='overview';if(view==='overview'){renderOverview(out);return;}
     const filter=search.value.trim().toLowerCase();const matches=r=>!filter||JSON.stringify(r).toLowerCase().includes(filter);
+    if(view==='navigation_leads'&&!printedContents.length&&report?.toc_recovery?.status){
+      const recovery=report.toc_recovery;
+      const attempts=(recovery.attempts||[]).map(a=>`page ${a.page}${a.status==='error'?' (OCR failed)':''}`).join(', ');
+      out.append(node('p',`No printed Table of Contents validated. Alternate layout OCR: ${String(recovery.status).replaceAll('_',' ')}${attempts?' — '+attempts:''}. Existing publication metadata is retained.`, 'sub'));
+    }
     if(view==='navigation_leads'&&printedContents.length){
       out.append(node('p','Open a page to read the article. Select a game to review its LaunchBox match. Featured games are dedicated TOC showcases; other editorial coverage is mentioned.','sub'));
       const grid=node('div',null,'gv-ci-contents-list');

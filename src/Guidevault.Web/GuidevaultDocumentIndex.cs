@@ -2279,14 +2279,16 @@ public static class GuidevaultDocumentIndex
                 ?tocRows.EnumerateArray().ToArray():Array.Empty<JsonElement>();
             // A flat contents list stays flat; article children of a printed category
             // remain navigation/game evidence, not publication department metadata.
-            var tocNames=tocEntries.Where(r=>S(r,"section_role")!="article").Select(r=>S(r,"heading")).Where(Meaningful).DistinctBy(ContentsCompact).ToArray();
+            var tocNames=ciReport.TryGetProperty("overview_discovery",out var departmentDiscovery)&&departmentDiscovery.TryGetProperty("sectionsAndDepartments",out _)
+                ?A(departmentDiscovery,"sectionsAndDepartments").Where(Meaningful).DistinctBy(ContentsCompact).ToArray()
+                :tocEntries.Where(r=>S(r,"section_role")!="article").Select(r=>S(r,"heading")).Where(Meaningful).DistinctBy(ContentsCompact).ToArray();
             var nestedArticles=tocEntries.Where(r=>S(r,"section_role")=="article").Select(r=>ContentsCompact(S(r,"heading"))).ToHashSet(StringComparer.OrdinalIgnoreCase);
             if(tocNames.Length>0)
             {
                 var observedNames=tocNames.Select(ContentsCompact).ToHashSet(StringComparer.OrdinalIgnoreCase);
                 var prior=A(current,"specialFeatures").Where(v=>!cleanMode||observedNames.Contains(ContentsCompact(v))||(!nestedArticles.Contains(ContentsCompact(v))&&!Regex.IsMatch(v.Trim(),@"^(?:cheats|tips|tactics|walkthroughs|strategies|passwords|reviews|previews|game tips|secret weapons and tactics guide content)$",RegexOptions.IgnoreCase)));
                 var merged=tocNames.Concat(prior).DistinctBy(ContentsCompact).ToArray();
-                Offer("specialFeatures",merged,"Printed categories and departments; nested article headings remain under Sections",appendList:true);
+                Offer("specialFeatures",merged,"Printed TOC categories and departments; individual game articles remain in Table of Contents",appendList:true);
                 namedDepartments=tocNames;
             }
             else if(cleanMode&&originalDepartments.Length>0)

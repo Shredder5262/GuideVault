@@ -3,7 +3,7 @@
 import argparse, json, os, re, sys, time, tempfile, unicodedata, statistics
 from collections import Counter, defaultdict
 from pathlib import Path
-REV = 'content-intelligence-v6.7-coverage-tiers'
+REV = 'content-intelligence-v6.8-toc-departments'
 DATA = Path(os.environ.get("GUIDEVAULT_DATA", "/data"))
 def read(p):
     return json.loads(p.read_text(encoding='utf-8-sig'))
@@ -367,8 +367,9 @@ def explicit_contents_heading(page):
     lines+=page.get('text','').splitlines()
     for line in lines:
         words=' '.join(tokens(line)); compact=words.replace(' ','').replace("'",'')
-        if compact in ('tableofcontents','contents','contentsofthisissue','inthisissue','insidethisissue','whatsinside','whatisinside','thismonthscontents','thisissue','inthismonth','contentspage','issuecontents'):return True
+        if compact in ('tableofcontents','contents','contentsofthisissue','inthisissue','insidethisissue','whatsinside','whatisinside','thismonthscontents','thisissue','inthismonth','contentspage','issuecontents','inthisedition','insidethisedition','thisissuescontents'):return True
         if len(tokens(line))<=6 and re.fullmatch(r'.+ contents',words):return True
+        if re.fullmatch(r'(?:in ?this issue|inside this issue|contents|table of contents)\s*[:|.]*',line.strip(),re.I):return True
         if len(tokens(line))<=7 and re.search(r'\b(?:in ?this issue|inside this issue|table of contents)\s*$',words):return True
     return False
 
@@ -636,6 +637,7 @@ def contents_category(title):
     if re.fullmatch(r'(?:game |software )?(?:previews?|scoops|news|first looks?)',k) or re.fullmatch(r'(?:[a-z0-9]+ ){1,2}game previews?',k):return 'Game preview'
     if re.fullmatch(r'(?:special |game |cover )?features?|articles|cover stor(?:y|ies)|game spotlights?|spotlights?|game profiles?|interviews?|inside stor(?:y|ies)|behind the scenes|special reports?|game of the month',k):return 'Game feature / article'
     if re.fullmatch(r'(?:regular )?(?:departments|columns|regulars)',k):return 'department'
+    if re.fullmatch(r'(?:reader(?:s|s\')? (?:letters|mail|mailbag|questions|tips)|letters(?: to the editor)?|mailbag|editorial|from the editor|high scores|news briefs|release calendar|coming attractions|industry news|editor s desk|editorial desk)',k):return 'department'
     if k in ('index','game index','game directory','directory','directories','references','game references'):return 'reference'
     if re.fullmatch(r'(?:complete |game |level )?(?:walk ?throughs?|solutions?)|walk ?throughs?',k):return 'Walkthrough'
     if re.fullmatch(r'(?:game )?genie(?: codes?)?|(?:game )?(?:genie )?(?:cheat )?codes?|code lists?|(?:game )?cheat sheets?|(?:game )?cheats?|(?:game )?passwords?|passcodes?|(?:game )?secrets?|hints?|(?:game )?maps?|level maps?|boss guides?|level guides?|maps? and diagrams?',k):return 'Strategy guide'
@@ -937,12 +939,26 @@ def printed_contents(pages, label, year, total):
         for j,r in enumerate(rows):
             if j in used:continue
             t=r[0].strip(' |');
+            # Printed folios often appear inside a box or with OCR-damaged closing punctuation.
+            t=re.sub(r'(?<=\d)\s*[\]|}]+\s*$','',t)
             m=re.fullmatch(r'(?i)(.+?)\s+(?:p(?:age)?\.?\s*)(\d{1,3})',t)
             if m:add(int(m[2]),m[1],r,'explicit_page_locator');continue
             m=re.fullmatch(r'(\d{1,3})\s*[.·:–—-]?\s+(.+)',t)
             if m:add(int(m[1]),m[2],r,'leading_locator');continue
             m=re.fullmatch(r'(.+?)(?:\s*[.·…]{2,}\s*|\s+[—–-]\s*|\s+)(\d{1,3})',t)
-            if m and (r[3]>=w*.40 or re.search(r'[.·…]{2,}',t)):
+            # A compact numbered list is common even when each heading occupies
+            # only a small fraction of the page. Require other aligned numbered
+            # rows, an explicit contents marker and future, distinct locators.
+            compact=False
+            if m and graphic and int(m[2])>p['page'] and len(tokens(m[1]))<=12:
+                lane=contents_column_index(r,column_bounds)
+                peers=set()
+                for q in rows:
+                    if contents_column_index(q,column_bounds)!=lane or abs(q[1]-r[1])>max(24,w*.07) or q[4]<r[4]*.55 or q[4]>r[4]*1.8:continue
+                    qm=re.fullmatch(r'(.+?)\s+(\d{1,3})\s*[\]|}]*',q[0].strip())
+                    if qm and heading(qm[1]) and p['page']<int(qm[2])<=total*2+8 and len(tokens(qm[1]))<=12:peers.add(int(qm[2]))
+                compact=len(peers)>=3
+            if m and (r[3]>=w*.40 or re.search(r'[.·…]{2,}',t) or compact):
                 add(int(m[2]),m[1],r,'trailing_locator')
         return result
     detected=[]; prior=None
@@ -986,7 +1002,7 @@ def printed_contents(pages, label, year, total):
         editorial_groups={role for source in ('layout_lines','cached_vision_lines') for _,role,_ in contents_groups(p,source) if role not in ('reference','editorial','coverdisk')}
         structured=not explicit_directory and len(editorial_groups)>=2 and len(locators)>=4 and (display_count>=2 or leading_count>=3)
         mixed=mixed_contents_entries(p,total)
-        if mixed and (not explicit or len(locators)<len([r for r in mixed if r['printed_start'] is not None])):
+        if mixed and (not explicit or len(locators)<=len([r for r in mixed if r['printed_start'] is not None]) and len(mixed)>len(entries)):
             detected.extend(mixed);prior=p['page']
         elif len(locators)>=2 and (explicit or structured or (imprint and len(locators)>=4 and (display_count>=3 or leading_count>=4)) or continuation):
             detected.extend(entries);prior=p['page']
@@ -2198,6 +2214,26 @@ def dedicated_contents_feature(row):
     return not row.get('platform_scope_conflict')
 
 
+def toc_department_names(contents):
+    """Export printed department/category headings, not individual feature titles.
+
+    Numbered editorial roundup rows can be articles in the navigation tree,
+    but they are still publication departments. Retain printed spelling/order.
+    """
+    names=[]; seen=set()
+    for row in contents:
+        heading=row.get('heading','').strip()
+        role=row.get('section_role')
+        # Parent categories and explicitly named departments are eligible;
+        # a top-level numbered review/preview/tips block is also a department.
+        if not heading or not (role in ('category','department','reference') or
+                (not row.get('parent_section_id') and not row.get('parent_heading') and contents_category(heading))):continue
+        key=region_key(heading)
+        if key and key not in seen:
+            names.append(heading);seen.add(key)
+    return names
+
+
 def overview_discovery(games, unresolved, scope=None, contents=()):
     # A relationship confirms identity, not prominence. Only a directly named
     # TOC feature qualifies; games in its description or a roundup do not.
@@ -2225,7 +2261,103 @@ def overview_discovery(games, unresolved, scope=None, contents=()):
     platforms=[x['platform'] for x in ranked]
     if scope and scope not in platforms: platforms.append(scope)
     return {'featuredGames':sorted(featured.values(),key=str.casefold),'mentionedGames':sorted((v for k,v in mentions.items() if k not in featured),key=str.casefold),'featuredPlatforms':platforms,'primarySystem':primary,'platformVotes':ranked,
-            'coverageTierPolicy':'named-toc-feature-v1','hasMappedContents':any(r.get('section_role')=='article' and r.get('digital_start',{}).get('digital') for r in contents)}
+            'sectionsAndDepartments':toc_department_names(contents),'coverageTierPolicy':'named-toc-feature-v1','hasMappedContents':any(r.get('section_role')=='article' and r.get('digital_start',{}).get('digital') for r in contents)}
+
+
+def contents_with_recovery(pages, recovered, label, year, total):
+    """Use independent alternate OCR geometry only for TOC parsing."""
+    by={r['page']:r['lines'] for r in recovered if r.get('lines')}
+    # Never replace the original page text or persistent index. The secondary
+    # layout is isolated from the ordinary article/game recognition pipeline.
+    candidates=[dict(p,cached_vision_lines=by[p['page']]) if p['page'] in by else p for p in pages]
+    rows=printed_contents(candidates,label,year,total)
+    for r in rows:
+        if r['contents_digital_page'] in by and r['source']=='cached_vision_lines':
+            r['recovery_engine']='Tesseract sparse text (PSM 11)'
+    return rows
+
+
+def toc_recovery_candidates(pages):
+    """Bounded ranking, independent of publication title or catalog matches."""
+    scored=[]
+    for p in pages:
+        n=p['page']
+        if n<=1:continue
+        explicit=explicit_contents_heading(p)
+        if n>12 and not explicit:continue
+        if strong_promotion(p) and not explicit:continue
+        lines=[r[0] for r in p.get('layout_lines',[]) if coords(r)]
+        groups=sum(bool(contents_category(t)) for t in lines)
+        locators=sum(bool(re.search(r'(?:^\d{1,3}\s+\D|\s+\d{1,3}\W*$|^\d{1,3}$)',t)) for t in lines)
+        score=100*explicit+min(groups,5)*6+min(locators,10)*2+max(0,10-n)
+        scored.append((score,n))
+    return [n for _,n in sorted(scored,key=lambda v:(-v[0],v[1]))[:3]]
+
+
+def sparse_toc_lines(tsv, width, height, target):
+    import csv, io
+    groups={}
+    for r in csv.DictReader(io.StringIO(tsv),delimiter='\t'):
+        if r.get('level')!='5' or not (r.get('text') or '').strip():continue
+        try:
+            if float(r['conf'])<20:continue
+            x,y,w,h=(int(r[k]) for k in ('left','top','width','height'))
+        except (KeyError,ValueError,TypeError):continue
+        key=tuple(r.get(k) for k in ('page_num','block_num','par_num','line_num'))
+        groups.setdefault(key,[]).append((r['text'],x,y,w,h))
+    sx,sy=target[0]/width,target[1]/height
+    lines=[]
+    for words in groups.values():
+        words.sort(key=lambda z:z[1]);x=min(z[1] for z in words);y=min(z[2] for z in words)
+        right=max(z[1]+z[3] for z in words);bottom=max(z[2]+z[4] for z in words)
+        lines.append([' '.join(z[0] for z in words),round(x*sx),round(y*sy),max(1,round((right-x)*sx)),max(1,round((bottom-y)*sy))])
+    return sorted(lines,key=lambda r:(r[2],r[1]))
+
+
+def targeted_toc_recovery(a,out,baseline):
+    """Retry a few likely contents pages with a different segmentation mode.
+
+    No extra full-magazine OCR, no model download, no persistent index changes.
+    Only a validated contents result can enter the unified review.
+    """
+    import subprocess
+    evidence=read(out/'magazine-evidence.json');pages=evidence['source_pages']
+    candidates=toc_recovery_candidates(pages); by={p['page']:p for p in pages}
+    dest=out/'toc-recovery.json'
+    report=dict(source_fingerprint=baseline['source_fingerprint'],engine='Tesseract PSM 11',status='not_needed',candidates=candidates,attempts=[],pages=[])
+    def finish(status):
+        report['status']=status;save(dest,report)
+        print(f"TOC recovery: {status}; {len(report['attempts'])}/{len(candidates)} pages attempted.",flush=True)
+        return status=='recovered'
+    if not candidates:return finish('no_candidates')
+    stop=min(a.deadline-12,time.monotonic()+24)
+    if stop-time.monotonic()<4:return finish('insufficient_budget')
+    try:
+        get,close=source_reader(a.source,baseline['total_pages'])
+        try:
+            with tempfile.TemporaryDirectory(prefix='gv-toc-') as tmp:
+                for n in candidates:
+                    if stop-time.monotonic()<4:break
+                    p=by[n];size=p.get('layout_size') or []
+                    if len(size)<2 or not all(isinstance(v,(int,float)) and v>0 for v in size[:2]):continue
+                    try:
+                        im,_=get(n)
+                        if abs((im.width/im.height)/(size[0]/size[1])-1)>.06:continue
+                        im.thumbnail((2200,2200)); path=Path(tmp)/'page.png';im.save(path)
+                        result=subprocess.run(['tesseract',str(path),'stdout','-l','eng','--psm','11','tsv'],capture_output=True,text=True,encoding='utf-8',errors='replace',timeout=max(.1,min(7,stop-time.monotonic())),check=True)
+                        lines=sparse_toc_lines(result.stdout,im.width,im.height,size)
+                        report['attempts'].append(dict(page=n,lines=len(lines),status='read'))
+                        alternate=[*report['pages'],dict(page=n,lines=lines)]
+                        if contents_with_recovery(pages,alternate,baseline['label'],baseline.get('issue_year'),baseline['total_pages']):
+                            report['pages']=alternate;return finish('recovered')
+                        report['pages']=alternate;save(dest,report)
+                    except (OSError,ValueError,subprocess.SubprocessError) as exc:
+                        report['attempts'].append(dict(page=n,status='error',error=str(exc)[:250]));save(dest,report)
+        finally:close()
+    except (OSError,ValueError,subprocess.SubprocessError) as exc:
+        report['error']=str(exc)[:250];report['pages']=[];return finish('runtime_error')
+    report['pages']=[]  # unsuccessful attempts are diagnostic only
+    return finish('not_recovered')
 
 
 def article_crop_plan(report, indexed, pages, profile_pages=()):
@@ -2515,6 +2647,9 @@ def unified_review(out, document_key=None, catalog_path=None):
     for r in indexed.get('records',[]): indexed_by_page[r['page']].append(r)
     contexts={n:directory_context(p,indexed_by_page[n],page_context(p,title_counts[n])) for n,p in page_map.items()}
     contents=printed_contents(list(page_map.values()),base['label'],base.get('issue_year'),total)
+    toc_recovery=optional('toc-recovery.json') or {}
+    if not contents and toc_recovery.get('status')=='recovered' and toc_recovery.get('pages'):
+        contents=contents_with_recovery(list(page_map.values()),toc_recovery['pages'],base['label'],base.get('issue_year'),total)
     for n in {r['contents_digital_page'] for r in contents}:
         if contexts[n]['kind']!='advertisement': contexts[n]={'kind':'contents','signals':['validated editorial contents layout']}
     regions, inferred_platform, inferred_scope=region_leads(list(page_map.values()),base.get('candidates',[]),contexts,base.get('issue_year'),issue_scope)
@@ -2983,6 +3118,7 @@ def unified_review(out, document_key=None, catalog_path=None):
             'complete_index_discovery':base.get('complete_discovery',False),'visual_status':raw.get('status','not_requested'),
             'visual_resolution_status':raw.get('resolution_status','not_requested'),'games':ordered,'unresolved_evidence':unresolved,'navigation_leads':navigation,
             'printed_contents':contents,
+            'toc_recovery':{k:v for k,v in toc_recovery.items() if k!='pages'},
             'suppressed_evidence':suppressed,'overview_discovery':overview_discovery(ordered,unresolved,issue_scope or inferred_platform,contents),
             'article_vision':{k:v for k,v in article_vision.items() if k not in ('records','attempts')},'engine_revision':REV,'inferred_platform_scope':inferred_platform,'inferred_platform_evidence':inferred_scope,'page_contexts':[{ 'digital_page':n,**c} for n,c in sorted(contexts.items()) if c['kind']!='unclassified'],
             'summary':{'region_review_observations':len(regions),'suppressed_evidence':len(suppressed),'distinct_game_review_rows':len(ordered),'platform_supported_review':sum(g['confidence']=='platform_supported_review' for g in ordered),
@@ -3064,6 +3200,9 @@ def entry():
     else:
         print('Profile visual stage skipped: no unresolved profile regions or insufficient budget.',flush=True)
     baseline=unified_review(out,key,b.catalog)
+    if a.source and not a.reuse_report and baseline.get('complete_index_discovery') and not baseline.get('printed_contents'):
+        targeted_toc_recovery(a,out,baseline)
+        baseline=unified_review(out,key,b.catalog)
     if a.source and not a.reuse_report and a.year is not None and baseline.get('complete_index_discovery'):
         targeted_article_vision(a,out,baseline)
         article=read(out/'article-vision.json')
