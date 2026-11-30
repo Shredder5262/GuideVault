@@ -18739,7 +18739,7 @@ function gvAttachContentIntelligence(dialog, session, item) {
   const jobEndpoint=`/api/items/${encodeURIComponent(metadataManagerItemId(item))}/document-index/job`;
   const mode=q('[data-ci-mode]'), progress=q('[data-ci-progress]'), timing=q('[data-ci-timing]'), active=q('[data-ci-active]');
   const selectedFields=new Set();
-  let approveLinks=true, initializedReviewJob="";
+  let approveLinks=true, initializedReviewJob="", showRejectedGames=false;
   const coverageChoices=['Game Review','Game Feature','Game Preview','Walkthrough','Strategy Guide','Tips & Tricks','Cheats & Secrets','Level Guide','Boss Guide','Maps & Diagrams','Game Spotlight','Game Overview','Game News','Game Comparison','Interview','Reader Q&A','Reader Tips','Retrospective','Passwords','Cheat Codes'];
   const decisionFor = id => decisions.find(d=>String(d.gameId).toLowerCase()===String(id).toLowerCase());
   const rejected = id => decisionFor(id)?.status==='Rejected';
@@ -18779,15 +18779,7 @@ function gvAttachContentIntelligence(dialog, session, item) {
       ids=ids.filter(value=>value!==id);row.dataset.ciCandidateIds=JSON.stringify(ids);
       if(!ids.length)row.remove();
     });
-    for(const section of report?.printed_contents||[]){
-      section.related_review_game_ids=(section.related_review_game_ids||[]).filter(value=>String(value)!==id);
-      section.catalog_candidates=(section.catalog_candidates||[]).filter(candidate=>String(candidate.id)!==id);
-      section.game_mentions=(section.game_mentions||[]).flatMap(mention=>{
-        if(String(mention.game_id||'')!==id&&!(mention.candidates||[]).some(candidate=>String(candidate.id)===id))return [mention];
-        const candidates=(mention.candidates||[]).filter(candidate=>String(candidate.id)!==id);
-        return candidates.length?[{...mention,game_id:null,candidates}]:[];
-      });
-    }
+    // Keep original scan evidence intact so a rejected ID can be reconsidered.
     updateInlineCounts();
   }
   async function rejectMatch(game,entry=null,triggerButton=null){
@@ -18864,11 +18856,11 @@ function gvAttachContentIntelligence(dialog, session, item) {
     for(const name of coverageChoices)if(savedCoverage?.split(' / ').includes(name))checks.get(name).checked=true;
     classify.append(node('small','Leave all unchecked to use the detected page coverage. Selections are your manual review, not scanner evidence.'));box.append(classify);
     const actions=node('div',null,'gv-scan-actions');
-    const confirm=node('button','Confirm','primary'),reject=node('button','Not a match','danger gv-ci-reject'),correct=node('button','Correct Match','ghost');
+    const confirm=node('button',d?.status==='Rejected'?'Reconfirm match':'Confirm','primary'),reject=node('button','Not a match','danger gv-ci-reject'),correct=node('button','Correct Match','ghost');
     for(const b of [confirm,reject,correct]){b.type='button';actions.append(b);}
     const needsCoverage=()=>!(r.evidence||[]).some(e=>e.digital_page===Number(sel.value)&&substantive(e.content_kind));
     const canApprove=()=>!busy&&!scanning&&!!validPages.length&&!!reviewToken&&(!needsCoverage()||[...checks.values()].some(c=>c.checked));
-    const syncApproval=()=>{confirm.disabled=!canApprove();correct.disabled=!canApprove();reject.disabled=busy||scanning||!reviewToken;};
+    const syncApproval=()=>{confirm.disabled=!canApprove();correct.disabled=!canApprove();reject.disabled=busy||scanning||!reviewToken||rejected(r.game_id);};
     sel.onchange=syncApproval;for(const cb of checks.values())cb.onchange=syncApproval;syncApproval();
     box.append(node('small','Heading-only pages require a manually selected coverage classification before confirmation. Directory and other reference pages cannot be selected.'));
     box.append(actions);
@@ -18944,7 +18936,13 @@ function gvAttachContentIntelligence(dialog, session, item) {
           const pending=(r.game_mentions||[]).filter(m=>!m.game_id&&(m.candidates||[]).some(c=>!rejected(c.id)));
           if(pending.length)title.append(node('small','Needs review: '+pending.map(m=>m.title).join(', '),'sub'));
           const excluded=(r.related_review_game_ids||[]).some(id=>rejected(id));
-          if(excluded)title.append(node('small','A saved rejection hides a game match.','sub'));
+          if(excluded){
+            for(const id of (r.related_review_game_ids||[]).filter(rejected)){
+              const game=(report.games||[]).find(g=>g.game_id===id);if(!game)continue;
+              const review=node('button',`Review rejected match: ${game.title} · ${game.platform}`,'ghost');review.type='button';
+              review.onclick=()=>{showRejectedGames=true;view='games';search.value=game.title;render();};title.append(review);
+            }
+          }
           if(!(r.related_review_game_ids||[]).some(id=>activeGames.some(g=>g.game_id===id))&&(r.match_needs_review||(r.catalog_candidates||[]).some(c=>!rejected(c.id)))){
             const review=node('button',r.match_review_reason||'Catalog match needs review','ghost');review.type='button';review.onclick=()=>{view='unresolved_evidence';search.value=r.heading;render();};title.append(review);
           }
@@ -18968,7 +18966,10 @@ function gvAttachContentIntelligence(dialog, session, item) {
       }
       if(!shown)grid.append(node('p','No contents match this filter.','sub'));out.append(grid);return;
     }
-    const records=(view==='unresolved_evidence'?grouped:view==='references'?refs:view==='games'?activeGames:report?.[view]||[]).filter(matches);
+    if(view==='games'&&(report?.games||[]).some(g=>rejected(g.game_id))){
+      const label=node('label',null,'sub');const check=node('input');check.type='checkbox';check.checked=showRejectedGames;check.onchange=()=>{showRejectedGames=check.checked;render();};label.append(check,node('span',' Show rejected matches for reconsideration'));out.append(label);
+    }
+    const records=(view==='unresolved_evidence'?grouped:view==='references'?refs:view==='games'?(showRejectedGames?(report?.games||[]):activeGames):report?.[view]||[]).filter(matches);
     const suppressed=report?.summary?.suppressed_evidence||0;
     const resultSummary=node('p',`${records.length} result(s) · Scanner evidence and ranges are unverified. Confirmed relationships are managed in LaunchBox Links.${view==='references'?' Reference-only entries do not create game links.':''}${suppressed?` ${suppressed} low-confidence / branding records held in diagnostics.`:''}`,'sub');resultSummary.dataset.ciSummary='true';out.append(resultSummary);
     if(!records.length){out.append(node('p',filter?'No results match this filter.':`No ${names[view].toLowerCase()} for this review.`,'gv-ci-empty'));return;}

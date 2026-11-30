@@ -3,7 +3,7 @@
 import argparse, json, os, re, sys, time, tempfile, unicodedata, statistics
 from collections import Counter, defaultdict
 from pathlib import Path
-REV = 'content-intelligence-v6.5-toc-review'
+REV = 'content-intelligence-v6.6-editorial-evidence'
 DATA = Path(os.environ.get("GUIDEVAULT_DATA", "/data"))
 def read(p):
     return json.loads(p.read_text(encoding='utf-8-sig'))
@@ -311,8 +311,26 @@ def promotion_text(page):
     return ' '.join(tokens(' '.join([page.get('text',''), *[r[0] for f in ('layout_lines','cached_vision_lines') for r in page.get(f,[]) if r and isinstance(r[0],str)]])))
 
 
+def commercial_region_signals(raw):
+    """Require transactional or promotional evidence, not gameplay vocabulary."""
+    text=' '.join(tokens(raw))
+    direct=bool(re.search(r'\b(?:order (?:yours|today|now|direct)|call (?:now|today|to order|toll free)|send (?:check|money order)|mail order|ask (?:your|for it at your) (?:local )?dealer|visit (?:your|our) (?:local )?(?:dealer|retailer|store)|buy (?:now|today)|available at (?:participating|your local)|for ordering information)\b',text))
+    price=bool(re.search(r'(?:[$£€]\s*\d+(?:[.,]\d{2})?|\b(?:msrp|list price|our price|sale price)\b)',raw,re.I))
+    contact=bool(re.search(r'\b(?:\d{3}[-. ]\d{3}[-. ]\d{4}|1[- ]800[- ]|www\.|\d{3,5}\s+\w+\s+(?:street|avenue|road|blvd))',raw,re.I))
+    legal=bool(re.search(r'\b(?:trademarks? of|all rights reserved|licensed by|registered trademark|copyright)\b',text))
+    sales=bool(re.search(r'\b(?:free shipping|shipping and handling|dealer inquiries|while supplies last|limited time offer|available now|sold separately|coming soon|at your favorite (?:store|retailer)|money back guarantee)\b',text))
+    pitch=bool(re.search(r'\b(?:experience the|you(?:\'| )ve never|get ready for|the ultimate|like never before|the hottest|new from|only on|only for|don(?:\'| )t miss)\b',text))
+    if direct and (price or contact or legal or sales or pitch):return ['direct purchase solicitation','corroborating commercial evidence']
+    if price and contact and (sales or direct):return ['price and ordering contact','sales language']
+    if legal and sales and pitch:return ['manufacturer legal notice','availability','promotional pitch']
+    return []
+
+
 def strong_promotion(page):
     text=promotion_text(page)
+    raw='\n'.join([page.get('text',''), *[r[0] for f in ('layout_lines','cached_vision_lines') for r in page.get(f,[]) if r and isinstance(r[0],str)]])
+    commercial=commercial_region_signals(raw)
+    if commercial and not explicit_contents_heading(page):return commercial
     patterns=[r'\border back issues\b',r'\bcredit card\b',r'\bpostage and handling\b',r'\bcheck or money order\b',r'\bcontest entry form\b',r'\bgrand prize\b',r'\bsubscription(?:s| form)?\b',r'\bsubscribe now\b',r'\b(?:name|city)\s+(?:address|state)\b']
     signals=[pat for pat in patterns if re.search(pat,text,re.I)]
     # Manufacturer and retailer ads often have no order form. Require multiple
@@ -334,6 +352,7 @@ def strong_promotion(page):
     # A genuine contents page may share its space with the publisher masthead,
     # subscription details and copyright notice. Do not discard that page as a form.
     if len(signals)>=2:
+        if explicit_contents_heading(page) and mixed_contents_entries(page, 999):return []
         if explicit_contents_heading(page) and any(
             len({int(re.search(r'\d+',r[0])[0]) for r in page.get(source,[]) if coords(r) and re.fullmatch(r'\d{1,3}',r[0].strip())})>=2
             and any(contents_category(r[0]) for r in page.get(source,[]) if coords(r))
@@ -346,7 +365,12 @@ def strong_promotion(page):
 def explicit_contents_heading(page):
     lines=[r[0] for f in ('layout_lines','cached_vision_lines') for r in page.get(f,[]) if r and isinstance(r[0],str)]
     lines+=page.get('text','').splitlines()
-    return any(re.fullmatch(r'(?:table of contents|contents(?: of this issue)?|in ?this issue|inside this issue|what.?s inside|what is inside|this month.?s contents)', ' '.join(tokens(line))) or (len(tokens(line))<=6 and re.fullmatch(r'.+ contents', ' '.join(tokens(line)))) for line in lines)
+    for line in lines:
+        words=' '.join(tokens(line)); compact=words.replace(' ','').replace("'",'')
+        if compact in ('tableofcontents','contents','contentsofthisissue','inthisissue','insidethisissue','whatsinside','whatisinside','thismonthscontents','thisissue','inthismonth','contentspage','issuecontents'):return True
+        if len(tokens(line))<=6 and re.fullmatch(r'.+ contents',words):return True
+        if len(tokens(line))<=7 and re.search(r'\b(?:in ?this issue|inside this issue|table of contents)\s*$',words):return True
+    return False
 
 
 def alias_hits(p,aliases,deadline):
@@ -922,8 +946,8 @@ def printed_contents(pages, label, year, total):
                 add(int(m[2]),m[1],r,'trailing_locator')
         return result
     detected=[]; prior=None
-    for p in pages[:min(12,len(pages))]:
-        if p['page']==1 or strong_promotion(p):continue
+    for p in pages:
+        if p['page']==1 or (p['page']>12 and not explicit_contents_heading(p)) or strong_promotion(p):continue
         rows=[]; profiles={source:toc_layout_profile(p,source) for source in ('layout_lines','cached_vision_lines')}
         page_profile=max(profiles.values(),key=lambda z:z.get('score',0))
         for source in ('layout_lines','cached_vision_lines'):
@@ -1856,20 +1880,20 @@ def region_article_body(rows, anchor, anchor_key, pool, median, page_width, boun
 def classify_region_article(body, page_kind):
     text=' '.join(region_text(r[0]) for r in body)
     word_count=len(tokens(text))
-    if word_count<6:return None
+    if word_count<6 or commercial_region_signals(' '.join(r[0] for r in body)):return None
     instruction=classify_instruction_text(text)
     if instruction:return instruction
     if page_kind=='review' and word_count>=10:return 'Game review'
     if page_kind=='preview' and word_count>=10:return 'Game preview'
     if re.search(r'\b(?:interview|we asked|Q\s*&\s*A|questions for)\b',text,re.I):return 'Interview'
     if re.search(r'\b(?:review|our verdict|final verdict|rated?\s+[a-f0-9])\b',text,re.I) and word_count>=15:return 'Game review'
-    if re.search(r'\b(?:preview|first look|hands.on|coming soon|in development|upcoming)\b',text,re.I) and word_count>=12:return 'Game preview'
+    if re.search(r'\b(?:preview|first look|hands.on|in development|upcoming)\b',text,re.I) and word_count>=12:return 'Game preview'
     if re.search(r'\b(?:retrospective|history of|making of|behind the scenes|cover story|spotlight|exclusive feature|game of the month)\b',text,re.I) and word_count>=20:
         return 'Retrospective' if re.search(r'\b(?:retrospective|history of|making of)\b',text,re.I) else 'Game feature / article'
     action_count=len({m.group(0).casefold() for m in re.finditer(r'\b(?:press|push|jump|punch\w*|kick\w*|defeat|beat|attack|avoid|trap|move|shoot|protect|rescue|enemies|levels?|weakness\w*|controller|joystick|button\w*|continue|collect|explore|find)\b',text,re.I)})
     if word_count>=24 and action_count>=2:return 'Game feature / article'
     sentence_count=len(re.findall(r'[.!?](?:\s|$)',text))
-    if word_count>=40 and sentence_count>=2:return 'Game feature / article'
+    if word_count>=40 and sentence_count>=2 and re.search(r'\b(?:editorial|interview|development|design|production|history|developer|reviewer|we (?:played|tested|found|examine|look at)|gameplay|mechanics|story|feature)\b',text,re.I):return 'Game feature / article'
     return None
 
 
@@ -1911,6 +1935,7 @@ def region_leads(pages, candidates, contexts, year, explicit_scope=None):
             # discovered catalog. This is especially important for sequels.
             selected=None
         text=' '.join(region_text(r[0]) for r in rows)
+        if commercial_region_signals(' '.join(r[0] for r in rows)):return
         records.append({'digital_page':p['page'],'printed_title':title,'content_kind':kind,'catalog_candidates':cs,'selected':selected,'evidence':{'region_kind':kind,'region_signals':signals,'region_boxes':rows,'quotes':[{'quote':text,'source':source}], 'issue_platform_scope':inferred,'issue_platform_evidence':scope if inferred==platform and platform else [],'page_platform_evidence':local_ev,'context_compatible_catalog_ids':[c['id'] for c in viable], 'platform_conflict':conflict,'identity_method':'inferred_hardware_and_editorial' if selected and inferred==platform and platform else 'local_platform' if selected and local else 'unique_catalog_identity_tentative' if selected else None,'catalog_source_refs':provenance.get(key,[])}})
     for p in pages:
         pc=contexts[p['page']]['kind']
@@ -2496,6 +2521,11 @@ def unified_review(out, document_key=None, catalog_path=None):
         if contexts.get(n,{}).get('kind')=='advertisement':
             suppressed.append({'reason':'commercial_advertisement','source_ref':ref,'digital_page':n,'printed_title':title,'catalog_candidates':candidates,'signals':contexts[n]['signals'],'evidence':evidence})
             return
+        if source in ('profile-leads.json','visual-profile-resolved.json'):
+            commercial=commercial_region_signals(str(evidence.get('description_ocr') or ''))
+            if commercial:
+                suppressed.append({'reason':'commercial_article_region','source_ref':ref,'digital_page':n,'printed_title':title,'catalog_candidates':candidates,'signals':commercial,'evidence':evidence})
+                return
         item={'digital_page':n,'printed_title':title,'content_kind':kind,'confidence':confidence,
               'source_status':status,'evidence':evidence,'source_ref':ref,'catalog_candidates':candidates,
               'coverage_status':'unverified', 'viable_catalog_candidates':[c for c in candidates if eligible(c) and (evidence.get('context_compatible_catalog_ids') is None or c.get('id') in evidence['context_compatible_catalog_ids'])]}
@@ -2669,6 +2699,25 @@ def unified_review(out, document_key=None, catalog_path=None):
         title=next((e['printed_title'] for e in r.get('evidence',[]) if e.get('printed_title') and e.get('source') in ('layout_lines','cached_vision_lines')),r['title_key'])
         if pc['kind'] not in ('cover','checklist','contents','scoreboard','directory','advertisement'):
             kind=kind if local_article else scoped_assistance_label(r,kind,p,indexed_by_page[r['page']],genre_context)
+        if pc['kind'] in ('unclassified','review','preview'):
+            scoped=local_article or bounded_article_text(r,p,indexed_by_page[r['page']])
+            local_promo=commercial_region_signals(scoped)
+            if local_promo:
+                suppressed.append({'reason':'commercial_article_region','source_ref':{'file':'review-queue.json','record_index':i},'digital_page':r['page'],'printed_title':title,'signals':local_promo,'evidence':evidence})
+                continue
+            # Exact identity and substantive local evidence are separate requirements.
+            # A substring or a neighbouring game's instructions cannot establish coverage.
+            if heading_only:
+                selected=None; probable=False; kind='Game heading reference'
+                evidence['identity_method']=None
+                evidence['editorial_gate']='Heading only; verify article before matching'
+            elif selected or substantive_kind(kind):
+                scoped_kind=classify_region_article([[scoped]],pc['kind']) if scoped else None
+                visual_kind=visual_article and substantive_kind(visual_article.get('content_kind'))
+                if not full_heading or not (scoped_kind or visual_kind):
+                    selected=None; probable=False; kind='Game heading reference' if full_heading else 'Brief Mention'
+                    evidence['identity_method']=None
+                    evidence['editorial_gate']='Insufficient exact heading or bounded editorial evidence'
         if pc['kind'] in ('cover','checklist','contents','scoreboard','directory'):
             # These references never create a game lead. Link to an existing lead
             # only when the same full title resolves to one compatible ID.
