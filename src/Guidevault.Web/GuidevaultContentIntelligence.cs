@@ -19,9 +19,29 @@ internal static class GuidevaultContentIntelligence
         if (report.GetProperty("revision").GetString() != "unified-magazine-review-v1" ||
             report.GetProperty("document_key").GetString() != key ||
             report.GetProperty("source_fingerprint").GetString() != key.Split('/')[1] ||
-            !report.GetProperty("complete_index_discovery").GetBoolean())
-            throw new InvalidOperationException("Report does not match the current complete index.");
+            !CompleteDiscovery(report))
+            throw new InvalidOperationException("Report does not match the current index or completed reading plan.");
         return report.Clone();
+    }
+
+    // Legacy reports require a completed full search. A targeted report must
+    // explicitly account for every digital page and finish every scheduled page.
+    private static bool CompleteDiscovery(JsonElement report)
+    {
+        if(report.GetProperty("complete_index_discovery").GetBoolean())return true;
+        if(!report.TryGetProperty("complete_planned_discovery",out var complete)||complete.ValueKind!=JsonValueKind.True ||
+           !report.TryGetProperty("validated_index_pages",out var verified)||!verified.TryGetInt32(out var indexed)||
+           !report.TryGetProperty("total_pages",out var count)||!count.TryGetInt32(out var total)||total<1||total>10000||indexed!=total||
+           !report.TryGetProperty("reading_plan",out var plan)||plan.ValueKind!=JsonValueKind.Object||
+           !plan.TryGetProperty("selected_pages",out var selected)||selected.ValueKind!=JsonValueKind.Array||
+           !plan.TryGetProperty("deferred_pages",out var deferred)||deferred.ValueKind!=JsonValueKind.Array||
+           !report.TryGetProperty("searched_pages",out var searched)||searched.ValueKind!=JsonValueKind.Array)return false;
+        var scheduled=selected.EnumerateArray().Select(p=>p.GetInt32()).ToArray();
+        var skipped=deferred.EnumerateArray().Select(p=>p.GetInt32()).ToArray();
+        var actual=searched.EnumerateArray().Select(p=>p.GetInt32()).ToArray();
+        return scheduled.Length>0&&skipped.Length>0&&scheduled.Length+skipped.Length==total&&
+            scheduled.Concat(skipped).OrderBy(n=>n).SequenceEqual(Enumerable.Range(1,total))&&
+            actual.SequenceEqual(scheduled);
     }
 
     public static string ReviewToken(JsonElement report) => Convert.ToHexString(
@@ -175,8 +195,10 @@ internal static class GuidevaultContentIntelligence
                 {
                     var article=match.Groups[3].Value=="article crops:";
                     var crops=match.Groups[3].Value.StartsWith("page ",StringComparison.Ordinal);
-                    progress?.Invoke(article?"article-vision":crops?"targeted-ocr":"content",article?"Examining unresolved article regions":crops?"Recovering missing headings":"Scanning indexed game titles",done,total);
+                    progress?.Invoke(article?"article-vision":crops?"targeted-ocr":"content",article?"Examining unresolved article regions":crops?"Recovering missing headings":"Searching scheduled editorial pages",done,total);
                 }
+                else if(line.StartsWith("Front matter:",StringComparison.Ordinal))progress?.Invoke("targeted-ocr","Reading cover and opening contents pages",0,0);
+                else if(line.StartsWith("Reading plan:",StringComparison.Ordinal))progress?.Invoke("content",line,0,0);
                 else if(line.StartsWith("Rail retry:",StringComparison.Ordinal)||line.StartsWith("Visual stage:",StringComparison.Ordinal))progress?.Invoke("classification","Resolving recovered headings and coverage",0,0);
                 else if(line.StartsWith("Magazine review:",StringComparison.Ordinal))progress?.Invoke("classification","Preparing game review results",0,0);
             }

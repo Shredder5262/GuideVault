@@ -3,7 +3,7 @@
 import argparse, json, os, re, sys, time, tempfile, unicodedata, statistics
 from collections import Counter, defaultdict
 from pathlib import Path
-REV = 'content-intelligence-v7.4-independent-layout'
+REV = 'content-intelligence-v7.5-cover-contents-first'
 DATA = Path(os.environ.get("GUIDEVAULT_DATA", "/data"))
 def read(p):
     return json.loads(p.read_text(encoding='utf-8-sig'))
@@ -1049,7 +1049,7 @@ def corroborate_numbered_offsets(rows,pages,total):
         r['digital_start']={'digital':d,'method':'corroborated_toc_title_offset','support':[{'printed':a,'digital':b} for a,b in support]}
 
 
-def printed_contents(pages, label, year, total):
+def printed_contents(pages, label, year, total, search_pages=None):
     """Contents-only navigation, independent of catalog/game matching.
     Retain printed locators and source pages even if destination cannot be mapped.
     """
@@ -1124,6 +1124,7 @@ def printed_contents(pages, label, year, total):
         return result
     detected=[]; prior=None
     for p in pages:
+        if search_pages is not None and p['page'] not in search_pages:continue
         if p['page']==1 or (p['page']>12 and not explicit_contents_heading(p)) or strong_promotion(p):continue
         digest=editorial_digest_entries(p)
         numbered=aligned_numbered_contents(p,total)
@@ -1494,7 +1495,7 @@ def enrich_article_platform(hit,page,pool):
     hit['catalog_candidates'] += [dict(c,article_subtitle_candidate=True) for c in variants.values() if c['id'] not in {g['id'] for g in hit['catalog_candidates']}]
 
 
-def discovery_main():
+def discovery_main(options=None):
     ap=argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--root',type=Path,default=DATA/'document-index/v8.0-phase1')
     ap.add_argument('--catalog',type=Path,default=DATA/'config/launchbox.integration.json')
@@ -1519,14 +1520,21 @@ def discovery_main():
     start=time.monotonic(); deadline=start+a.budget_seconds
     # No inference worker in this pass; the budget is cooperative, not an OS I/O timeout.
     manifest,pages=load_pages(directory)
-    rows=catalog_rows(read(a.catalog)); trie,unique=build_trie(rows,deadline); aliases=build_aliases(rows,deadline); numerals=numeral_index(rows,deadline); subtitle_pool=platform_subtitle_candidates(rows)
     a.output.mkdir(parents=True,exist_ok=True)
     out=Path(tempfile.mkdtemp(prefix='gv-ci-catalog-',dir=a.output)); print(f'Output: {out}',flush=True)
     save(out/'magazine-evidence.json',{'revision':REV,'source_fingerprint':manifest['fingerprint'],'total_pages':len(pages),'source_pages':pages})
-    print(f'Selected {label}; {len(pages)} indexed pages; {len(rows)} catalog entries; {unique} normalized titles.',flush=True)
+    plan=None
+    year=a.issue_year if a.issue_year is not None else issue_year(label)
+    if options is not None and not options.reuse_report:
+        deadline=min(deadline,options.deadline-4)
+        plan=front_matter_discovery(options,out,pages,manifest['fingerprint'],label,year)
+    by_page={p['page']:p for p in pages}
+    selected=pages if plan is None else [by_page[n] for n in plan['selected_pages']]
+    rows=catalog_rows(read(a.catalog)); trie,unique=build_trie(rows,deadline); aliases=build_aliases(rows,deadline); numerals=numeral_index(rows,deadline); subtitle_pool=platform_subtitle_candidates(rows)
+    print(f'Selected {label}; {len(pages)} indexed pages; {len(selected)} scheduled for catalog discovery; {len(rows)} catalog entries; {unique} normalized titles.',flush=True)
     hits=[]; done=[]; stop=None; suppressed=[]
     try:
-        for p in pages:
+        for p in selected:
             if time.monotonic()>=deadline: raise TimeoutError('Magazine time budget')
             result=scan_page(p,trie,deadline)
             existing={x['title_key']:x for x in result}
@@ -1542,12 +1550,12 @@ def discovery_main():
                 if masthead_collision(hit,p,label): suppressed.append({'reason':'publication_masthead','record':hit})
                 else: hits.append(hit)
             done.append(p['page'])
-            if len(done)%10==0 or len(done)==len(pages): print(f'{len(done)}/{len(pages)} pages scanned; {len(hits)} unverified title/page candidates',flush=True)
+            if len(done)%10==0 or len(done)==len(selected): print(f'{len(done)}/{len(selected)} pages scanned; {len(hits)} unverified title/page candidates',flush=True)
     except TimeoutError as e: stop=str(e)
     except KeyboardInterrupt: stop='user_cancelled'
-    report={'revision':REV,'label':label,'source_fingerprint':manifest['fingerprint'],'publication_platform_hint':os.environ.get('GUIDEVAULT_PUBLICATION_PLATFORM',''),'catalog_entries':len(rows),'unique_catalog_titles':unique,'total_pages':len(pages),'scanned_pages':done,'unscanned_pages':[p['page'] for p in pages if p['page'] not in done],'complete_discovery':len(done)==len(pages),'stop_reason':stop,'seconds':round(time.monotonic()-start,2),'candidate_count':len(hits),'candidates':hits,'suppressed_evidence':suppressed,'records':[],'note':'Exact normalized token matches and conservative heading aliases are unverified mentions, not articles or confirmed game links. Platform lists are catalog possibilities, not printed evidence. No metadata changed. No AI invoked.'}
+    report={'revision':REV,'label':label,'source_fingerprint':manifest['fingerprint'],'publication_platform_hint':os.environ.get('GUIDEVAULT_PUBLICATION_PLATFORM',''),'catalog_entries':len(rows),'unique_catalog_titles':unique,'total_pages':len(pages),'scanned_pages':done,'unscanned_pages':[p['page'] for p in pages if p['page'] not in done],'complete_discovery':len(done)==len(pages),'complete_planned_discovery':len(done)==len(selected) and stop is None,'validated_index_pages':len(pages),'reading_plan':plan or {},'stop_reason':stop,'seconds':round(time.monotonic()-start,2),'candidate_count':len(hits),'candidates':hits,'suppressed_evidence':suppressed,'records':[],'note':'Exact normalized token matches and conservative heading aliases are unverified mentions, not articles or confirmed game links. Platform lists are catalog possibilities, not printed evidence. Matching uses indexed evidence and the scheduled reading plan; opening-page recovery may have used optional regional vision. No metadata changed.'}
     try:
-        ranked,tiers,toc=refine(hits,pages,deadline)
+        ranked,tiers,toc=refine(hits,selected,deadline)
         year=a.issue_year if a.issue_year is not None else issue_year(label)
         groups,leads,tiers,dates=consolidate(ranked,pages,toc,year,deadline)
         report.update(candidates=ranked, review_counts=tiers, contents_evidence=toc, contents_leads=leads, title_groups=groups, chronology_counts=dates, issue_year=year, refinement_complete=True)
@@ -3225,21 +3233,23 @@ def unified_review(out, document_key=None, catalog_path=None):
     indexed_by_page=defaultdict(list)
     for r in indexed.get('records',[]): indexed_by_page[r['page']].append(r)
     contexts={n:directory_context(p,indexed_by_page[n],page_context(p,title_counts[n])) for n,p in page_map.items()}
-    contents=printed_contents(list(page_map.values()),base['label'],base.get('issue_year'),total)
+    front=optional('front-matter.json')
+    contents=front['records'] if front is not None else printed_contents(list(page_map.values()),base['label'],base.get('issue_year'),total)
     layout_discovery=optional('layout-discovery.json') or {}
-    if not contents and layout_discovery.get('status')=='recovered':
+    if front is None and not contents and layout_discovery.get('status')=='recovered':
         contents=layout_discovery.get('records',[])
     toc_recovery=optional('toc-recovery.json') or {}
     visual_toc=optional('visual-toc.json') or {}
-    if not contents and visual_toc.get('status')=='recovered' and visual_toc.get('pages'):
+    if front is None and not contents and visual_toc.get('status')=='recovered' and visual_toc.get('pages'):
         contents=visual_contents(list(page_map.values()),visual_toc['pages'],base['label'],base.get('issue_year'),total)
-    if not contents and toc_recovery.get('status')=='recovered' and toc_recovery.get('pages'):
+    if front is None and not contents and toc_recovery.get('status')=='recovered' and toc_recovery.get('pages'):
         contents=contents_with_recovery(list(page_map.values()),toc_recovery['pages'],base['label'],base.get('issue_year'),total)
     # Immutable structural observation before any catalog-guided title repair.
     structural_contents=json.loads(json.dumps(contents))
     for n in {r['contents_digital_page'] for r in contents}:
         if contexts[n]['kind']!='advertisement': contexts[n]={'kind':'contents','signals':['validated editorial contents layout']}
-    regions, inferred_platform, inferred_scope=region_leads(list(page_map.values()),base.get('candidates',[]),contexts,base.get('issue_year'),issue_scope)
+    scheduled=set(base.get('reading_plan',{}).get('selected_pages',page_map))
+    regions, inferred_platform, inferred_scope=region_leads([p for n,p in page_map.items() if n in scheduled],base.get('candidates',[]),contexts,base.get('issue_year'),issue_scope)
     save(out/'region-leads.json',{'revision':REV,'source_fingerprint':fp,'records':regions,'inferred_platform':inferred_platform,'inferred_platform_evidence':inferred_scope})
     deferred=[]
     # Do not re-interpret crowded profile blocks as heading-only articles;
@@ -3791,7 +3801,7 @@ def unified_review(out, document_key=None, catalog_path=None):
     report={'revision':'unified-magazine-review-v1','document_key':report_document_key,'source_fingerprint':fp,'label':base['label'],
             'source':raw.get('source'),'issue_year':base.get('issue_year'),'total_pages':total,
             'issue_platform_scope':issue_scope,'issue_platform_evidence':scope_evidence,'publication_platform_hint':metadata_platform,
-            'complete_index_discovery':base.get('complete_discovery',False),'visual_status':raw.get('status','not_requested'),
+            'complete_index_discovery':base.get('complete_discovery',False),'complete_planned_discovery':base.get('complete_planned_discovery',False) and base.get('refinement_complete',False),'validated_index_pages':base.get('validated_index_pages',0),'reading_plan':base.get('reading_plan',{}),'searched_pages':base.get('scanned_pages',[]),'front_matter':{k:v for k,v in (front or {}).items() if k!='records'},'visual_status':raw.get('status','not_requested'),
             'visual_resolution_status':raw.get('resolution_status','not_requested'),'games':ordered,'unresolved_evidence':unresolved,'navigation_leads':navigation,
             'printed_contents':contents,'structural_contents':structural_contents,
             'layout_discovery':{k:v for k,v in layout_discovery.items() if k not in ('records','observations')},
@@ -3883,6 +3893,48 @@ def automatic_contents_recovery(a,out,key,catalog,baseline):
     return baseline
 
 
+def front_matter_discovery(options,out,pages,fp,label,year):
+    """Cover and opening-page discovery before loading the game catalog."""
+    from types import SimpleNamespace
+    from reading_plan import plan_reading
+    total=len(pages)
+    opening=set(range(1,min(total,10)+1))
+    print('Front matter: Reading cover and opening contents pages',flush=True)
+    contents=printed_contents(pages,label,year,total,search_pages=opening)
+    method='opening_index' if contents else 'not_found'
+    if not contents:
+        contents=printed_contents(pages,label,year,total)
+        if contents:method='expanded_index'
+    # Reserve at least 30 seconds for matching and final report publication.
+    # The outer watchdog still owns the overall deadline.
+    worker=SimpleNamespace(**vars(options));worker.deadline=min(options.deadline-30,time.monotonic()+(80 if options.visual else 60))
+    baseline={'source_fingerprint':fp,'total_pages':total,'label':label,'issue_year':year,'printed_contents':contents,'complete_index_discovery':True}
+    def status(name,engine,reason):
+        save(out/name,dict(source_fingerprint=fp,engine=engine,status=reason,attempts=[]))
+    for name,engine in [('layout-discovery.json','Independent locator-column OCR'),('toc-recovery.json','Tesseract PSM 11'),('visual-toc.json','Florence-2 regional OCR'),('toc-row-recovery.json','Tesseract PSM 7 row crop')]:
+        status(name,engine,'source_unavailable' if not options.source else 'not_needed')
+    if not options.visual:status('visual-toc.json','Florence-2 regional OCR','not_requested')
+    if options.source:
+        if not contents and independent_layout_recovery(worker,out,baseline):
+            contents=read(out/'layout-discovery.json')['records'];method='independent_layout'
+        if not contents and targeted_toc_recovery(worker,out,baseline):
+            contents=contents_with_recovery(pages,read(out/'toc-recovery.json')['pages'],label,year,total);method='alternate_ocr'
+        if not contents and options.visual and targeted_visual_toc(worker,out,baseline):
+            contents=visual_contents(pages,read(out/'visual-toc.json')['pages'],label,year,total);method='florence_regions'
+        if contents:
+            baseline['printed_contents']=contents
+            targeted_toc_rows(worker,out,baseline)
+        else:status('toc-row-recovery.json','Tesseract PSM 7 row crop','no_validated_toc')
+    plan=plan_reading(contents,total)
+    cover=pages[0] if pages else {}
+    save(out/'front-matter.json',dict(source_fingerprint=fp,status='recognized' if contents else 'not_recovered',method=method,
+        cover=dict(digital_page=1,source=cover.get('source'),has_text=bool(cover.get('text')),cached_visual_lines=len(cover.get('cached_vision_lines',[]))),
+        opening_pages=sorted(opening),records=contents,contents_pages=plan['contents_pages']))
+    save(out/'reading-plan.json',dict(source_fingerprint=fp,**plan))
+    print(f"Reading plan: {len(plan['selected_pages'])}/{total} pages scheduled; {len(contents)} TOC records; {len(plan['deferred_pages'])} review continuation pages deferred",flush=True)
+    return plan
+
+
 def entry():
     started=time.monotonic()
     import subprocess, signal
@@ -3931,7 +3983,7 @@ def entry():
     a.deadline=a.absolute_deadline
     # Discovery uses its original cooperative timer, bounded by the outer process watchdog.
     sys.argv=[sys.argv[0],*rest]
-    out=discovery_main()
+    out=discovery_main(a)
     if out is None: return 0
     key=a.document_key or next((rest[i+1] for i,v in enumerate(rest[:-1]) if v=='--select' and re.fullmatch(r'[0-9a-f]{64}/[0-9a-f]{64}',rest[i+1])),None)
     report=read(out/'content-candidates.json')
@@ -3944,7 +3996,8 @@ def entry():
     a.visual_deadline=a.deadline-5
     # Baseline layout recognition is independent of the optional vision model.
     baseline=unified_review(out,key,b.catalog)
-    baseline=automatic_contents_recovery(a,out,key,b.catalog,baseline)
+    if not (out/'front-matter.json').exists():
+        baseline=automatic_contents_recovery(a,out,key,b.catalog,baseline)
     if not a.visual:
         baseline['analysis_seconds']=round(time.monotonic()-started,2)
         save(out/'magazine-review.json',baseline)
@@ -3957,7 +4010,7 @@ def entry():
     else:
         print('Profile visual stage skipped: no unresolved profile regions or insufficient budget.',flush=True)
     baseline=unified_review(out,key,b.catalog)
-    if a.source and not a.reuse_report and a.year is not None and baseline.get('complete_index_discovery'):
+    if a.source and not a.reuse_report and a.year is not None and (baseline.get('complete_index_discovery') or baseline.get('complete_planned_discovery')):
         targeted_article_vision(a,out,baseline)
         article=read(out/'article-vision.json')
         if article.get('records'): baseline=unified_review(out,key,b.catalog)

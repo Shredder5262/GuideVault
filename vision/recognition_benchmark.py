@@ -24,7 +24,9 @@ def valid_report(report, key):
     if not KEY.fullmatch(key) or report.get('document_key') != key or report.get('source_fingerprint') != key.split('/')[1]:
         raise ValueError('Published report identity mismatch')
     if not report.get('complete_index_discovery'):
-        raise ValueError('Published report is not a complete scan')
+        plan=report.get('reading_plan',{}); selected=plan.get('selected_pages',[]); deferred=plan.get('deferred_pages',[]); total=report.get('total_pages',0)
+        if not (report.get('complete_planned_discovery') and report.get('validated_index_pages')==total and selected and deferred and sorted(selected+deferred)==list(range(1,total+1)) and report.get('searched_pages')==selected):
+            raise ValueError('Published report is not a completed reading plan')
 
 
 def list_cases(root, title=''):

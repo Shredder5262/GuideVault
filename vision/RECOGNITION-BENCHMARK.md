@@ -29,3 +29,16 @@ Set `verified: true` only after independently checking the original pages and in
 The scorer compares normalized typography and conjunctions, not shortened or guessed titles. Unreadable titles are missed labels. It scores TOC pages, categories, title identity, printed folio multisets (within sections), paired title/folio, and title/digital mapping independently. Full game precision and recall are optional. A missing structural snapshot in a legacy report remains unmeasured. `analysis_seconds` is Python analysis time, not original indexing or UI time.
 
 `fixtures/benchmark_total_saturn_003_truth.json` is a manually transcribed development case, not holdout. It does not provide a fully verified LaunchBox catalog or digital mapping. New v39 reports contain `structural_contents` (before catalog-guided title repair; may include alternate page-level OCR), and `printed_contents` after all recovery and matching. They can be measured separately without treating catalog matches as OCR ground truth.
+
+## v41 cover-and-contents-first analysis
+
+`front-matter.json` captures the catalog-independent TOC stage, including the
+opening page range, cover evidence availability, chosen recovery method, and
+structural records. `reading-plan.json` describes the search order and any
+review continuation pages deliberately deferred. The published report includes
+`front_matter`, `reading_plan`, `searched_pages`, and `complete_planned_discovery`.
+A targeted scan is explicitly non-exhaustive when pages were deferred; do not
+infer absence of a game from that scan or compare its recall to a full scan
+without recording the scope. Unmapped/ambiguous sections and the issue tail
+are retained for discovery. Existing document index validation remains mandatory
+in v41; this change reorders content analysis, not the reader's indexing job.
