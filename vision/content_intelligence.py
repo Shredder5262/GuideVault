@@ -3,7 +3,7 @@
 import argparse, json, os, re, sys, time, tempfile, unicodedata, statistics
 from collections import Counter, defaultdict
 from pathlib import Path
-REV = 'content-intelligence-v6.6-editorial-evidence'
+REV = 'content-intelligence-v6.7-coverage-tiers'
 DATA = Path(os.environ.get("GUIDEVAULT_DATA", "/data"))
 def read(p):
     return json.loads(p.read_text(encoding='utf-8-sig'))
@@ -2185,35 +2185,47 @@ def directory_context(p, records, context):
     return context
 
 
-def overview_discovery(games, unresolved, scope=None):
-    # Publication discovery is independent of linking. One title gets one vote
-    # per independently supported platform; ambiguous candidates get no vote.
-    featured={}; mentions={}; votes=defaultdict(set)
-    def record(title, platform, kind):
-        key=region_key(title or '')
-        if not key: return
-        if substantive_kind(kind):
-            featured.setdefault(key,title)
-            if platform: votes[platform].add(key)
-        elif kind in ('Cover mention','Catalog / checklist reference','Game directory reference','Contents reference','High-score / competition reference','Possible advertisement','Brief Mention','Illustrated Reference'):
-            mentions.setdefault(key,title)
+def dedicated_contents_feature(row):
+    """A named game article, not a review/preview roundup or short tips department."""
+    if row.get('section_role') != 'article' or not row.get('digital_start', {}).get('digital'):
+        return False
+    if row.get('coverage_role') not in ('Strategy guide', 'Walkthrough', 'Game feature / article'):
+        return False
+    heading=row.get('heading','')
+    if not heading or contents_category(heading): return False
+    parent=' '.join(tokens(row.get('parent_heading') or ''))
+    if re.search(r'\b(?:tips|tricks|cheats|codes|passwords|hints|secrets|news|reviews|previews)\b',parent): return False
+    return not row.get('platform_scope_conflict')
+
+
+def overview_discovery(games, unresolved, scope=None, contents=()):
+    # A relationship confirms identity, not prominence. Only a directly named
+    # TOC feature qualifies; games in its description or a roundup do not.
+    feature_ids=set()
     for g in games:
-        for e in g['evidence']: record(g['title'],g['platform'],e['content_kind'])
-    for e in unresolved:
-        evidence=e.get('evidence',{})
-        if evidence.get('platform_conflict') or evidence.get('fragmented_heading'): continue
-        cs=e.get('viable_catalog_candidates',[])
-        names={region_key(c['title']):c['title'] for c in cs if c.get('title')}
-        platforms={c['platform'] for c in cs if c.get('platform')}
-        # Do not introduce arbitrary OCR title strings or vote for every port.
-        if len(names)!=1: continue
-        record(next(iter(names.values())),next(iter(platforms)) if len(platforms)==1 else None,e['content_kind'])
+        for e in g.get('evidence',[]):
+            ref=e.get('source_ref',{}); ev=e.get('evidence',{}); i=ref.get('record_index')
+            if ref.get('file')!='printed-contents.json' or ev.get('collection')!='printed_contents' or not isinstance(i,int) or not 0<=i<len(contents): continue
+            row=contents[i]
+            if dedicated_contents_feature(row) and g['game_id'] in row.get('related_review_game_ids',[]) and e.get('digital_page')==row['digital_start']['digital']:
+                feature_ids.add(g['game_id'])
+    featured={}; mentions={}; votes=defaultdict(set)
+    for g in games:
+        key=region_key(g['title'])
+        if not key: continue
+        editorial=any(substantive_kind(e.get('content_kind','')) for e in g.get('evidence',[]))
+        if not editorial: continue
+        g['magazine_role']='featured' if g['game_id'] in feature_ids else 'mentioned'
+        (featured if g['magazine_role']=='featured' else mentions).setdefault(key,g['title'])
+        if g.get('platform'):votes[g['platform']].add(key)
+    # Do not promote ambiguous, advertisement-only, or unverified titles into
+    # publication metadata. They remain available in the review diagnostics.
     ranked=sorted(({'platform':p,'distinct_games':len(keys)} for p,keys in votes.items()),key=lambda x:(-x['distinct_games'],x['platform']))
     primary=ranked[0]['platform'] if ranked and (len(ranked)==1 or ranked[0]['distinct_games']>ranked[1]['distinct_games']) else 'Multi-Platform' if ranked else scope
     platforms=[x['platform'] for x in ranked]
     if scope and scope not in platforms: platforms.append(scope)
-    return {'featuredGames':sorted(featured.values(),key=str.casefold),'mentionedGames':sorted((v for k,v in mentions.items() if k not in featured),key=str.casefold),'featuredPlatforms':platforms,'primarySystem':primary,'platformVotes':ranked}
-
+    return {'featuredGames':sorted(featured.values(),key=str.casefold),'mentionedGames':sorted((v for k,v in mentions.items() if k not in featured),key=str.casefold),'featuredPlatforms':platforms,'primarySystem':primary,'platformVotes':ranked,
+            'coverageTierPolicy':'named-toc-feature-v1','hasMappedContents':any(r.get('section_role')=='article' and r.get('digital_start',{}).get('digital') for r in contents)}
 
 
 def article_crop_plan(report, indexed, pages, profile_pages=()):
@@ -2971,7 +2983,7 @@ def unified_review(out, document_key=None, catalog_path=None):
             'complete_index_discovery':base.get('complete_discovery',False),'visual_status':raw.get('status','not_requested'),
             'visual_resolution_status':raw.get('resolution_status','not_requested'),'games':ordered,'unresolved_evidence':unresolved,'navigation_leads':navigation,
             'printed_contents':contents,
-            'suppressed_evidence':suppressed,'overview_discovery':overview_discovery(ordered,unresolved,issue_scope or inferred_platform),
+            'suppressed_evidence':suppressed,'overview_discovery':overview_discovery(ordered,unresolved,issue_scope or inferred_platform,contents),
             'article_vision':{k:v for k,v in article_vision.items() if k not in ('records','attempts')},'engine_revision':REV,'inferred_platform_scope':inferred_platform,'inferred_platform_evidence':inferred_scope,'page_contexts':[{ 'digital_page':n,**c} for n,c in sorted(contexts.items()) if c['kind']!='unclassified'],
             'summary':{'region_review_observations':len(regions),'suppressed_evidence':len(suppressed),'distinct_game_review_rows':len(ordered),'platform_supported_review':sum(g['confidence']=='platform_supported_review' for g in ordered),
                        'section_inferred_review':sum(g['confidence']=='section_inferred_review' for g in ordered),'probable_review':sum(g['confidence']=='probable_review' for g in ordered),'unresolved_evidence':len(unresolved),

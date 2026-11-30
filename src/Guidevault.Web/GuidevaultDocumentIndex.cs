@@ -1992,9 +1992,9 @@ public static class GuidevaultDocumentIndex
             if(additions.Length==0)return;
             Offer(field,existing.Concat(additions).ToArray(),"Add "+additions.Length.ToString(CultureInfo.InvariantCulture)+" new candidate(s); preserve existing entries — "+reason,appendList:true);
         }
-        void Offer(string field,object value,string reason,bool canReplace=true,bool appendList=false)
+        void Offer(string field,object value,string reason,bool canReplace=true,bool appendList=false,bool allowEmptyList=false)
         {
-            var after=JsonSerializer.SerializeToElement(value,Json); if(!Nonempty(after)&&!((field is "primarySystem" or "platformFocus")&&string.Equals(value.ToString(),"Multi-Platform",StringComparison.OrdinalIgnoreCase)))return;
+            var after=JsonSerializer.SerializeToElement(value,Json); if(!(allowEmptyList&&after.ValueKind==JsonValueKind.Array)&&!Nonempty(after)&&!((field is "primarySystem" or "platformFocus")&&string.Equals(value.ToString(),"Multi-Platform",StringComparison.OrdinalIgnoreCase)))return;
             var before=current.TryGetProperty(field,out var old)?old:JsonSerializer.SerializeToElement<object?>(null,Json);
             if(Equal(field,before,after))return;
             if(field=="publicationDate" && before.ValueKind==JsonValueKind.String && after.ValueKind==JsonValueKind.String)
@@ -2223,8 +2223,40 @@ public static class GuidevaultDocumentIndex
                 if(combined.Length>0)Offer(field,combined,reason+(cleanMode&&removed.Length>0?" — Clean & Merge removes: "+string.Join(", ",removed):""),appendList:true);
                 if(field=="featuredPlatforms"&&cleanMode&&incoming.Length>0&&prior.Any(BroadPlatform))held.Add(field+": broad platform categories retained; verify whether arcade/computer coverage is actually present before removing them.");
             }
-            CiList("featuredGames",ciFeatured,"Content Intelligence substantive game coverage; partial discovery, valid existing titles retained");
-            CiList("mentionedGames",ciMentions,"Content Intelligence reference-only titles; valid existing entries retained");
+            // Prominence and link approval are separate. Reclassify only titles
+            // positively rediscovered in this scan, and only when a mapped TOC
+            // supports the new tier policy. Unseen legacy metadata stays intact.
+            var tiered=ciReport.TryGetProperty("overview_discovery",out var tiers)&&tiers.ValueKind==JsonValueKind.Object&&S(tiers,"coverageTierPolicy")=="named-toc-feature-v1";
+            var mapped=tiered&&tiers.TryGetProperty("hasMappedContents",out var mappedValue)&&mappedValue.ValueKind==JsonValueKind.True;
+            if(tiered)
+            {
+                var priorFeatured=A(current,"featuredGames");var priorMentioned=A(current,"mentionedGames");
+                if(MetadataLockHelper.IsLocked(item.MetadataLocks,"featuredGames")||MetadataLockHelper.IsLocked(item.MetadataLocks,"mentionedGames"))
+                {
+                    held.Add("featuredGames: coverage tier changes held because one game-list field is locked.");
+                    held.Add("mentionedGames: coverage tier changes held because one game-list field is locked.");
+                }
+                else
+                {
+                    var comparer=StringComparer.OrdinalIgnoreCase;
+                    var canReclassify=mapped&&(cleanMode||replaceMode);
+                    var featureSet=ciFeatured.ToHashSet(comparer);var mentionSet=ciMentions.ToHashSet(comparer);
+                    var nextFeatured=priorFeatured.Where(t=>!(cleanMode&&GenericGameTag(t))&&!(canReclassify&&mentionSet.Contains(t)&&!featureSet.Contains(t)))
+                        .Concat(ciFeatured).Where(Meaningful).Distinct(comparer).ToArray();
+                    var finalFeatures=nextFeatured.ToHashSet(comparer);
+                    var nextMentioned=priorMentioned.Where(t=>!(cleanMode&&GenericGameTag(t)))
+                        .Concat(ciMentions).Where(t=>Meaningful(t)&&!finalFeatures.Contains(t)).Distinct(comparer).ToArray();
+                    const string tierReason="Content Intelligence coverage tiers — ";
+                    Offer("featuredGames",nextFeatured,tierReason+"Named game features in mapped contents; retain unobserved existing titles",appendList:true,allowEmptyList:true);
+                    Offer("mentionedGames",nextMentioned,tierReason+"Other supported editorial coverage; reviews, previews, short tips and codes",appendList:true,allowEmptyList:true);
+                    if(!mapped&&priorFeatured.Length>0)held.Add("featuredGames: no mapped contents; existing featured titles retained rather than demoted on incomplete evidence.");
+                }
+            }
+            else
+            {
+                CiList("featuredGames",ciFeatured,"Content Intelligence substantive game coverage; partial discovery, valid existing titles retained");
+                CiList("mentionedGames",ciMentions,"Content Intelligence reference-only titles; valid existing entries retained");
+            }
             CiList("featuredPlatforms",ciPlatforms,"Content Intelligence supported editorial platforms");
             // Platform coverage is not the same as the platform with the most recognized games.
             var namedPlatforms=ciPlatforms.Where(v=>Meaningful(v)&&!BroadPlatform(v)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
@@ -2264,7 +2296,7 @@ public static class GuidevaultDocumentIndex
             }
             else CiList("specialFeatures",namedDepartments,"Named departments from contents evidence");
             if(namedDepartments.Length==0&&nav.Length>0)held.Add("specialFeatures: navigation headings are available under Sections; no named department independently validated.");
-            if(ciFeatured.Length>0)
+            if(ciFeatured.Length>0||ciMentions.Length>0)
             {
                 var title=values.TryGetValue("magazineTitle",out var tv)?tv.ToString():item.MagazineTitle;
                 if(!Meaningful(title))title=item.Title;
@@ -2280,7 +2312,8 @@ public static class GuidevaultDocumentIndex
                 if(Meaningful(item.LanguageTag))summary+=" Catalog language: "+item.LanguageTag+".";
                 if(Meaningful(item.Publisher))summary+=" Catalog publisher: "+item.Publisher+".";
                 if(ciPlatforms.Length>0)summary+=" Identified "+focus+" coverage includes "+JoinCoverage(ciPlatforms.Take(10))+".";
-                summary+=" Games covered include "+JoinCoverage(ciFeatured.Take(10))+".";
+                if(ciFeatured.Length>0)summary+=" Featured games include "+JoinCoverage(ciFeatured.Take(10))+".";
+                if(ciMentions.Length>0)summary+=" Other game coverage includes "+JoinCoverage(ciMentions.Take(10))+".";
                 if(namedDepartments.Length>0)summary+=" Sections include "+JoinCoverage(namedDepartments.Take(6))+".";
                 Offer("summary",summary,"Issue-specific summary from identified coverage and existing catalog identity; review before applying",true);
             }
@@ -2463,6 +2496,11 @@ public static class GuidevaultDocumentIndex
         var recordStatus=MetadataStatusHelper.Normalize(item.MetadataStatus);
         if(recordStatus is MetadataStatusHelper.Locked or MetadataStatusHelper.ManualOnly || (recordStatus==MetadataStatusHelper.Reviewed&&plan.Revision!="content-intelligence-v5.6"))throw new InvalidOperationException("Magazine metadata is protected. Scan again after changing review status.");
         var wanted=fields.ToHashSet(StringComparer.Ordinal);
+        var tierFields=plan.Changes.Where(c=>c.Reason.StartsWith("Content Intelligence coverage tiers — ",StringComparison.Ordinal)).Select(c=>c.Field).ToArray();
+        if(tierFields.Length==2&&tierFields.Any(wanted.Contains)&&!tierFields.All(wanted.Contains))
+            throw new InvalidOperationException("Accept or keep Featured Games and Mentioned Games together to avoid losing or duplicating reclassified titles.");
+        if(tierFields.Any(wanted.Contains)&&(MetadataLockHelper.IsLocked(item.MetadataLocks,"featuredGames")||MetadataLockHelper.IsLocked(item.MetadataLocks,"mentionedGames")))
+            throw new InvalidOperationException("Game-list metadata locks changed. Scan magazine again.");
         var changes=plan.Changes.Where(c=>wanted.Contains(c.Field)).ToList();
         if(changes.Count==0||changes.Count!=wanted.Count)throw new InvalidOperationException("Selection is not part of this scan preview.");
         var values=changes.ToDictionary(c=>c.Field,c=>c.After,StringComparer.Ordinal);

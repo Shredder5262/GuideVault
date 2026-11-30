@@ -18845,6 +18845,7 @@ function gvAttachContentIntelligence(dialog, session, item) {
   function decisionControls(body,r){
     const d=decisionFor(r.game_id);const box=node('div',null,'gv-ci-decision');
     const validPages=[...new Set((r.evidence||[]).filter(e=>(substantive(e.content_kind)||e.content_kind==='Game heading reference')&&Number.isInteger(e.digital_page)).map(e=>e.digital_page))].sort((a,b)=>a-b);
+    if(r.magazine_role)field(box,'Magazine relevance',r.magazine_role==='featured'?'Featured game':'Mentioned game');
     field(box,'LaunchBox relationship',d?`${d.status}${d.fingerprint&&d.fingerprint!==report.source_fingerprint?' · source changed; review again':''}`:'No saved decision');
     const lbl=node('label','Reviewed destination: '), sel=node('select');sel.setAttribute('aria-label','Reviewed destination page');
     for(const n of validPages){const option=node('option',`Page ${n}`);option.value=String(n);sel.append(option);}
@@ -18921,7 +18922,7 @@ function gvAttachContentIntelligence(dialog, session, item) {
     search.disabled=view==='overview';search.closest('label').hidden=view==='overview';metrics.hidden=view==='overview';if(view==='overview'){renderOverview(out);return;}
     const filter=search.value.trim().toLowerCase();const matches=r=>!filter||JSON.stringify(r).toLowerCase().includes(filter);
     if(view==='navigation_leads'&&printedContents.length){
-      out.append(node('p','Open a page to read the article. Select a game to review its LaunchBox match.','sub'));
+      out.append(node('p','Open a page to read the article. Select a game to review its LaunchBox match. Featured games are dedicated TOC showcases; other editorial coverage is mentioned.','sub'));
       const grid=node('div',null,'gv-ci-contents-list');
       const parents=new Set(printedContents.filter(r=>r.section_id).map(r=>r.section_id));
       function sectionRow(r,tag='div',child=false){
@@ -18931,7 +18932,7 @@ function gvAttachContentIntelligence(dialog, session, item) {
         title.append(node('strong',r.heading));
         if(tag!=='summary'){
           const games=node('div');Object.assign(games.style,{display:'flex',flexWrap:'wrap',gap:'6px'});
-          for(const id of r.related_review_game_ids||[]){const game=activeGames.find(g=>g.game_id===id);if(!game)continue;const link=node('button',game.title,'ghost');link.type='button';link.title=game.platform;link.addEventListener('click',()=>{view='games';search.value=game.title;render();});games.append(link);}
+          for(const id of r.related_review_game_ids||[]){const game=activeGames.find(g=>g.game_id===id);if(!game)continue;const link=node('button',game.title,'ghost');link.type='button';link.title=[game.platform,game.magazine_role==='featured'?'Featured game':game.magazine_role==='mentioned'?'Mentioned game':''].filter(Boolean).join(' · ');link.addEventListener('click',()=>{view='games';search.value=game.title;render();});games.append(link);}
           if(games.childNodes.length)title.append(games);
           const pending=(r.game_mentions||[]).filter(m=>!m.game_id&&(m.candidates||[]).some(c=>!rejected(c.id)));
           if(pending.length)title.append(node('small','Needs review: '+pending.map(m=>m.title).join(', '),'sub'));
@@ -19013,8 +19014,8 @@ function gvAttachContentIntelligence(dialog, session, item) {
     return /^Manual review —|^Inferred from final printed folio/i.test(c.reason||'');
   };
   function renderOverview(out){
-    const fields=[['magazineTitle','Publication title'],['issueNumber','Issue #'],['coverDate','Cover date'],['primarySystem','Primary system'],['publisher','Publisher'],['region','Country / region'],['languageTag','Language'],['magazineCategory','Magazine category'],['coverSubject','Cover subject'],['publicationDate','Publication date'],['volume','Volume'],['pageCount','Physical page count'],['barcodeUpcIssn','Barcode / UPC'],['issn','ISSN'],['writer','Editor']];
-    const extraFields=[['summary','Description'],['specialFeatures','Sections and departments'],['featuredPlatforms','Featured platforms'],['featuredGames','Featured games'],['mentionedGames','Mentioned games'],['platformFocus','Platform audience focus']];
+    const fields=[['magazineTitle','Publication title'],['issueNumber','Issue #'],['coverDate','Cover date'],['primarySystem','Primary system'],['publisher','Publisher'],['region','Country / region'],['languageTag','Language'],['magazineCategory','Magazine category'],['coverSubject','Cover subject'],['publicationDate','Publication date'],['volume','Volume'],['pageCount','Physical page count'],['barcodeUpcIssn','Barcode / UPC'],['issn','ISSN'],['writer','Editor'],['featuredGames','Featured games'],['mentionedGames','Mentioned games']];
+    const extraFields=[['summary','Description'],['specialFeatures','Sections and departments'],['featuredPlatforms','Featured platforms'],['platformFocus','Platform audience focus']];
     const current=metadata?.item||state.items.find(i=>metadataManagerItemId(i)===metadataManagerItemId(item))||item;
     const changes=metadata?.changes||[], proof=gvPublicationVerificationRows(metadata), editable=metadata?.preview===true&&job?.state==='complete'&&job?.unified;
     const ready=readyGameLinks();
@@ -19023,6 +19024,7 @@ function gvAttachContentIntelligence(dialog, session, item) {
     const intro=node('div',null,'gv-ci-approval-intro');intro.append(node('h3','Publication information'),node('p',editable?'Recommended updates are selected. Choose Accept for any additional detected value you want to use. Keep preserves the current value.':'Saved review. Run Analyze Content to prepare new metadata changes.','sub'));out.append(intro);
     const actions=node('div',null,'gv-scan-actions gv-ci-approval-actions'),apply=node('button','Approve & Save','primary'),all=node('button','Use recommended','ghost');apply.type=all.type='button';actions.append(apply,all);out.append(actions);
     const toggles=new Map();
+    const tierFields=changes.filter(c=>String(c.reason||'').startsWith('Content Intelligence coverage tiers — ')).map(c=>c.field);
     function updateApply(){const n=editable?selectedFields.size:0;const links=approveLinks&&complete?ready.length:0;apply.disabled=busy||scanning||polling||(!n&&!links);apply.textContent=`Approve & Save (${n} fields, ${links} links)`;all.disabled=busy||!editable;}
     function row(key,label,parent){
       const c=changes.find(c=>c.field===key),v=proof.find(p=>p.field===key),held=(metadata?.held||[]).filter(h=>String(h).startsWith(key+':'));
@@ -19032,7 +19034,7 @@ function gvAttachContentIntelligence(dialog, session, item) {
       const line=node('div',null,'gv-ci-approval-row'),name=node('div',null,'gv-ci-approval-name'),value=node('div',null,'gv-ci-approval-value'),control=node('div',null,'gv-ci-approval-control');name.append(node('strong',label));
       const text=node('span');value.append(text);const previous=node('small');value.append(previous);
       const sync=()=>{const use=editable&&c&&selectedFields.has(key);text.textContent=use?display(c.after):existing;previous.textContent=editable&&c?(use?'Previous: '+existing:'Detected: '+display(c.after)):candidate!=='—'&&candidate!==existing?'Detected: '+candidate:'';};sync();
-      if(editable&&c){const select=node('select');select.setAttribute('aria-label','Decision for '+label);for(const [k,t] of [['accept','Accept'],['keep','Keep']]){const o=node('option',t);o.value=k;select.append(o);}select.value=selectedFields.has(key)?'accept':'keep';select.disabled=busy;select.onchange=()=>{if(select.value==='accept')selectedFields.add(key);else selectedFields.delete(key);sync();updateApply();};control.append(select);toggles.set(key,{select,sync});}
+      if(editable&&c){const select=node('select');select.setAttribute('aria-label','Decision for '+label);for(const [k,t] of [['accept','Accept'],['keep','Keep']]){const o=node('option',t);o.value=k;select.append(o);}select.value=selectedFields.has(key)?'accept':'keep';select.disabled=busy;select.onchange=()=>{const accept=select.value==='accept';const affected=tierFields.length===2&&tierFields.includes(key)?tierFields:[key];for(const k of affected){if(accept)selectedFields.add(k);else selectedFields.delete(k);const t=toggles.get(k);if(t){t.select.value=accept?'accept':'keep';t.sync();}}updateApply();};control.append(select);toggles.set(key,{select,sync});}
       else control.append(node('small',held.some(h=>/protected|locked/i.test(h))?'Locked':existing!=='—'?'Keep':'Not set','sub'));
       const evidence=node('details',null,'gv-ci-approval-evidence');evidence.append(node('summary','Evidence'));if(c)evidence.append(node('p',c.reason,'sub'));for(const h of held)evidence.append(node('p',h,'sub'));for(const cand of v?.candidates||[])for(const e of cand.evidence||[])evidence.append(node('p',`${e.page?'Page '+e.page+' · ':''}${e.source||'Evidence'}: ${e.evidence||display(e.value)}`,'sub'));if(evidence.childNodes.length>1)name.append(evidence);
       line.append(name,value,control);parent.append(line);return true;
