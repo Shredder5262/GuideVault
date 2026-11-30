@@ -18722,8 +18722,8 @@ function gvAttachContentIntelligence(dialog, session, item) {
   panel.innerHTML = `<section class="gv-scan-card gv-ci-card"><div class="gv-scan-heading"><h2>Content Intelligence</h2><small data-ci-engine>Content analysis</small></div>
     <p class="sub">Indexes missing pages, analyzes publication metadata and game coverage. Metadata and game links are saved only when explicitly approved.</p>
     <div class="gv-scan-actions"><button type="button" class="primary" data-ci-run>Analyze Content</button><button type="button" class="ghost" data-ci-stop disabled>Stop</button><button type="button" class="ghost" data-ci-refresh>Load Last Scan</button></div>
-    <details class="gv-ci-approval-extra"><summary>Scan options</summary><label class="gv-ci-toggle"><input type="checkbox" data-ci-visual><span>Recover missing headings and examine unresolved articles (PDF / CBZ)</span></label>
-    <label>Metadata update mode <select data-ci-mode><option value="add">Add to Existing</option><option value="replace">Review replacements</option><option value="clean" selected>Clean &amp; Merge</option></select></label></details>
+    <details class="gv-ci-approval-extra"><summary>Scan options</summary><label class="gv-ci-toggle"><input type="checkbox" data-ci-visual><span>Use optional Florence-2 vision for difficult contents and articles (PDF / CBZ)</span></label>
+    <p class="sub">Lightweight OCR recovery runs automatically when the source supports it.</p><label>Metadata update mode <select data-ci-mode><option value="add">Add to Existing</option><option value="replace">Review replacements</option><option value="clean" selected>Clean &amp; Merge</option></select></label></details>
     <p class="sub" role="status" data-ci-status>Loading saved review…</p>
     <progress data-ci-progress max="1" value="0" aria-label="Current processing stage"></progress><p class="sub" data-ci-timing aria-live="polite"></p><p class="sub" data-ci-active></p>
     <div class="gv-scan-metrics" data-ci-metrics></div>
@@ -18735,6 +18735,8 @@ function gvAttachContentIntelligence(dialog, session, item) {
   const status = q('[data-ci-status]'), run = q('[data-ci-run]'), stop = q('[data-ci-stop]'), refresh = q('[data-ci-refresh]');
   const visual = q('[data-ci-visual]'), search = q('[data-ci-search]'), tabs = [...panel.querySelectorAll('[data-ci-view]')];
   const format = String(item.format || item.Format || '').toUpperCase();
+  try { visual.checked = localStorage.getItem('gv-ci-optional-vision') === 'true' && ['PDF','CBZ','ZIP'].includes(format); } catch (_) {}
+  visual.addEventListener('change',()=>{try{localStorage.setItem('gv-ci-optional-vision',String(visual.checked));}catch(_){}});
   let report = null, controller = null, busy = false, view = 'overview', reviewToken = '', decisions = [], metadata=null, job=null, timer=null, polling=false, scanning=false;
   const jobEndpoint=`/api/items/${encodeURIComponent(metadataManagerItemId(item))}/document-index/job`;
   const mode=q('[data-ci-mode]'), progress=q('[data-ci-progress]'), timing=q('[data-ci-timing]'), active=q('[data-ci-active]');

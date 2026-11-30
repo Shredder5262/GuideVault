@@ -1,0 +1,153 @@
+{
+  "schema": "guidevault-recognition-benchmark-v1",
+  "document_key": "5b12adb2f7ad8ed54f965addde677d0cfa5f8c683cdeb8382e872494f2b220b7/24069a04631ccc8ef05d1fd4a243e3963cc1f0676b09ad44d1599807b5c3a0ad",
+  "partition": "development",
+  "verified": true,
+  "verification_note": "Transcribed from user-supplied image of the printed contents page, Total Saturn issue 3. Digital destinations and exhaustive game coverage not independently annotated.",
+  "toc_pages": [
+    3
+  ],
+  "categories": [
+    "Previews",
+    "Reviews",
+    "Regulars"
+  ],
+  "entries": [
+    {
+      "section": "Previews",
+      "title": "Die Hard Trilogy",
+      "printed_page": 12
+    },
+    {
+      "section": "Previews",
+      "title": "Reloaded",
+      "printed_page": 16
+    },
+    {
+      "section": "Previews",
+      "title": "Soviet Strike",
+      "printed_page": 20
+    },
+    {
+      "section": "Previews",
+      "title": "Return Fire",
+      "printed_page": 22
+    },
+    {
+      "section": "Previews",
+      "title": "Spot Goes to Hollywood",
+      "printed_page": 24
+    },
+    {
+      "section": "Previews",
+      "title": "Tempest 2000",
+      "printed_page": 25
+    },
+    {
+      "section": "Reviews",
+      "title": "Reviews Intro",
+      "printed_page": 29
+    },
+    {
+      "section": "Reviews",
+      "title": "Tunnel B1",
+      "printed_page": 30
+    },
+    {
+      "section": "Reviews",
+      "title": "Command and Conquer",
+      "printed_page": 34
+    },
+    {
+      "section": "Reviews",
+      "title": "Blast Chamber",
+      "printed_page": 38
+    },
+    {
+      "section": "Reviews",
+      "title": "Hardcore 4x4",
+      "printed_page": 42
+    },
+    {
+      "section": "Reviews",
+      "title": "Daytona USA CCE",
+      "printed_page": 44
+    },
+    {
+      "section": "Reviews",
+      "title": "Virtua Cop 2",
+      "printed_page": 46
+    },
+    {
+      "section": "Reviews",
+      "title": "Night Warriors",
+      "printed_page": 48
+    },
+    {
+      "section": "Reviews",
+      "title": "Blazing Dragons",
+      "printed_page": 51
+    },
+    {
+      "section": "Reviews",
+      "title": "Breakpoint Tennis",
+      "printed_page": 52
+    },
+    {
+      "section": "Reviews",
+      "title": "Fighting Vipers",
+      "printed_page": 53
+    },
+    {
+      "section": "Reviews",
+      "title": "Earthworm Jim 2",
+      "printed_page": 54
+    },
+    {
+      "section": "Reviews",
+      "title": "Mighty Hits",
+      "printed_page": 55
+    },
+    {
+      "section": "Regulars",
+      "title": "News",
+      "printed_page": 4
+    },
+    {
+      "section": "Regulars",
+      "title": "Letters",
+      "printed_page": 26
+    },
+    {
+      "section": "Regulars",
+      "title": "Tunnel Vision Competition",
+      "printed_page": 57
+    },
+    {
+      "section": "Regulars",
+      "title": "Crimewave Guide",
+      "printed_page": 58
+    },
+    {
+      "section": "Regulars",
+      "title": "Mini Tips",
+      "printed_page": 60
+    },
+    {
+      "section": "Regulars",
+      "title": "Back Issues",
+      "printed_page": 64
+    },
+    {
+      "section": "Regulars",
+      "title": "Subscriptions",
+      "printed_page": 65
+    },
+    {
+      "section": "Regulars",
+      "title": "Next Month",
+      "printed_page": 66
+    }
+  ],
+  "games": null
+}

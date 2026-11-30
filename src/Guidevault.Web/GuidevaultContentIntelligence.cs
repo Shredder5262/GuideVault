@@ -153,7 +153,9 @@ internal static class GuidevaultContentIntelligence
         }};
         foreach (var arg in new[] { Script, "--index-directory", index, "--document-key", key, "--label", label,
             "--catalog", catalogPath, "--output", run, "--budget-seconds", analysisBudgetSeconds.ToString(CultureInfo.InvariantCulture) }) process.StartInfo.ArgumentList.Add(arg);
-        if (visual) foreach (var arg in new[] { "--visual", "--source", item.Path }) process.StartInfo.ArgumentList.Add(arg);
+        if (extension is ".cbz" or ".zip" or ".pdf")
+            foreach (var arg in new[] { "--source", item.Path }) process.StartInfo.ArgumentList.Add(arg);
+        if (visual) process.StartInfo.ArgumentList.Add("--visual");
         process.StartInfo.Environment["GUIDEVAULT_DATA"] = root;
         if (!string.IsNullOrWhiteSpace(item.PrimarySystem) &&
             !System.Text.RegularExpressions.Regex.IsMatch(item.PlatformFocus ?? "", @"multi[ -]?platform", System.Text.RegularExpressions.RegexOptions.IgnoreCase))

@@ -3,7 +3,7 @@
 import argparse, json, os, re, sys, time, tempfile, unicodedata, statistics
 from collections import Counter, defaultdict
 from pathlib import Path
-REV = 'content-intelligence-v7.2-targeted-row-recovery'
+REV = 'content-intelligence-v7.3-recognition-foundation'
 DATA = Path(os.environ.get("GUIDEVAULT_DATA", "/data"))
 def read(p):
     return json.loads(p.read_text(encoding='utf-8-sig'))
@@ -3006,8 +3006,20 @@ def toc_repair_rows(contents,pages,contexts,exact,year,platform,crop_report,dead
             elif not 1<=folio<=len(pages)*2+8:reading=None
         if reading:
             title,folio=reading
+            # A shorter crop can omit a meaningful prefix (e.g. a sequel).
+            # Preserve an independently corroborated original title before catalog lookup.
+            prefix=original.split(':',1)[0].strip() if ':' in original else ''
+            full,short=compact(prefix),compact(title)
+            recovery_method='targeted_row_ocr'
+            if len(short)>=4 and len(full)>len(short) and full.endswith(short):
+                if start and good_page(start) and body_match(good_page(start),prefix):
+                    title=prefix
+                    recovery_method='original_prefix_corroborated_on_article'
+                else:
+                    r['row_recovery_conflict']={'original':original,'crop':crop.get('text',''),'reason':'possible_title_prefix_loss'}
+                    continue
             # A clean independent row reading is navigation evidence, not a catalog match.
-            r['original_heading_ocr']=original;r['heading']=title;r['heading_unverified']=False;r['title_recovery']='targeted_row_ocr';r['row_recovery_evidence']=crop
+            r['original_heading_ocr']=original;r['heading']=title;r['heading_unverified']=False;r['title_recovery']=recovery_method;r['row_recovery_evidence']=crop
             if n is None:r['printed_start']=n=folio;r['printed_locator_recovery']='targeted_row_ocr'
             if start is None and off is not None and good_page(n+off) and before and after and before['printed_start']<=n<=after['printed_start']:
                 start=n+off;r['digital_start']={'digital':start,'method':'recovered_row_corroborated_offset','support':[{'printed':q['printed_start'],'digital':q['digital_start']['digital']} for q in anchors]}
@@ -3219,6 +3231,8 @@ def unified_review(out, document_key=None, catalog_path=None):
         contents=visual_contents(list(page_map.values()),visual_toc['pages'],base['label'],base.get('issue_year'),total)
     if not contents and toc_recovery.get('status')=='recovered' and toc_recovery.get('pages'):
         contents=contents_with_recovery(list(page_map.values()),toc_recovery['pages'],base['label'],base.get('issue_year'),total)
+    # Immutable structural observation before any catalog-guided title repair.
+    structural_contents=json.loads(json.dumps(contents))
     for n in {r['contents_digital_page'] for r in contents}:
         if contexts[n]['kind']!='advertisement': contexts[n]={'kind':'contents','signals':['validated editorial contents layout']}
     regions, inferred_platform, inferred_scope=region_leads(list(page_map.values()),base.get('candidates',[]),contexts,base.get('issue_year'),issue_scope)
@@ -3775,7 +3789,7 @@ def unified_review(out, document_key=None, catalog_path=None):
             'issue_platform_scope':issue_scope,'issue_platform_evidence':scope_evidence,'publication_platform_hint':metadata_platform,
             'complete_index_discovery':base.get('complete_discovery',False),'visual_status':raw.get('status','not_requested'),
             'visual_resolution_status':raw.get('resolution_status','not_requested'),'games':ordered,'unresolved_evidence':unresolved,'navigation_leads':navigation,
-            'printed_contents':contents,
+            'printed_contents':contents,'structural_contents':structural_contents,
             'toc_recovery':{k:v for k,v in toc_recovery.items() if k!='pages'},
             'visual_toc':{k:v for k,v in visual_toc.items() if k!='pages'},
             'toc_row_recovery':row_recovery,
@@ -3790,6 +3804,39 @@ def unified_review(out, document_key=None, catalog_path=None):
     save(out/'magazine-review.json',report)
     print('Magazine review:',json.dumps(report['summary']),flush=True)
     return report
+
+
+def automatic_contents_recovery(a,out,key,catalog,baseline):
+    """Always run inexpensive source OCR when possible; Florence stays optional."""
+    fp=baseline['source_fingerprint']
+    def status(name,engine,reason):
+        save(out/name,{'source_fingerprint':fp,'engine':engine,'status':reason,'attempts':[]})
+    available=bool(a.source and not a.reuse_report and baseline.get('complete_index_discovery'))
+    reason='reused_report' if a.reuse_report else 'source_unavailable' if not a.source else 'incomplete_index'
+    if not available:
+        status('toc-recovery.json','Tesseract PSM 11',reason)
+        status('toc-row-recovery.json','Tesseract PSM 7 row crop',reason)
+        status('visual-toc.json','Florence-2 regional OCR','not_requested' if not a.visual else reason)
+    else:
+        if not baseline.get('printed_contents'):
+            if targeted_toc_recovery(a,out,baseline):
+                baseline=unified_review(out,key,catalog)
+        else:status('toc-recovery.json','Tesseract PSM 11','not_needed')
+        if a.visual and not baseline.get('printed_contents'):
+            if targeted_visual_toc(a,out,baseline):
+                baseline=unified_review(out,key,catalog)
+        else:status('visual-toc.json','Florence-2 regional OCR','not_needed' if a.visual else 'not_requested')
+        if baseline.get('printed_contents'):
+            rows=targeted_toc_rows(a,out,baseline)
+            if any(r.get('status')=='read' for r in rows.get('attempts',[])):
+                baseline=unified_review(out,key,catalog)
+        else:status('toc-row-recovery.json','Tesseract PSM 7 row crop','no_validated_toc')
+    # Always publish the reason for a skipped/failed pass, even if no OCR changed.
+    for field,name in [('toc_recovery','toc-recovery.json'),('visual_toc','visual-toc.json'),('toc_row_recovery','toc-row-recovery.json')]:
+        report=read(out/name)
+        baseline[field]={k:v for k,v in report.items() if k!='pages'}
+    save(out/'magazine-review.json',baseline)
+    return baseline
 
 
 def entry():
@@ -3811,11 +3858,12 @@ def entry():
         if rest or a.visual or a.source or a.reuse_report or a.retry_rails or a.save_crops: ap.error('--review-results is a standalone cached export')
         unified_review(a.review_results,a.document_key); return 0
     if '--help' in rest or '-h' in rest:
-        print("Visual options: --visual --source /library/...cbz | --visual --reuse-report /data/.../visual-profile-results.json [--retry-rails] [--limit 165] [--save-crops]")
+        print("Source OCR: --source /library/...cbz | Optional vision: --visual --source /library/...cbz | --visual --reuse-report /data/.../visual-profile-results.json [--retry-rails] [--limit 165] [--save-crops]")
         sys.argv=[sys.argv[0],*rest]; discovery_main(); return 0
     if not 1<=a.limit<=165: ap.error('--limit must be 1–165')
     if a.visual and not (a.source or a.reuse_report): ap.error('--visual requires --source or --reuse-report')
-    if not a.visual and (a.source or a.reuse_report or a.retry_rails or a.save_crops): ap.error('Visual options require --visual')
+    if not a.visual and (a.reuse_report or a.retry_rails or a.save_crops): ap.error('Visual options require --visual')
+    if a.source and '--list' in rest: ap.error('--source requires a magazine selection, not --list')
     if a.retry_rails and not a.reuse_report: ap.error('--retry-rails requires --reuse-report')
     if a.visual and '--list' in rest: ap.error('--visual requires a magazine selection, not --list')
     helper=argparse.ArgumentParser(add_help=False)
@@ -3842,8 +3890,6 @@ def entry():
     out=discovery_main()
     if out is None: return 0
     key=a.document_key or next((rest[i+1] for i,v in enumerate(rest[:-1]) if v=='--select' and re.fullmatch(r'[0-9a-f]{64}/[0-9a-f]{64}',rest[i+1])),None)
-    if not a.visual:
-        unified_review(out,key,b.catalog); return 0
     report=read(out/'content-candidates.json')
     profiles=read(out/'profile-leads.json')
     a.fingerprint=report['source_fingerprint']
@@ -3852,18 +3898,13 @@ def entry():
     a.catalog=b.catalog
     a.cached_only=bool(a.reuse_report and not a.retry_rails)
     a.visual_deadline=a.deadline-5
-    # Locate the TOC before the potentially lengthy profile/rail inference.
-    # A missing contents page is a higher-priority discovery failure.
-    if a.source and not a.reuse_report:
-        baseline=unified_review(out,key,b.catalog)
-        if baseline.get('complete_index_discovery') and not baseline.get('printed_contents'):
-            targeted_toc_recovery(a,out,baseline)
-            baseline=unified_review(out,key,b.catalog)
-            if not baseline.get('printed_contents'):
-                if targeted_visual_toc(a,out,baseline):
-                    baseline=unified_review(out,key,b.catalog)
-    if a.source and not a.reuse_report and baseline.get('complete_index_discovery') and baseline.get('printed_contents'):
-        targeted_toc_rows(a,out,baseline)
+    # Baseline layout recognition is independent of the optional vision model.
+    baseline=unified_review(out,key,b.catalog)
+    baseline=automatic_contents_recovery(a,out,key,b.catalog,baseline)
+    if not a.visual:
+        baseline['analysis_seconds']=round(time.monotonic()-started,2)
+        save(out/'magazine-review.json',baseline)
+        return 0
     if a.year is None:
         print('Profile visual stage skipped: issue year unknown.',flush=True)
     elif profiles.get('unresolved_profiles') and time.monotonic()<a.visual_deadline:
@@ -3875,10 +3916,12 @@ def entry():
     if a.source and not a.reuse_report and a.year is not None and baseline.get('complete_index_discovery'):
         targeted_article_vision(a,out,baseline)
         article=read(out/'article-vision.json')
-        if article.get('records'): unified_review(out,key,b.catalog)
+        if article.get('records'): baseline=unified_review(out,key,b.catalog)
         else:
             baseline['article_vision']={k:v for k,v in article.items() if k not in ('records','attempts')}
             save(out/'magazine-review.json',baseline)
+    baseline['analysis_seconds']=round(time.monotonic()-started,2)
+    save(out/'magazine-review.json',baseline)
     return 0
 
 if __name__=='__main__':
