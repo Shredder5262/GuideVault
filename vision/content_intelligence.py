@@ -3,7 +3,7 @@
 import argparse, json, os, re, sys, time, tempfile, unicodedata, statistics
 from collections import Counter, defaultdict
 from pathlib import Path
-REV = 'content-intelligence-v6.3-toc-masthead'
+REV = 'content-intelligence-v6.4-mixed-toc'
 DATA = Path(os.environ.get("GUIDEVAULT_DATA", "/data"))
 def read(p):
     return json.loads(p.read_text(encoding='utf-8-sig'))
@@ -324,6 +324,10 @@ def strong_promotion(page):
     found=[name for name,pattern in families.items() if re.search(pattern,text,re.I)]
     commercial_anchor=any(name in found for name in ('exclusive product slogan','sales or availability','product marketing'))
     if commercial_anchor and len(found)>=3: return found
+    raw=page.get('text','')
+    legal_lines=[line for line in raw.splitlines() if re.search(r'\bis a trademark of\b',line,re.I)]
+    marked_copy=[line for line in raw.splitlines() if '™' in line and re.search(r'!|\b(?:drive|shoot|delve|infiltrate|maneuver|journey|dribble|destroy)\b',line,re.I) and not re.search(r'\btrademark\b',line,re.I)]
+    if len(legal_lines)>=3 and len(marked_copy)>=2 and not explicit_contents_heading(page):return ['repeated product trademark notices','multiple trademark-marked promotional blurbs']
     # A genuine contents page may share its space with the publisher masthead,
     # subscription details and copyright notice. Do not discard that page as a form.
     if len(signals)>=2:
@@ -339,7 +343,7 @@ def strong_promotion(page):
 def explicit_contents_heading(page):
     lines=[r[0] for f in ('layout_lines','cached_vision_lines') for r in page.get(f,[]) if r and isinstance(r[0],str)]
     lines+=page.get('text','').splitlines()
-    return any(re.fullmatch(r'(?:table of contents|contents(?: of this issue)?|in this issue|inside this issue|what.?s inside|what is inside|this month.?s contents)', ' '.join(tokens(line))) or (len(tokens(line))<=6 and re.fullmatch(r'.+ contents', ' '.join(tokens(line)))) for line in lines)
+    return any(re.fullmatch(r'(?:table of contents|contents(?: of this issue)?|in ?this issue|inside this issue|what.?s inside|what is inside|this month.?s contents)', ' '.join(tokens(line))) or (len(tokens(line))<=6 and re.fullmatch(r'.+ contents', ' '.join(tokens(line)))) for line in lines)
 
 
 def alias_hits(p,aliases,deadline):
@@ -787,6 +791,74 @@ def spread_footer_anchors(pages,label,total):
     return result
 
 
+def mixed_contents_entries(p, total):
+    """Recover editorial headings from fused masthead/body OCR rows.
+
+    Boxes span both columns, so never pretend the right-hand text has its own
+    measured coordinates. Keep the original row as evidence. Missing printed
+    locators remain unknown; only independent article evidence may locate them.
+    """
+    size=p.get('layout_size') or []
+    if len(size)<2 or not all(isinstance(v,(int,float)) and v>0 for v in size[:2]):return []
+    width,height=size[:2]
+    rows=sorted((r for r in p.get('layout_lines',[]) if coords(r)),key=lambda r:r[2])
+    markers=[r for r in rows if r[2]<height*.45 and re.search(r'(?i)\b(?:in\s*this issue|table of contents|inside this issue)\W*$',r[0]) and len(tokens(r[0]))<=7]
+    if not markers:return []
+    marker=markers[0];found=[];parent=None
+    for r in rows:
+        raw,x,y,w,h=r[:5]
+        if y<=marker[2] or y>=height*.86 or h<height*.016:continue
+        # Limit fallback to display type, not masthead names or body sentences.
+        m=re.search(r'(?<![A-Za-z0-9])([A-Z][A-Z0-9&’–-]*(?:[ \t]+[A-Z][A-Z0-9&’–-]*){0,7})(?:[ \t]+(\d{1,3}))?\s*[|\]}.:]*\s*$',raw)
+        if not m:continue
+        title=m[1].strip(); number=m[2]
+        # A greedy capital run may include the final locator as a word only if
+        # it begins with a letter, so a standalone number remains separate.
+        role=contents_category(title)
+        if number and not (p['page']<int(number)<=total*2+8):continue
+        if not role and not number:continue
+        if len(title)<4:continue
+        if not role and (not parent or parent['coverage_role'] not in ('Strategy guide','Walkthrough','Game review','Game preview','Game feature / article')):continue
+        entry=dict(heading=title,printed_start=int(number) if number else None,
+            contents_digital_page=p['page'],source='layout_lines',box=list(r[1:5]),locator_evidence=[raw],
+            layout_method='mixed_row_suffix',layout_strategy='editorial_graphic',layout_confidence=.72,
+            layout_signals=['damaged contents masthead','fused display heading; original coordinates retained'],
+            coverage_role=role or parent['coverage_role'],section_role='article',
+            section_platform_hint=contents_section_platform(title) or (parent.get('section_platform_hint') if parent else None),
+            mixed_row_recovery=True)
+        if role and not number:parent=entry
+        elif not role and parent:entry['parent_heading']=parent['heading']
+        found.append(entry)
+    numbered=[r for r in found if r['printed_start'] is not None]
+    roles={r['coverage_role'] for r in found if contents_category(r['heading'])}
+    merged=sum(r['box'][0]<width*.35 and r['box'][0]+r['box'][2]>width*.55 for r in found)
+    if len({r['printed_start'] for r in numbered})<2 or len(roles)<2 or merged<2:return []
+    # Preserve only rows near the editorial column or fused across it. Do not
+    # concatenate the narrow left-hand masthead rows. No invented title text.
+    for i,r in enumerate(found):
+        y=r['box'][1]; end=found[i+1]['box'][1] if i+1<len(found) else min(height*.86,y+height*.12)
+        lines=[]
+        for q in rows:
+            text,x,qy,w,h=q[:5]
+            if not y+r['box'][3]*.35<qy<end or x+w<width*.46 or h<height*.008:continue
+            if len(tokens(text))<2 or len(text)>240 or re.search(r'(.)\1{8,}',text):continue
+            # Explicit punctuation is reliable enough to discard a left-side
+            # prefix. Other merged rows remain verbatim for corroboration.
+            if x<width*.35 and x+w>width*.55:
+                parts=re.split(r'\s[;:]\s+',text,maxsplit=1)
+                if len(parts)==2:text=parts[1]
+            lines.append(text.strip())
+        if lines:r.update(description_text=' '.join(lines)[:900],description_evidence=lines)
+    # A category with numbered children is a parent, not an article with a
+    # missing locator. Other observed category blocks can retain game blurbs.
+    for r in found:
+        if r['printed_start'] is None and any(q.get('parent_heading')==r['heading'] for q in found):
+            r['section_role']='category';r['section_id']=f"{p['page']}:{' '.join(tokens(r['heading']))}"
+            for q in found:
+                if q.get('parent_heading')==r['heading']:q['parent_section_id']=r['section_id']
+    return found
+
+
 def printed_contents(pages, label, year, total):
     """Contents-only navigation, independent of catalog/game matching.
     Retain printed locators and source pages even if destination cannot be mapped.
@@ -886,13 +958,17 @@ def printed_contents(pages, label, year, total):
         continuation=prior is not None and p['page']==prior+1 and len(locators)>=4 and len(locators&{r['printed_start'] for r in detected})<=1
         editorial_groups={role for source in ('layout_lines','cached_vision_lines') for _,role,_ in contents_groups(p,source) if role not in ('reference','editorial','coverdisk')}
         structured=not explicit_directory and len(editorial_groups)>=2 and len(locators)>=4 and (display_count>=2 or leading_count>=3)
-        if len(locators)>=2 and (explicit or structured or (imprint and len(locators)>=4 and (display_count>=3 or leading_count>=4)) or continuation):
+        mixed=mixed_contents_entries(p,total)
+        if mixed and (not explicit or len(locators)<len([r for r in mixed if r['printed_start'] is not None])):
+            detected.extend(mixed);prior=p['page']
+        elif len(locators)>=2 and (explicit or structured or (imprint and len(locators)>=4 and (display_count>=3 or leading_count>=4)) or continuation):
             detected.extend(entries);prior=p['page']
     if not detected:return []
     # Use existing anchored pagination. Add standalone footer folios only when a
     # stable offset is corroborated on several distinct digital pages.
-    try: _,locate=footer_map(pages,label,year,time.monotonic()+2)
-    except TimeoutError: locate=lambda n:{'digital':None,'method':'unresolved','support':[]}
+    try: footer_evidence,locate=footer_map(pages,label,year,time.monotonic()+2)
+    except TimeoutError:
+        footer_evidence={};locate=lambda n:{'digital':None,'method':'unresolved','support':[]}
     anchors=[]
     for p in pages:
         h=(p.get('layout_size') or [0,0])[1]
@@ -908,7 +984,9 @@ def printed_contents(pages, label, year, total):
     for r in detected:
         n=r['printed_start'];k=(' '.join(tokens(r['heading'])),n)
         if k in seen:continue
-        seen.add(k);mapping=locate(n)
+        seen.add(k);mapping=locate(n) if n is not None else {'digital':None,'method':'missing_printed_locator','support':[]}
+        if n is None:
+            out.append({**r,'digital_start':mapping});continue
         exact_spreads=[d for d,a in spreads.items() if n in (a,a+1)]
         if len(exact_spreads)==1:
             d=exact_spreads[0];mapping={'digital':d,'method':'paired_spread_footer','support':[{'printed':spreads[d],'digital':d},{'printed':spreads[d]+1,'digital':d}]}
@@ -926,9 +1004,20 @@ def printed_contents(pages, label, year, total):
             off=stable[0][0];support=[(a,b) for a,b in anchors if b-a==off];d=n+off
             if 1<=d<=total and min(a for a,b in support)<=n<=max(a for a,b in support) and not any(a==n and b!=d for a,b in anchors):
                 mapping={'digital':d,'method':'corroborated_footer_offset','support':[{'printed':a,'digital':b} for a,b in support]}
+        if mapping['digital'] is None and r.get('mixed_row_recovery') and not spreads and not contents_category(r['heading']):
+            support=footer_evidence.get('anchors',[])
+            # Extend a single consistent offset by at most one short feature
+            # before the first known footer, with independent title evidence.
+            if len(support)>=3 and len({a['offset'] for a in support})==1 and not footer_evidence.get('conflicts') and not footer_evidence.get('unconfirmed_anchors'):
+                d=n+support[0]['offset']; key=' '.join(tokens(r['heading']))
+                nearby=[q for q in pages if q['page'] in (d,d+1) and not strong_promotion(q) and re.search(r'(?<!\w)'+re.escape(key)+r'(?!\w)',' '.join(tokens(q.get('text',''))))]
+                if len(key)>=5 and r['contents_digital_page']<d<=total and nearby and min(abs(d-a['digital']) for a in support)<=8:
+                    mapping={'digital':d,'method':'corroborated_offset_adjacent_title','support':support+[{'digital':q['page'],'title_evidence':r['heading']} for q in nearby]}
         if mapping['digital'] is not None and not 1<=mapping['digital']<=total:mapping={'digital':None,'method':'unresolved','support':[]}
         out.append({**r,'digital_start':mapping})
-    result=contents_hierarchy(out,pages)
+    recovered=[r for r in out if r.get('mixed_row_recovery')]
+    normal=[r for r in out if not r.get('mixed_row_recovery')]
+    result=sorted([*contents_hierarchy(normal,pages),*recovered],key=lambda r:(r['contents_digital_page'],r['box'][1],r['box'][0])) if recovered else contents_hierarchy(normal,pages)
     for entry in result:
         if entry.get('printed_start') and not entry.get('section_role'):
             entry.update(section_role='article',coverage_role='Game feature / article')
@@ -2302,6 +2391,33 @@ def build_contents_mention_trie(catalog,deadline):
     return trie
 
 
+def locate_mixed_contents_article(entry,pages,contexts,trie,year,platform,deadline):
+    """Suggest a digital destination without manufacturing a printed locator.
+
+    Require multiple distinct TOC titles also observed in display-sized rows
+    on a unique article page. Use catalog chronology and scope only to filter
+    possible titles, not to fabricate an OCR reading.
+    """
+    if not entry.get('mixed_row_recovery') or entry.get('section_role')!='article' or entry.get('printed_start') is not None or not trie:return
+    keys=set()
+    for hit in find_matches(entry.get('description_text',''),trie,deadline):
+        if any(chronology(g,year) not in ('release_later_than_issue','platform_later_era') and (not platform or platform_key(g['platform'])==platform_key(platform)) for g in hit['games']):keys.add(hit['key'])
+    if len(keys)<2:return
+    scored=[]
+    for p in pages:
+        if time.monotonic()>=deadline:return
+        if p['page']<=entry['contents_digital_page'] or contexts.get(p['page'],{}).get('kind') in ('advertisement','contents','cover','checklist','scoreboard') or strong_promotion(p):continue
+        h=(p.get('layout_size') or [0,0])[1]
+        if not h:continue
+        lines=[r[0] for r in p.get('layout_lines',[]) if coords(r) and r[4]>=h*.014 and len(tokens(r[0]))<=14 and r[2]<h*.9]
+        matched={k for k in keys if any(re.search(r'(?<!\w)'+re.escape(k)+r'(?!\w)',' '.join(tokens(line))) for line in lines)}
+        if len(matched)>=2:scored.append((len(matched),p['page'],sorted(matched)))
+    scored.sort(reverse=True)
+    if not scored or (len(scored)>1 and scored[0][0]<=scored[1][0]):return
+    _,n,matched=scored[0]
+    entry['digital_start']={'digital':n,'method':'corroborated_toc_article_titles','support':[{'digital':n,'title_keys':matched}]}
+
+
 def unified_review(out, document_key=None, catalog_path=None):
     """Create a read-only review contract; never promote a candidate into a relationship."""
     out=Path(out)
@@ -2343,7 +2459,10 @@ def unified_review(out, document_key=None, catalog_path=None):
             for platform,pattern in scope_patterns:
                 for m in re.finditer(r'(?i)\b(?:games you play on your|source for|official magazine (?:for|of)|magazine (?:for|dedicated to)|guide (?:for|to)|welcome to the exciting world of)\s+(?:the\s+)?'+pattern+r'\b(?:\s+(?:players|owners|games|system)\b)?',text):
                     # Avoid treating one member of a listed set as exclusive.
-                    if re.match(r'\s*(?:,|/|&|and\b|or\b)',text[m.end():],re.I): continue
+                    tail=text[m.end():]
+                    issue_clause=re.match(r'\s+and\s+the\s+(.*?)\b(?:first|next|new|latest|current|premiere)\s+issue\b',tail[:85],re.I)
+                    editorial_tail=bool(issue_clause and (not tokens(issue_clause[1]) or (mixed_contents_entries(p, page_evidence.get('total_pages',total)) and all(len(t)<=2 for t in tokens(issue_clause[1])))))
+                    if re.match(r'\s*(?:,|/|&|and\b|or\b)',tail,re.I) and not editorial_tail: continue
                     scope_evidence.append({'platform':platform,'digital_page':p['page'],'source':source,'quote':m.group()})
     scope_platforms={r['platform'] for r in scope_evidence}
     issue_scope=next(iter(scope_platforms)) if len(scope_platforms)==1 else None
@@ -2616,6 +2735,10 @@ def unified_review(out, document_key=None, catalog_path=None):
                         if len(alias_key.replace(' ',''))>=4:subtitle_aliases[(alias_key,platform_key(row['platform']))][str(row['id'])]=game_info(row)
         try:mention_trie=build_contents_mention_trie(catalog,time.monotonic()+15)
         except TimeoutError:mention_trie={}
+    mapping_deadline=time.monotonic()+5
+    for r in contents:
+        try:locate_mixed_contents_article(r,list(page_map.values()),contexts,mention_trie,base.get('issue_year'),r.get('section_platform_hint') or issue_scope,mapping_deadline)
+        except TimeoutError:break
     for i,r in enumerate(contents):
         r['game_mentions']=[]; r['related_review_game_ids']=[]
         start=r.get('digital_start',{}).get('digital')
