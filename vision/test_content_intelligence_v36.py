@@ -12,15 +12,35 @@ class NumberedContentsTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.evidence=ci.read(FIXTURE);cls.pages=cls.evidence['source_pages']
-    def replay(self, extra=(), platform=SATURN, records=()):
+    def replay(self, extra=(), platform=SATURN, records=(), document_key=None, base_key=None):
         catalog=[dict(id=str(i),title=t,platform=SATURN) for i,t in enumerate(TITLES)]+list(extra)
         with tempfile.TemporaryDirectory() as temp:
             out=pathlib.Path(temp);fp=self.evidence['source_fingerprint']
-            ci.save(out/'content-candidates.json',dict(source_fingerprint=fp,total_pages=69,label='Total Saturn | 3 | 1996',issue_year=1996,publication_platform_hint=platform,complete_discovery=True,candidates=[]))
+            ci.save(out/'content-candidates.json',dict(source_fingerprint=fp,total_pages=69,label='Total Saturn | 3 | 1996',issue_year=1996,publication_platform_hint=platform,complete_discovery=True,candidates=[],document_key=base_key))
             ci.save(out/'magazine-evidence.json',self.evidence)
             ci.save(out/'catalog.json',catalog)
             ci.save(out/'review-queue.json',dict(source_fingerprint=fp,records=list(records)))
-            return ci.unified_review(out,catalog_path=out/'catalog.json')
+            report=ci.unified_review(out,document_key=document_key,catalog_path=out/'catalog.json')
+            self.assertEqual(ci.read(out/'magazine-review.json'),report)
+            return report
+    def test_report_preserves_explicit_document_identity(self):
+        fingerprint=self.evidence['source_fingerprint']
+        document_key='a'*64+'/'+fingerprint
+        report=self.replay(document_key=document_key)
+        self.assertEqual(report['document_key'],document_key)
+        self.assertEqual(report['source_fingerprint'],fingerprint)
+        self.assertEqual(report['revision'],'unified-magazine-review-v1')
+        self.assertTrue(report['complete_index_discovery'])
+        self.assertEqual(len(report['games']),10)
+    def test_report_preserves_fallback_document_identity(self):
+        document_key='b'*64+'/'+self.evidence['source_fingerprint']
+        report=self.replay(platform=None,base_key=document_key)
+        self.assertEqual(report['document_key'],document_key)
+    def test_report_without_document_identity_does_not_invent_one(self):
+        self.assertIsNone(self.replay()['document_key'])
+    def test_report_rejects_mismatched_fingerprint(self):
+        with self.assertRaisesRegex(ValueError,'Document key does not match report fingerprint'):
+            self.replay(document_key='a'*64+'/'+'b'*64)
     def test_actual_damaged_dotted_contents(self):
         rows=ci.printed_contents(self.pages,'Total Saturn',1996,69)
         self.assertEqual(len(rows),30)

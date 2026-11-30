@@ -3,7 +3,7 @@
 import argparse, json, os, re, sys, time, tempfile, unicodedata, statistics
 from collections import Counter, defaultdict
 from pathlib import Path
-REV = 'content-intelligence-v7.1-numbered-contents'
+REV = 'content-intelligence-v7.1.1-report-identity'
 DATA = Path(os.environ.get("GUIDEVAULT_DATA", "/data"))
 def read(p):
     return json.loads(p.read_text(encoding='utf-8-sig'))
@@ -2960,8 +2960,9 @@ def unified_review(out, document_key=None, catalog_path=None):
     out=Path(out)
     base=read(out/'content-candidates.json')
     fp=base['source_fingerprint']; total=base['total_pages']
-    key=document_key or base.get('document_key')
-    if key and (not re.fullmatch(r'[0-9a-f]{64}/[0-9a-f]{64}',key) or key.split('/')[-1]!=fp):
+    # Keep the validated document identity independent of per-title lookup keys.
+    report_document_key=document_key or base.get('document_key')
+    if report_document_key and (not re.fullmatch(r'[0-9a-f]{64}/[0-9a-f]{64}',report_document_key) or report_document_key.split('/')[-1]!=fp):
         raise ValueError('Document key does not match report fingerprint')
     def optional(name):
         p=out/name
@@ -3324,9 +3325,9 @@ def unified_review(out, document_key=None, catalog_path=None):
         # Never shorten an unknown sequel or replace a garbled title wholesale.
         if r.get('numbered_structure') and start and inherited_platform:
             local=' '.join(tokens(' '.join(page_map[n].get('text','') for n in (start,start+1) if n in page_map and contexts.get(n,{}).get('kind')!='advertisement')))
-            key=' '.join(tokens(lookup_heading)); variants=set()
-            if ' and ' in key:variants.add(key.replace(' and ',' '))
-            if len(key.split())>=2 and key.endswith('s') and len(key.split()[-1])>=5:variants.add(key[:-1])
+            title_lookup_key=' '.join(tokens(lookup_heading)); variants=set()
+            if ' and ' in title_lookup_key:variants.add(title_lookup_key.replace(' and ',' '))
+            if len(title_lookup_key.split())>=2 and title_lookup_key.endswith('s') and len(title_lookup_key.split()[-1])>=5:variants.add(title_lookup_key[:-1])
             if r.get('heading_unverified'):
                 prefix=re.match(r'^(.{4,70}?):\s',lookup_heading)
                 variants={' '.join(tokens(prefix[1]))} if prefix else set()
@@ -3334,11 +3335,11 @@ def unified_review(out, document_key=None, catalog_path=None):
             for variant in variants:
                 # Conjunction variant can be corroborated by the printed wording
                 # or the normalized catalog title. Plural repair requires exact body wording.
-                if not (re.search(r'(?<!\w)'+re.escape(variant)+r'(?!\w)',local) or (' and ' in key and variant==key.replace(' and ',' ') and re.search(r'(?<!\w)'+re.escape(key)+r'(?!\w)',local))):continue
+                if not (re.search(r'(?<!\w)'+re.escape(variant)+r'(?!\w)',local) or (' and ' in title_lookup_key and variant==title_lookup_key.replace(' and ',' ') and re.search(r'(?<!\w)'+re.escape(title_lookup_key)+r'(?!\w)',local))):continue
                 for g in exact.get(variant,[]):
                     if platform_key(g['platform'])==platform_key(inherited_platform) and eligible(dict(g,chronology=chronology(g,base.get('issue_year')))):repaired[g['id']]=g
             # Preserve a valid original exact identity rather than 'correcting' it.
-            original=any(platform_key(g['platform'])==platform_key(inherited_platform) for g in exact.get(key,[]))
+            original=any(platform_key(g['platform'])==platform_key(inherited_platform) for g in exact.get(title_lookup_key,[]))
             if not original and len(repaired)==1:
                 g=next(iter(repaired.values()));r['original_heading_ocr']=r['heading'];r['heading']=g['title'];r['heading_unverified']=False;r['title_recovery']='catalog_variant_corroborated_on_article';lookup_heading=g['title']
         if r.get('numbered_structure') and r.get('heading_unverified'):continue
@@ -3346,15 +3347,15 @@ def unified_review(out, document_key=None, catalog_path=None):
         if not platform:
             if r.get('section_role')!='article' or r.get('coverage_role') in ('coverdisk','editorial','department'):continue
             title=r['heading']; keys=contents_title_keys(title); raw_candidates={}
-            for key in keys:
-                raw_candidates.update({str(g['id']):g for g in exact.get(key,[])})
+            for title_lookup_key in keys:
+                raw_candidates.update({str(g['id']):g for g in exact.get(title_lookup_key,[])})
             if not raw_candidates:
-                for key in keys:
-                    raw_candidates.update({str(g['id']):dict(g,match_method='catalog_alias') for g,kind in aliases.get(key,[])})
+                for title_lookup_key in keys:
+                    raw_candidates.update({str(g['id']):dict(g,match_method='catalog_alias') for g,kind in aliases.get(title_lookup_key,[])})
             if not raw_candidates:
-                for key in keys | set().union(*(subtitle_root_keys(k) for k in keys)):
+                for title_lookup_key in keys | set().union(*(subtitle_root_keys(k) for k in keys)):
                     for (alias_key,pk),values in subtitle_aliases.items():
-                        if alias_key==key:
+                        if alias_key==title_lookup_key:
                             for g in values.values():raw_candidates[str(g['id'])]=dict(g,article_subtitle_candidate=True,match_method='subtitle_root_abbreviation')
             candidates=[dict(g,chronology=chronology(g,base.get('issue_year'))) for g in raw_candidates.values()]
             if not candidates and not (r.get('parent_heading') and r.get('coverage_role') in ('Strategy guide','Walkthrough','Game review','Game preview','Game feature / article')):continue
@@ -3543,7 +3544,7 @@ def unified_review(out, document_key=None, catalog_path=None):
         g['content_kinds']=sorted({e['content_kind'] for e in g['evidence']})
         g['confidence']='platform_supported_review' if any(e['confidence']=='platform_supported_review' for e in g['evidence']) else 'section_inferred_review' if any(e['confidence']=='section_inferred_review' and substantive_kind(e['content_kind']) for e in g['evidence']) else 'probable_review'
     ordered=sorted(games.values(),key=lambda g:(g['confidence']!='platform_supported_review',g['title'].casefold(),g['platform'],g['game_id']))
-    report={'revision':'unified-magazine-review-v1','document_key':key,'source_fingerprint':fp,'label':base['label'],
+    report={'revision':'unified-magazine-review-v1','document_key':report_document_key,'source_fingerprint':fp,'label':base['label'],
             'source':raw.get('source'),'issue_year':base.get('issue_year'),'total_pages':total,
             'issue_platform_scope':issue_scope,'issue_platform_evidence':scope_evidence,'publication_platform_hint':metadata_platform,
             'complete_index_discovery':base.get('complete_discovery',False),'visual_status':raw.get('status','not_requested'),
