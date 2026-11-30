@@ -80,19 +80,29 @@ if len(sys.argv) == 3 and sys.argv[1] == "--semantic":
     print(json.dumps(result))
     sys.exit(0)
 
+from florence_model import resolve_florence_snapshot
+
+# Explicit setup is separate from bounded, offline magazine analysis.
+prepare = sys.argv[1:] == ["--prepare-florence"]
+verify = sys.argv[1:] == ["--florence-self-test"]
+if prepare and any(os.environ.get(k, "").lower() in ("1", "true", "yes", "on") for k in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE")):
+    raise RuntimeError("Florence setup requires network access; unset HF_HUB_OFFLINE and TRANSFORMERS_OFFLINE for the setup command only.")
+snapshot = resolve_florence_snapshot(offline=True if verify else None)
+
 import torch
 from PIL import Image
 from transformers import AutoProcessor, Florence2ForConditionalGeneration
 
-MODEL = "florence-community/Florence-2-base"
-REVISION = "00921df"
 torch.set_num_threads(2)
 torch.set_num_interop_threads(1)
 started = time.monotonic()
-cache = Path(os.environ.get("GUIDEVAULT_DATA", "/data")) / "vision-models" / "florence2"
-cache.mkdir(parents=True, exist_ok=True)
-processor = AutoProcessor.from_pretrained(MODEL, revision=REVISION, cache_dir=cache, trust_remote_code=False)
-model = Florence2ForConditionalGeneration.from_pretrained(MODEL, revision=REVISION, cache_dir=cache, use_safetensors=True, dtype=torch.float32).eval()
+# Both loaders receive a real local path, never a repository ID. This avoids
+# offline tokenizer directory enumeration of a nonexistent relative path.
+processor = AutoProcessor.from_pretrained(str(snapshot), local_files_only=True, trust_remote_code=False)
+model = Florence2ForConditionalGeneration.from_pretrained(str(snapshot), local_files_only=True, use_safetensors=True, dtype=torch.float32).eval()
+if prepare or verify:
+    print(f"Florence-2 model and processor loaded successfully: {snapshot}")
+    sys.exit(0)
 # Bounded adaptive passes. Keep the model's existing tested token ceiling.
 def retry_depth():
     try:
