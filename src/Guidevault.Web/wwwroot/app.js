@@ -18727,7 +18727,7 @@ function gvAttachContentIntelligence(dialog, session, item) {
     <p class="sub" role="status" data-ci-status>Loading saved review…</p>
     <progress data-ci-progress max="1" value="0" aria-label="Current processing stage"></progress><p class="sub" data-ci-timing aria-live="polite"></p><p class="sub" data-ci-active></p>
     <div class="gv-scan-metrics" data-ci-metrics></div>
-    <div class="gv-ci-tools" data-ci-tools hidden><div class="gv-ci-tabs" role="group" aria-label="Review category"><button type="button" data-ci-view="overview" aria-pressed="true">Publication review</button><button type="button" data-ci-view="navigation_leads" aria-pressed="false">Sections</button><button type="button" data-ci-view="games" aria-pressed="false">Game matches</button><button type="button" data-ci-view="references" aria-pressed="false">References</button><button type="button" data-ci-view="unresolved_evidence" aria-pressed="false">Unresolved</button></div><label class="gv-ci-filter">Filter <input type="search" data-ci-search placeholder="Game, platform, page…"></label></div>
+    <div class="gv-ci-tools" data-ci-tools hidden><div class="gv-ci-tabs" role="group" aria-label="Review category"><button type="button" data-ci-view="overview" aria-pressed="true">Publication review</button><button type="button" data-ci-view="navigation_leads" aria-pressed="false">Table of Contents</button><button type="button" data-ci-view="games" aria-pressed="false">Game matches</button><button type="button" data-ci-view="references" aria-pressed="false">References</button><button type="button" data-ci-view="unresolved_evidence" aria-pressed="false">Unresolved</button></div><label class="gv-ci-filter">Filter <input type="search" data-ci-search placeholder="Game, platform, page…"></label></div>
     <div data-ci-results></div></section>`;
   dialog.append(panel);
   const q = s => panel.querySelector(s);
@@ -18753,10 +18753,10 @@ function gvAttachContentIntelligence(dialog, session, item) {
     const refs=groupedUnresolved(raw.filter(e=>referenceKind(e.content_kind)));
     const grouped=groupedUnresolved(raw.filter(e=>!referenceKind(e.content_kind)&&!(e.viable_catalog_candidates||[]).some(c=>{const d=decisionFor(c.id);return d?.status==='Confirmed'&&d.fingerprint===report.source_fingerprint&&d.preferredPage===e.digital_page;})));
     const counts={games:activeGames.length,navigation_leads:(report.printed_contents||[]).length||(report.navigation_leads||[]).length,references:refs.length,unresolved_evidence:grouped.length};
-    const names={overview:'Publication review',games:'Game matches',navigation_leads:'Sections',references:'References',unresolved_evidence:'Unresolved'};
+    const names={overview:'Publication review',games:'Game matches',navigation_leads:'Table of Contents',references:'References',unresolved_evidence:'Unresolved'};
     for(const tab of tabs){const key=tab.dataset.ciView;tab.textContent=key==='overview'?`${names[key]} (${metadata?.changes?.length||0} proposals)`:`${names[key]} (${counts[key]??0})`;}
     const metrics=q('[data-ci-metrics]');
-    for(const metric of metrics.children){const label=metric.querySelector('small')?.textContent;const key=label==='Game leads'?'games':label==='Sections'?'navigation_leads':label==='Reference groups'?'references':label==='Unresolved groups'?'unresolved_evidence':null;if(key)metric.querySelector('strong').textContent=counts[key];}
+    for(const metric of metrics.children){const label=metric.querySelector('small')?.textContent;const key=label==='Game leads'?'games':label==='Table of Contents'?'navigation_leads':label==='Reference groups'?'references':label==='Unresolved groups'?'unresolved_evidence':null;if(key)metric.querySelector('strong').textContent=counts[key];}
     const out=q('[data-ci-results]'),summary=out.querySelector('[data-ci-summary]'),visible=out.querySelectorAll('.gv-ci-row').length;
     if(summary){summary.textContent=`${visible} result(s) · Scanner evidence and ranges are unverified. Confirmed relationships are managed in LaunchBox Links.${view==='references'?' Reference-only entries do not create game links.':''}${report.summary?.suppressed_evidence?` ${report.summary.suppressed_evidence} low-confidence / branding records held in diagnostics.`:''}`;}
     if(!visible){out.querySelector('.gv-ci-table-head')?.remove();if(!out.querySelector('.gv-ci-empty'))out.append(node('p',search.value.trim()?'No results match this filter.':`No ${names[view]?.toLowerCase()||'results'} for this review.`,'gv-ci-empty'));}
@@ -18924,34 +18924,49 @@ function gvAttachContentIntelligence(dialog, session, item) {
     const grouped=groupedUnresolved(raw.filter(e=>!referenceKind(e.content_kind)&&!(e.viable_catalog_candidates||[]).some(c=>{const d=decisionFor(c.id);return d?.status==='Confirmed'&&d.fingerprint===report.source_fingerprint&&d.preferredPage===e.digital_page;})));
     const printedContents=report?.printed_contents||[];
     const counts={overview:metadata?.changes?.length||0,games:activeGames.length,navigation_leads:printedContents.length||report?.navigation_leads?.length||0,references:refs.length,unresolved_evidence:grouped.length};
-    for(const [key,label] of [['games','Game leads'],['navigation_leads','Sections'],['references','Reference groups'],['unresolved_evidence','Unresolved groups']]){const m=node('div',null,'gv-scan-metric');m.append(node('strong',counts[key]),node('small',label));metrics.append(m);}
-    const names={overview:'Publication review',games:'Game matches',navigation_leads:'Sections',references:'References',unresolved_evidence:'Unresolved'};for(const tab of tabs){const key=tab.dataset.ciView;tab.textContent=key==='overview'?`${names[key]} (${counts[key]} proposals)`:`${names[key]} (${counts[key]})`;tab.setAttribute('aria-pressed',String(key===view));}
+    for(const [key,label] of [['games','Game leads'],['navigation_leads','Table of Contents'],['references','Reference groups'],['unresolved_evidence','Unresolved groups']]){const m=node('div',null,'gv-scan-metric');m.append(node('strong',counts[key]),node('small',label));metrics.append(m);}
+    const names={overview:'Publication review',games:'Game matches',navigation_leads:'Table of Contents',references:'References',unresolved_evidence:'Unresolved'};for(const tab of tabs){const key=tab.dataset.ciView;tab.textContent=key==='overview'?`${names[key]} (${counts[key]} proposals)`:`${names[key]} (${counts[key]})`;tab.setAttribute('aria-pressed',String(key===view));}
     search.disabled=view==='overview';search.closest('label').hidden=view==='overview';metrics.hidden=view==='overview';if(view==='overview'){renderOverview(out);return;}
     const filter=search.value.trim().toLowerCase();const matches=r=>!filter||JSON.stringify(r).toLowerCase().includes(filter);
     if(view==='navigation_leads'&&printedContents.length){
-      out.append(node('p','Printed contents · Expand a category to see its articles and reader links.','sub'));
+      out.append(node('p','Open a page to read the article. Select a game to review its LaunchBox match.','sub'));
       const grid=node('div',null,'gv-ci-contents-list');
-      const head=node('div',null,'gv-ci-contents-row gv-ci-table-head');for(const label of ['Section / heading','Printed page','Digital page','Contents source'])head.append(node('span',label));grid.append(head);
       const parents=new Set(printedContents.filter(r=>r.section_id).map(r=>r.section_id));
       function sectionRow(r,tag='div',child=false){
-        const line=node(tag,null,'gv-ci-contents-row'+(child?' gv-ci-contents-child':''));const title=node('div');title.append(node('strong',r.heading));
-        if(tag!=='summary'&&r.description_text)title.append(node('small',r.description_text,'sub'));
-        if(tag!=='summary')for(const id of r.related_review_game_ids||[]){const game=activeGames.find(g=>g.game_id===id);if(!game)continue;const link=node('button',`${game.title} · ${game.platform}`,'ghost');link.type='button';link.addEventListener('click',()=>{view='games';search.value=game.title;render();});title.append(link);}
-        const pendingMentions=(r.game_mentions||[]).filter(m=>!m.game_id&&(m.candidates||[]).some(c=>!rejected(c.id)));
-        if(tag!=='summary'&&pendingMentions.length)title.append(node('small','Game mentions to review: '+pendingMentions.map(m=>m.title).join(', '),'sub'));
-        if(tag!=='summary'&&!(r.related_review_game_ids||[]).length&&(r.catalog_candidates||[]).some(c=>!rejected(c.id)))title.append(node('small','Catalog match needs review','sub'));
-        line.append(title,node('span',r.printed_start??'—'),Number.isInteger(r.digital_start?.digital)?pageLink(r.digital_start.digital):node('span',r.printed_start==null?'—':'Not mapped','sub'),pageLink(r.contents_digital_page));
-        if(tag==='summary')for(const a of line.querySelectorAll('a'))a.addEventListener('click',e=>e.stopPropagation());return line;
+        const line=node(tag,null,'gv-ci-contents-row'+(child?' gv-ci-contents-child':''));
+        Object.assign(line.style,{gridTemplateColumns:'minmax(0,1fr) auto',alignItems:'start',gap:'12px'});
+        const title=node('div');Object.assign(title.style,{display:'grid',gap:'8px',minWidth:'0'});
+        title.append(node('strong',r.heading));
+        if(tag!=='summary'){
+          const games=node('div');Object.assign(games.style,{display:'flex',flexWrap:'wrap',gap:'6px'});
+          for(const id of r.related_review_game_ids||[]){const game=activeGames.find(g=>g.game_id===id);if(!game)continue;const link=node('button',game.title,'ghost');link.type='button';link.title=game.platform;link.addEventListener('click',()=>{view='games';search.value=game.title;render();});games.append(link);}
+          if(games.childNodes.length)title.append(games);
+          const pending=(r.game_mentions||[]).filter(m=>!m.game_id&&(m.candidates||[]).some(c=>!rejected(c.id)));
+          if(pending.length)title.append(node('small','Needs review: '+pending.map(m=>m.title).join(', '),'sub'));
+          const excluded=(r.related_review_game_ids||[]).some(id=>rejected(id));
+          if(excluded)title.append(node('small','A saved rejection hides a game match.','sub'));
+          if(!(r.related_review_game_ids||[]).some(id=>activeGames.some(g=>g.game_id===id))&&(r.match_needs_review||(r.catalog_candidates||[]).some(c=>!rejected(c.id)))){
+            const review=node('button',r.match_review_reason||'Catalog match needs review','ghost');review.type='button';review.onclick=()=>{view='unresolved_evidence';search.value=r.heading;render();};title.append(review);
+          }
+          const evidence=node('details');evidence.append(node('summary','Source details','sub'));
+          const detail=node('div');Object.assign(detail.style,{display:'grid',gap:'6px',overflowWrap:'anywhere'});
+          if(r.printed_start!=null)detail.append(node('small','Printed page: '+r.printed_start));else detail.append(node('small','Printed page not recovered'));
+          const source=node('div');source.append(node('span','Contents source: '),pageLink(r.contents_digital_page));detail.append(source);
+          if(r.description_text)detail.append(node('small',r.description_text,'sub'));
+          evidence.append(detail);title.append(evidence);
+        }
+        const dest=Number.isInteger(r.digital_start?.digital)?pageLink(r.digital_start.digital):node('span',tag==='summary'?'': 'Page not mapped','sub');
+        line.append(title,dest);if(tag==='summary')for(const a of line.querySelectorAll('a'))a.addEventListener('click',e=>e.stopPropagation());return line;
       }
       let shown=0;
       for(const r of printedContents){
         if(r.parent_section_id&&parents.has(r.parent_section_id))continue;
         const children=r.section_id?printedContents.filter(c=>c.parent_section_id===r.section_id):[];
         if(!matches(r)&&!children.some(matches))continue;
-        if(children.length){const group=node('details',null,'gv-ci-contents-group');group.open=!!filter;group.append(sectionRow(r,'summary'));for(const child of children.filter(c=>!filter||matches(r)||matches(c)))group.append(sectionRow(child,'div',true));grid.append(group);}
+        if(children.length){const group=node('details',null,'gv-ci-contents-group');group.open=true;group.append(sectionRow(r,'summary'));for(const child of children.filter(c=>!filter||matches(r)||matches(c)))group.append(sectionRow(child,'div',true));grid.append(group);}
         else grid.append(sectionRow(r));shown++;
       }
-      if(!shown)grid.append(node('p','No sections match this filter.','sub'));out.append(grid);return;
+      if(!shown)grid.append(node('p','No contents match this filter.','sub'));out.append(grid);return;
     }
     const records=(view==='unresolved_evidence'?grouped:view==='references'?refs:view==='games'?activeGames:report?.[view]||[]).filter(matches);
     const suppressed=report?.summary?.suppressed_evidence||0;

@@ -3,7 +3,7 @@
 import argparse, json, os, re, sys, time, tempfile, unicodedata, statistics
 from collections import Counter, defaultdict
 from pathlib import Path
-REV = 'content-intelligence-v6.4-mixed-toc'
+REV = 'content-intelligence-v6.5-toc-review'
 DATA = Path(os.environ.get("GUIDEVAULT_DATA", "/data"))
 def read(p):
     return json.loads(p.read_text(encoding='utf-8-sig'))
@@ -254,6 +254,9 @@ def build_aliases(rows,deadline):
         if time.monotonic()>=deadline: raise TimeoutError('Budget expired building aliases')
         title=r['title']; full=' '.join(tokens(title)); variants=[]
         if ':' in title: variants.append((title.split(':',1)[0],'subtitle_abbreviation'))
+        # A region-only ROM/catalog suffix is not a sequel or subtitle.
+        regional=re.fullmatch(r'(.+?)\s*\((?:USA|US|United States|North America|Japan|Europe|World|PAL|NTSC-U|NTSC-J)\)\s*',title,re.I)
+        if regional:variants.append((regional[1],'catalog_alias'))
         for field in ('alternateTitles','alternateNames','aliases','alternativeTitles'):
             val=r.get(field,[])
             if isinstance(val,str): val=[val]
@@ -2761,7 +2764,7 @@ def unified_review(out, document_key=None, catalog_path=None):
                         if alias_key==key:
                             for g in values.values():raw_candidates[str(g['id'])]=dict(g,article_subtitle_candidate=True,match_method='subtitle_root_abbreviation')
             candidates=[dict(g,chronology=chronology(g,base.get('issue_year'))) for g in raw_candidates.values()]
-            if not candidates:continue
+            if not candidates and not (r.get('parent_heading') and r.get('coverage_role') in ('Strategy guide','Walkthrough','Game review','Game preview','Game feature / article')):continue
         start=r['digital_start'].get('digital'); viable=[c for c in candidates if eligible(c)]
         r['catalog_candidates']=viable
         if not start or start==r['contents_digital_page'] or not page_map.get(start) or contexts.get(start,{}).get('kind')=='advertisement':
@@ -2775,13 +2778,29 @@ def unified_review(out, document_key=None, catalog_path=None):
         explicit_platform=PLATFORM_HEADINGS.get(' '.join(tokens(explicit_match[1]))) if explicit_match else None
         scope_conflict=bool((explicit_platform and r.get('section_platform_hint') and platform_key(explicit_platform)!=platform_key(r['section_platform_hint'])) or (page_platform and r.get('section_platform_hint') and platform_key(page_platform)!=platform_key(r['section_platform_hint'])) or (explicit_platform and page_platform and platform_key(explicit_platform)!=platform_key(page_platform)))
         r['platform_scope_conflict']=scope_conflict
-        r['platform_scope_source']='printed_heading' if explicit_platform else 'parent_section' if r.get('section_platform_hint') else 'article_page' if page_platform else None
+        r['platform_scope_source']='printed_heading' if explicit_platform else 'parent_section' if r.get('section_platform_hint') else 'article_page' if page_platform else 'issue_editorial' if issue_scope else None
         chosen=choose_contents_game(viable,corroborated,platform,subtitle_candidate,scope_conflict)
         r['related_review_game_ids']=[chosen['id']] if chosen else []
+        if not chosen and candidates:
+            r['match_needs_review']=True
+            r['match_review_reason']='Multiple or conflicting catalog editions' if viable else 'Catalog edition excluded by date or platform evidence'
         r['article_platform_hint']=platform
         r['article_platform_evidence']=page_platform_evidence
         r['game_mentions']=[]
-        if not candidates:continue
+        if not candidates and not contents_category(r['heading']) and r.get('section_role')=='article':
+            # A named strategy/feature heading is editorial evidence even if the
+            # catalog has no compatible edition. Preserve excluded identities
+            # for diagnostics; never select a different platform to fill a gap.
+            if r.get('parent_heading') or r.get('coverage_role') in ('Strategy guide','Walkthrough'):
+                raw_candidates={}
+                for k in contents_title_keys(title):
+                    for g in exact.get(k,[]):raw_candidates[str(g['id'])]=g
+                    for g,_ in aliases.get(k,[]):raw_candidates[str(g['id'])]=g
+                candidates=[dict(g,chronology=chronology(g,base.get('issue_year'))) for g in raw_candidates.values()]
+                r['catalog_candidates']=candidates
+                r['match_needs_review']=True
+                r['match_review_reason']='No compatible catalog edition' if candidates else 'No catalog title found'
+        if not candidates and not r.get('match_needs_review'):continue
         strong_platform_scope=r.get('platform_scope_source') in ('printed_heading','parent_section')
         add('printed-contents.json',i,start,title,r.get('coverage_role') if r.get('coverage_role') in ('Game review','Game preview','Strategy guide','Walkthrough','Game feature / article') else 'Game feature / article (TOC lead)',candidates,chosen,
             'section_inferred_review' if chosen and (subtitle_candidate or not strong_platform_scope) else 'platform_supported_review' if chosen and platform else 'section_inferred_review' if chosen else 'unresolved',
@@ -2836,6 +2855,34 @@ def unified_review(out, document_key=None, catalog_path=None):
             viable=filtered; evidence['context_compatible_catalog_ids']=[c['id'] for c in viable]; evidence['issue_platform_scope']=inferred_platform; evidence['issue_platform_evidence']=inferred_scope
         selected=viable[0] if len(viable)==1 and viable[0]['id'] in games else None
         add('review-queue.json',i,r['page'],title,kind,candidates,selected,'section_inferred_review' if selected else 'unresolved',evidence,r['status'])
+    # Reconcile a recovered review/preview block with exact, display-sized
+    # game headings on its independently mapped destination. Do not sweep
+    # arbitrary mentions or adjacent pages into the section.
+    for i,r in enumerate(contents):
+        start=r.get('digital_start',{}).get('digital'); role=r.get('coverage_role')
+        if not (r.get('mixed_row_recovery') and r.get('section_role')=='article' and contents_category(r['heading']) and role in ('Game review','Game preview') and start and not r.get('platform_scope_conflict')):continue
+        if sum(q.get('digital_start',{}).get('digital')==start and q.get('section_role')=='article' for q in contents)!=1:continue
+        p=page_map.get(start); hint=r.get('section_platform_hint') or r.get('article_platform_hint') or issue_scope
+        if not p or not hint or contexts.get(start,{}).get('kind') in ('advertisement','contents','cover','directory','checklist','scoreboard'):continue
+        size=p.get('layout_size') or [0,0];height=size[1]
+        if not height:continue
+        related=r['related_review_game_ids']
+        if len(related)<2:continue
+        for row in p.get('layout_lines',[]):
+            if not coords(row) or row[4]<height*.014 or row[2]>height*.9 or len(tokens(row[0]))>8:continue
+            heading_text=row[0]; title,platform,candidates=contents_game_candidates(heading_text,exact,aliases,subtitle_aliases,base.get('issue_year'),hint)
+            viable=[c for c in candidates if eligible(c) and not c.get('article_subtitle_candidate')]
+            if len({c['id'] for c in viable})!=1:continue
+            chosen=viable[0];gid=chosen['id']
+            if gid in related:continue
+            # Exact catalog display headings are review evidence, not approval.
+            if not (contents_title_keys(heading_text) & contents_title_keys(title)):continue
+            add('printed-contents.json',i,start,title,role,candidates,chosen,'section_inferred_review',
+                {'collection':'printed_contents_article_reconciliation','article_heading':r['heading'],'article_platform_hint':hint,'context_compatible_catalog_ids':[gid],
+                 'contents_digital_page':r['contents_digital_page'],'digital_start_mapping':r['digital_start'],'identity_method':'exact_destination_article_heading',
+                 'quotes':[{'quote':heading_text,'source':'layout_lines'}]},'unverified_section_lead')
+            related.append(gid)
+    save(out/'printed-contents.json',{'source_fingerprint':fp,'records':contents})
     # Attach weak secondary heading evidence only to an already independently
     # matched identity, with a unique compatible ID and no conflicting title/platform.
     # This does not make the secondary page substantive or create a new relationship.
