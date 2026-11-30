@@ -18719,7 +18719,7 @@ function gvPublicationVerificationRows(report) {
 function gvAttachContentIntelligence(dialog, session, item) {
   const panel = document.createElement('section');
   panel.className = 'gv-magscan-content gv-scan-workspace gv-ci-workspace';
-  panel.innerHTML = `<section class="gv-scan-card gv-ci-card"><div class="gv-scan-heading"><h2>Content Intelligence</h2><small>v23 · Adaptive TOC & game matching</small></div>
+  panel.innerHTML = `<section class="gv-scan-card gv-ci-card"><div class="gv-scan-heading"><h2>Content Intelligence</h2><small>v24 · One-click confirmation</small></div>
     <p class="sub">Indexes missing pages, analyzes publication metadata and game coverage. Metadata and game links are saved only when explicitly approved.</p>
     <div class="gv-scan-actions"><button type="button" class="primary" data-ci-run>Analyze Content</button><button type="button" class="ghost" data-ci-stop disabled>Stop</button><button type="button" class="ghost" data-ci-refresh>Load Last Scan</button></div>
     <details class="gv-ci-approval-extra"><summary>Scan options</summary><label class="gv-ci-toggle"><input type="checkbox" data-ci-visual><span>Recover missing headings and examine unresolved articles (PDF / CBZ)</span></label>
@@ -18882,7 +18882,7 @@ function gvAttachContentIntelligence(dialog, session, item) {
       if(busy||scanning||!canApprove())return;
       const page=Number(sel.value);
       const message=action==='correct'?`Reject ${r.title} (${r.platform}) and confirm ${target.title} (${target.platform}) on digital page ${page}?`:`Confirm ${r.title} (${r.platform}) on digital page ${page}? This makes the magazine available to game clients.`;
-      if(!window.confirm(message))return;
+      if(action==='correct'&&!window.confirm(message))return;
       busy=true;controls();for(const b of box.querySelectorAll('button'))b.disabled=true;
       status.textContent='Saving reviewed relationship…';
       try{const response=await fetch(endpoint+'/decision',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,gameId:r.game_id,targetGameId:target?.id||'',page,reviewToken,expectedVersion:d?.version||'',coverageTypes:[...checks].filter(([,c])=>c.checked).map(([name])=>name)})});const data=await response.json();if(!response.ok)throw new Error(data.error||data.detail||`HTTP ${response.status}`);decisions=data.decisions||[];if(panel.isConnected){render();status.textContent=data.message;}}
@@ -18908,7 +18908,7 @@ function gvAttachContentIntelligence(dialog, session, item) {
     const save=node('button','Confirm selected game','primary');save.type='button';
     const sync=()=>{save.disabled=busy||scanning||!reviewToken||!select.value||(!substantive(e.content_kind)&&!kind.value);};select.onchange=kind.onchange=sync;sync();
     box.append(select,kind,save,node('small','Verify the exact game, platform and page content before confirming. This does not reject other candidates.'));body.append(box);
-    save.onclick=async()=>{const c=candidates.find(c=>c.id===select.value);if(!c||save.disabled)return;if(!window.confirm(`Confirm ${c.title} (${c.platform}) on digital page ${e.digital_page}?`))return;
+    save.onclick=async()=>{const c=candidates.find(c=>c.id===select.value);if(!c||save.disabled)return;
       busy=true;controls();sync();try{const response=await fetch(endpoint+'/decision',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'confirm',gameId:c.id,unresolvedIndex:index,page:e.digital_page,reviewToken,expectedVersion:decisionFor(c.id)?.version||'',coverageTypes:kind.value?[kind.value]:[]})});const data=await response.json();if(!response.ok)throw new Error(data.error||data.detail||`HTTP ${response.status}`);decisions=data.decisions||[];status.textContent=data.message;render();}catch(err){status.textContent=err.message+' Reload the review before retrying.';}finally{busy=false;controls();sync();}};
   }
   function resultRow(title,platform,pages,state,fillBody,coverage="—",rowMeta={}){
