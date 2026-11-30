@@ -3,7 +3,7 @@
 import argparse, json, os, re, sys, time, tempfile, unicodedata, statistics
 from collections import Counter, defaultdict
 from pathlib import Path
-REV = 'content-intelligence-v6.8-toc-departments'
+REV = 'content-intelligence-v6.9-visual-discovery'
 DATA = Path(os.environ.get("GUIDEVAULT_DATA", "/data"))
 def read(p):
     return json.loads(p.read_text(encoding='utf-8-sig'))
@@ -2360,6 +2360,160 @@ def targeted_toc_recovery(a,out,baseline):
     return finish('not_recovered')
 
 
+def visual_toc_candidates(pages):
+    """Diversify early-page candidates even when OCR misses all headings."""
+    ranked=toc_recovery_candidates(pages)
+    eligible={p['page'] for p in pages if p['page']>1 and not strong_promotion(p)}
+    # Reserve a slot for a conventional early contents page rather than using
+    # only OCR-derived rankings (which can favour dense non-contents pages).
+    early=next((n for n in (3,4,2,5,6) if n in eligible and n not in ranked[:2]),None)
+    return list(dict.fromkeys([*ranked[:2], *([early] if early is not None else []), *ranked]))[:3]
+
+
+def visual_toc_lines(result, target, crop=None):
+    """Project independently recognized image regions into index coordinates."""
+    import math
+    w,h=result.get('width',0),result.get('height',0)
+    if not all(isinstance(v,(int,float)) and math.isfinite(v) and v>0 for v in (w,h,*target[:2])):return []
+    x0,y0,x1,y1=crop or (0,0,target[0],target[1]);lines=[]
+    for r in result.get('regions',[])[:800]:
+        if not isinstance(r,dict):continue
+        t=r.get('text','');box=[r.get(k) for k in ('x','y','width','height')]
+        if not isinstance(t,str) or not t.strip() or not all(isinstance(v,(int,float)) and math.isfinite(v) for v in box):continue
+        x,y,rw,rh=box
+        if rw<=0 or rh<=0:continue
+        l=max(0,min(w,x));rgt=max(0,min(w,x+rw));top=max(0,min(h,y));bottom=max(0,min(h,y+rh))
+        if rgt<=l or bottom<=top:continue
+        lines.append([t.strip()[:500],round(x0+l*(x1-x0)/w),round(y0+top*(y1-y0)/h),max(1,round((rgt-l)*(x1-x0)/w)),max(1,round((bottom-top)*(y1-y0)/h))])
+    return sorted(lines,key=lambda r:(r[2],r[1]))
+
+
+def visual_contents(pages, recovered, label, year, total):
+    """Validate independent visual layout, not a catalog-driven guess at a TOC."""
+    by={r['page']:r['lines'] for r in recovered if r.get('lines')}
+    accepted=[]
+    for p in pages:
+        n=p['page']
+        if n not in by or strong_promotion(p):continue
+        # Do not mix contaminated whole-line OCR and independent geometry.
+        q=dict(p,layout_lines=by[n],cached_vision_lines=[],text='\n'.join(r[0] for r in by[n]))
+        if strong_promotion(q):continue
+        if not explicit_contents_heading(q):
+            # Without an explicit marker require multiple distinct editorial
+            # sections plus the existing parser's structural validation.
+            roles={role for _,role,_ in contents_groups(q,'layout_lines') if role not in ('reference','editorial','coverdisk')}
+            if len(roles)<2:continue
+        candidates=[q if z['page']==n else z for z in pages]
+        rows=[r for r in printed_contents(candidates,label,year,total) if r['contents_digital_page']==n]
+        distinct={r['printed_start'] for r in rows if r.get('printed_start') is not None}
+        if len(distinct)<(2 if explicit_contents_heading(q) else 4):continue
+        for r in rows:
+            r['recovery_engine']='Florence-2 regional OCR';r['source']='visual_toc_regions'
+        accepted.extend(rows)
+    return accepted
+
+
+def targeted_visual_toc(a,out,baseline):
+    """Offline visual TOC discovery, with the same outer cancellation watchdog.
+
+    One model process, at most three pages plus two optional column crops;
+    results are validated and checkpointed one at a time. No index writes.
+    """
+    import subprocess, selectors
+    pages=read(out/'magazine-evidence.json')['source_pages'];by={p['page']:p for p in pages}
+    candidates=visual_toc_candidates(pages);dest=out/'visual-toc.json'
+    report=dict(source_fingerprint=baseline['source_fingerprint'],engine='Florence-2 regional OCR',status='starting',candidates=candidates,attempts=[],pages=[])
+    def finish(status):
+        report['status']=status;save(dest,report)
+        print(f"Visual TOC discovery: {status}; {len(report['attempts'])} image regions attempted.",flush=True)
+        return status=='recovered'
+    stop=min(a.deadline-18,time.monotonic()+45)
+    if not candidates:return finish('no_candidates')
+    if stop-time.monotonic()<12:return finish('insufficient_budget')
+    script=Path(__file__).with_name('cover_ocr.py')
+    if not script.is_file():return finish('runtime_unavailable')
+    try:
+        get,close=source_reader(a.source,baseline['total_pages'])
+        with tempfile.TemporaryDirectory(prefix='gv-visual-toc-') as tmp:
+            plans=[];files=[]
+            def add(im,n,target,box,kind):
+                im.thumbnail((1800,1800));path=Path(tmp)/f'{len(files):02d}.png';im.save(path)
+                files.append(str(path));plans.append(dict(page=n,target=target,box=box,kind=kind))
+            first=None
+            try:
+                for n in candidates:
+                    if stop-time.monotonic()<10:break
+                    p=by[n];im,_=get(n);size=p.get('layout_size') or list(im.size)
+                    if len(size)<2 or not all(isinstance(v,(int,float)) and v>0 for v in size[:2]):size=list(im.size)
+                    target=list(size[:2])
+                    if abs((im.width/im.height)/(target[0]/target[1])-1)>.06:
+                        report['attempts'].append(dict(page=n,status='geometry_mismatch'));continue
+                    if first is None:first=(im.copy(),n,target)
+                    add(im,n,target,None,'full_page')
+                if first and stop-time.monotonic()>=10:
+                    im,n,target=first;w,h=im.size
+                    for left,right in ((0,.55),(.45,1)):
+                        add(im.crop((round(w*left),0,round(w*right),h)),n,target,(target[0]*left,0,target[0]*right,target[1]),'column_crop')
+            finally:close()
+            if not files:return finish('no_safe_images')
+            report['planned']=len(files);save(dest,report)
+            env=dict(os.environ,HF_HUB_OFFLINE='1',TRANSFORMERS_OFFLINE='1')
+            print(f'Visual TOC discovery: {len(files)} candidate image regions; Florence-2 starting',flush=True)
+            print(f'0/{len(files)} page {plans[0]["page"]}: visual TOC discovery starting',flush=True)
+            crops=defaultdict(list);seen=set();found=False;timed_out=False;buffer=b''
+            def consume(line):
+                nonlocal found
+                try:
+                    row=json.loads(line);j=row['index'];result=row['result']
+                    if type(j)!=int or not 0<=j<len(plans) or j in seen or not isinstance(result,dict):return
+                    seen.add(j);plan=plans[j];n=plan['page'];lines=visual_toc_lines(result,plan['target'],plan['box'])
+                    print(f'{len(seen)}/{len(files)} page {n}: visual TOC discovery',flush=True)
+                    report['attempts'].append(dict(page=n,kind=plan['kind'],lines=len(lines),truncated=bool(result.get('truncated')),status='error' if result.get('error') else 'read',error=str(result.get('error',''))[:250]))
+                    if plan['kind']=='column_crop':
+                        crops[n].append(lines)
+                        if len(crops[n])<2:save(dest,report);return
+                        # Deduplicate overlapping crop readings without joining neighbouring columns.
+                        merged=[]
+                        for r in sorted([z for group in crops[n] for z in group],key=lambda r:(r[2],r[1])):
+                            if any(tokens(r[0])==tokens(q[0]) and abs(r[1]-q[1])<max(r[3],q[3])*.3 and abs(r[2]-q[2])<max(r[4],q[4])*.6 for q in merged):continue
+                            merged.append(r)
+                        lines=merged
+                    candidate=[dict(page=n,lines=lines)]
+                    if visual_contents(pages,candidate,baseline['label'],baseline.get('issue_year'),baseline['total_pages']):
+                        report['pages']=candidate;found=True
+                    save(dest,report)
+                    print(f'Visual TOC discovery: page {n} ({plan["kind"]}), {len(lines)} text regions',flush=True)
+                except (ValueError,KeyError,TypeError):pass
+            with tempfile.TemporaryFile() as err:
+                proc=subprocess.Popen([sys.executable,str(script),'--stream-batch',*files],stdout=subprocess.PIPE,stderr=err,env=env)
+                try:
+                    with selectors.DefaultSelector() as sel:
+                        sel.register(proc.stdout,selectors.EVENT_READ)
+                        while not found:
+                            remaining=stop-time.monotonic()
+                            if remaining<=0:timed_out=True;break
+                            if not sel.select(timeout=min(.5,remaining)):continue
+                            chunk=os.read(proc.stdout.fileno(),65536)
+                            if not chunk:break
+                            buffer+=chunk
+                            while b'\n' in buffer and not found:
+                                line,buffer=buffer.split(b'\n',1);consume(line)
+                    if buffer and not timed_out and not found:consume(buffer)
+                    if not timed_out and not found:
+                        try:proc.wait(timeout=max(.01,stop-time.monotonic()))
+                        except subprocess.TimeoutExpired:timed_out=True
+                finally:
+                    if proc.poll() is None:proc.kill()
+                    proc.wait();proc.stdout.close()
+                if found:return finish('recovered')
+                if timed_out:return finish('budget_reached')
+                if proc.returncode or (report['attempts'] and all(r['status']!='read' for r in report['attempts'])):
+                    err.seek(0,os.SEEK_END);err.seek(max(0,err.tell()-1500));report['error']=err.read().decode('utf-8',errors='replace')[-500:];return finish('runtime_error')
+            return finish('not_recovered')
+    except (OSError,ValueError,subprocess.SubprocessError) as exc:
+        report['error']=str(exc)[:500];return finish('runtime_error')
+
+
 def article_crop_plan(report, indexed, pages, profile_pages=()):
     """Select bounded, low-density article regions; never use a whole page as evidence."""
     by_page=defaultdict(list)
@@ -2648,6 +2802,9 @@ def unified_review(out, document_key=None, catalog_path=None):
     contexts={n:directory_context(p,indexed_by_page[n],page_context(p,title_counts[n])) for n,p in page_map.items()}
     contents=printed_contents(list(page_map.values()),base['label'],base.get('issue_year'),total)
     toc_recovery=optional('toc-recovery.json') or {}
+    visual_toc=optional('visual-toc.json') or {}
+    if not contents and visual_toc.get('status')=='recovered' and visual_toc.get('pages'):
+        contents=visual_contents(list(page_map.values()),visual_toc['pages'],base['label'],base.get('issue_year'),total)
     if not contents and toc_recovery.get('status')=='recovered' and toc_recovery.get('pages'):
         contents=contents_with_recovery(list(page_map.values()),toc_recovery['pages'],base['label'],base.get('issue_year'),total)
     for n in {r['contents_digital_page'] for r in contents}:
@@ -3119,6 +3276,7 @@ def unified_review(out, document_key=None, catalog_path=None):
             'visual_resolution_status':raw.get('resolution_status','not_requested'),'games':ordered,'unresolved_evidence':unresolved,'navigation_leads':navigation,
             'printed_contents':contents,
             'toc_recovery':{k:v for k,v in toc_recovery.items() if k!='pages'},
+            'visual_toc':{k:v for k,v in visual_toc.items() if k!='pages'},
             'suppressed_evidence':suppressed,'overview_discovery':overview_discovery(ordered,unresolved,issue_scope or inferred_platform,contents),
             'article_vision':{k:v for k,v in article_vision.items() if k not in ('records','attempts')},'engine_revision':REV,'inferred_platform_scope':inferred_platform,'inferred_platform_evidence':inferred_scope,'page_contexts':[{ 'digital_page':n,**c} for n,c in sorted(contexts.items()) if c['kind']!='unclassified'],
             'summary':{'region_review_observations':len(regions),'suppressed_evidence':len(suppressed),'distinct_game_review_rows':len(ordered),'platform_supported_review':sum(g['confidence']=='platform_supported_review' for g in ordered),
@@ -3192,6 +3350,15 @@ def entry():
     a.catalog=b.catalog
     a.cached_only=bool(a.reuse_report and not a.retry_rails)
     a.visual_deadline=a.deadline-5
+    # Locate the TOC before the potentially lengthy profile/rail inference.
+    # A missing contents page is a higher-priority discovery failure.
+    if a.source and not a.reuse_report:
+        baseline=unified_review(out,key,b.catalog)
+        if baseline.get('complete_index_discovery') and not baseline.get('printed_contents'):
+            targeted_visual_toc(a,out,baseline)
+            baseline=unified_review(out,key,b.catalog)
+            if not baseline.get('printed_contents'):
+                targeted_toc_recovery(a,out,baseline)
     if a.year is None:
         print('Profile visual stage skipped: issue year unknown.',flush=True)
     elif profiles.get('unresolved_profiles') and time.monotonic()<a.visual_deadline:
@@ -3200,9 +3367,6 @@ def entry():
     else:
         print('Profile visual stage skipped: no unresolved profile regions or insufficient budget.',flush=True)
     baseline=unified_review(out,key,b.catalog)
-    if a.source and not a.reuse_report and baseline.get('complete_index_discovery') and not baseline.get('printed_contents'):
-        targeted_toc_recovery(a,out,baseline)
-        baseline=unified_review(out,key,b.catalog)
     if a.source and not a.reuse_report and a.year is not None and baseline.get('complete_index_discovery'):
         targeted_article_vision(a,out,baseline)
         article=read(out/'article-vision.json')
