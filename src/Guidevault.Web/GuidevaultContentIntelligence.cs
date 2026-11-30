@@ -155,6 +155,9 @@ internal static class GuidevaultContentIntelligence
             "--catalog", catalogPath, "--output", run, "--budget-seconds", analysisBudgetSeconds.ToString(CultureInfo.InvariantCulture) }) process.StartInfo.ArgumentList.Add(arg);
         if (visual) foreach (var arg in new[] { "--visual", "--source", item.Path }) process.StartInfo.ArgumentList.Add(arg);
         process.StartInfo.Environment["GUIDEVAULT_DATA"] = root;
+        if (!string.IsNullOrWhiteSpace(item.PrimarySystem) &&
+            !System.Text.RegularExpressions.Regex.IsMatch(item.PlatformFocus ?? "", @"multi[ -]?platform", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+            process.StartInfo.Environment["GUIDEVAULT_PUBLICATION_PLATFORM"] = item.PrimarySystem;
         process.StartInfo.Environment["HF_HUB_OFFLINE"] = "1";
         process.StartInfo.Environment["OMP_THREAD_LIMIT"] = "2";
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);

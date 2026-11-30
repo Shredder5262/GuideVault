@@ -18934,7 +18934,7 @@ function gvAttachContentIntelligence(dialog, session, item) {
         const line=node(tag,null,'gv-ci-contents-row'+(child?' gv-ci-contents-child':''));
         Object.assign(line.style,{gridTemplateColumns:'minmax(0,1fr) auto',alignItems:'start',gap:'12px'});
         const title=node('div');Object.assign(title.style,{display:'grid',gap:'8px',minWidth:'0'});
-        title.append(node('strong',r.heading));
+        title.append(node('strong',r.heading_unverified?'Title needs OCR review':r.heading));
         if(tag!=='summary'){
           const games=node('div');Object.assign(games.style,{display:'flex',flexWrap:'wrap',gap:'6px'});
           for(const id of r.related_review_game_ids||[]){const game=activeGames.find(g=>g.game_id===id);if(!game)continue;const link=node('button',game.title,'ghost');link.type='button';link.title=[game.platform,game.magazine_role==='featured'?'Featured game':game.magazine_role==='mentioned'?'Mentioned game':''].filter(Boolean).join(' · ');link.addEventListener('click',()=>{view='games';search.value=game.title;render();});games.append(link);}
@@ -18956,6 +18956,7 @@ function gvAttachContentIntelligence(dialog, session, item) {
           const detail=node('div');Object.assign(detail.style,{display:'grid',gap:'6px',overflowWrap:'anywhere'});
           if(r.printed_start!=null)detail.append(node('small','Printed page: '+r.printed_start));else detail.append(node('small','Printed page not recovered'));
           const source=node('div');source.append(node('span','Contents source: '),pageLink(r.contents_digital_page));detail.append(source);
+          if(r.heading_unverified||r.original_heading_ocr)detail.append(node('small','OCR reading: '+(r.original_heading_ocr||r.heading),'sub'));
           if(r.description_text)detail.append(node('small',r.description_text,'sub'));
           evidence.append(detail);title.append(evidence);
         }

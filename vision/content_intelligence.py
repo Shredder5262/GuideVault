@@ -3,7 +3,7 @@
 import argparse, json, os, re, sys, time, tempfile, unicodedata, statistics
 from collections import Counter, defaultdict
 from pathlib import Path
-REV = 'content-intelligence-v7.0-editorial-structure'
+REV = 'content-intelligence-v7.1-numbered-contents'
 DATA = Path(os.environ.get("GUIDEVAULT_DATA", "/data"))
 def read(p):
     return json.loads(p.read_text(encoding='utf-8-sig'))
@@ -460,6 +460,7 @@ PLATFORM_HEADINGS={
     'turhogratx 16':'NEC TurboGrafx-16','game boy':'Nintendo Game Boy',
     'super nintendo':'Super Nintendo Entertainment System','snes':'Super Nintendo Entertainment System',
     'game gear':'Sega Game Gear','arcade':'Arcade','atari 2600':'Atari 2600',
+    'sega saturn':'Sega Saturn','saturn':'Sega Saturn','sony playstation':'Sony Playstation','playstation':'Sony Playstation',
 }
 
 def platform_key(p):
@@ -950,6 +951,104 @@ def mixed_contents_entries(p, total):
     return found
 
 
+def aligned_numbered_contents(p,total):
+    """Recover a repeated left-title/right-folio list with damaged dotted leaders.
+
+    Category spelling repair is confined to a validated geometric list. Never
+    fuzzy-match a damaged game title or interpret an ordinary paragraph as one.
+    """
+    from difflib import SequenceMatcher
+    if not 2<=p['page']<=12:return []
+    size=p.get('layout_size') or []
+    if len(size)<2 or not all(isinstance(v,(int,float)) and v>0 for v in size[:2]):return []
+    width,height=size[:2]
+    if re.search(r'(?i)\b(?:order now|order yours|mail order|credit card number|postage and handling|call toll free|available at participating retailers)\b',p.get('text','')):return []
+    names={'previews':'Game preview','reviews':'Game review','regulars':'department','features':'Game feature / article','strategies':'Strategy guide','walkthroughs':'Walkthrough','departments':'department'}
+    best=[]
+    for source in ('layout_lines','cached_vision_lines'):
+        rows=sorted((r for r in p.get(source,[]) if coords(r) and .06*height<r[2]<.97*height),key=lambda r:r[2])
+        numbered=[]
+        for r in rows:
+            m=re.search(r'(?<![0-9])\s+(\d{1,3})\s*[|\]]?$',r[0])
+            if m and p['page']<int(m[1])<=total*2+8 and re.search(r'[A-Za-z]{3}',r[0][:m.start()]):numbered.append((r,int(m[1])))
+        if not 8<=len(numbered)<=120:continue
+        for seed,_ in numbered:
+            lane=[(r,n) for r,n in numbered if abs(r[1]-seed[1])<=width*.035 and abs(r[1]+r[3]-seed[1]-seed[3])<=width*.05 and .5*seed[4]<=r[4]<=1.8*seed[4]]
+            if len({n for _,n in lane})<8:continue
+            y0,y1=lane[0][0][2],lane[-1][0][2]
+            if y1-y0<height*.20:continue
+            # Repeated dot leaders are independent evidence of navigation, not a price list.
+            if sum(bool(re.search(r'(?:[.·…]\s*){3,}',r[0])) for r,_ in lane)<5:continue
+            groups=[]
+            for r in rows:
+                if not y0-height*.08<=r[2]<=y1 or abs(r[1]-seed[1])>width*.035 or r[3]>seed[3]*.75:continue
+                k=''.join(tokens(r[0]));scores=sorted(((SequenceMatcher(None,k,n).ratio(),n) for n in names),reverse=True)
+                if scores[0][0]>=.76 and scores[0][0]-scores[1][0]>=.045:
+                    groups.append((r,scores[0][1]))
+            if len({n for _,n in groups})<2:continue
+            if sum(any(q[2]<r[2] for q,_ in groups) for r,_ in lane)<8:continue
+            result=[]
+            for r,name in groups:
+                heading=name.title();gid=f'{p["page"]}:{name}'
+                result.append(dict(heading=heading,printed_start=None,contents_digital_page=p['page'],source=source,box=list(r[1:5]),locator_evidence=[r[0]],layout_method='aligned_numbered_category',section_role='category',section_id=gid,coverage_role=names[name],section_platform_hint=None,numbered_structure=True))
+            for r,n in lane:
+                parents=[(q,name) for q,name in groups if q[2]<r[2]]
+                if not parents:continue
+                _,name=parents[-1]; raw=re.sub(r'\s+\d{1,3}\s*[|\]]?$','',r[0]).strip()
+                leader=re.search(r'(?:[.·…]\s*){2,}',raw)
+                # A clean dotted prefix may contain a full title. If dots are
+                # badly corrupted, keep the reading as unverified evidence only.
+                clean=bool(leader)
+                title=raw[:leader.start()].strip(' .:;–—-') if clean else raw
+                if clean:title=re.split(r'\s+[*•©®™]+[. ]*',title,maxsplit=1)[0].strip()
+                # A suffix of OCR junk before a leader is not a confident title.
+                if len(tokens(title))>12 or re.search(r"[^\w\s&\-:’'.,!?/()]",title):clean=False
+                role=names[name]; section='department' if role=='department' else 'article'
+                guide=re.fullmatch(r'(?i)(.+?)\s+(?:guide|walkthrough|strategy guide)',title) if clean and role=='department' else None
+                if guide:role='Strategy guide';section='article'
+                result.append(dict(heading=title or raw,printed_start=n,contents_digital_page=p['page'],source=source,box=list(r[1:5]),locator_evidence=[r[0]],layout_method='aligned_numbered_row',section_role=section,parent_section_id=f'{p["page"]}:{name}',parent_heading=name.title(),coverage_role=role,section_platform_hint=None,numbered_structure=True,heading_unverified=not clean,**({'game_title_hint':guide[1]} if guide else {})))
+            # Keep rows whose page number was unreadable, but never invent a locator.
+            numbered_boxes={tuple(r[1:5]) for r,_ in lane}
+            group_boxes={tuple(r[1:5]) for r,_ in groups}
+            for r in rows:
+                if tuple(r[1:5]) in numbered_boxes|group_boxes or not y0<=r[2]<=y1+seed[4]*2:continue
+                if abs(r[1]-seed[1])>width*.035 or abs(r[1]+r[3]-seed[1]-seed[3])>width*.065:continue
+                if not .5*seed[4]<=r[4]<=1.8*seed[4]:continue
+                parents=[(q,name) for q,name in groups if q[2]<r[2]]
+                if not parents:continue
+                _,name=parents[-1]; leader=re.search(r'(?:[.·…]\s*){2,}',r[0]); title=r[0][:leader.start()].strip() if leader else r[0]
+                if not re.search(r'[A-Za-z]{3}',title):continue
+                result.append(dict(heading=title,printed_start=None,contents_digital_page=p['page'],source=source,box=list(r[1:5]),locator_evidence=[r[0]],layout_method='aligned_numbered_row_missing_folio',section_role='department' if names[name]=='department' else 'article',parent_section_id=f'{p["page"]}:{name}',parent_heading=name.title(),coverage_role=names[name],section_platform_hint=None,numbered_structure=True,heading_unverified=not bool(leader)))
+            if len(result)>len(best):best=result
+    return best
+
+
+def corroborate_numbered_offsets(rows,pages,total):
+    """Infer a bounded printed/digital offset from independent full-title hits."""
+    if not any(r.get('numbered_structure') for r in rows):return
+    body={p['page']:' '.join(tokens(p.get('text',''))) for p in pages if not strong_promotion(p)}
+    offsets=defaultdict(list)
+    for r in rows:
+        n=r.get('printed_start');key=' '.join(tokens(r.get('game_title_hint') or r['heading']))
+        if not r.get('numbered_structure') or r.get('heading_unverified') or r.get('section_role')!='article' or not n or len(tokens(key))<2:continue
+        hits=[d for d in range(max(r['contents_digital_page']+1,n-3),min(total,n+3)+1) if re.search(r'(?<!\w)'+re.escape(key)+r'(?!\w)',body.get(d,''))]
+        if hits:offsets[min(hits)-n].append((n,min(hits)))
+    if not offsets:return
+    off,support=max(offsets.items(),key=lambda x:len(x[1]))
+    if len(support)<5 or len(support)<.75*sum(map(len,offsets.values())):return
+    lo,hi=min(n for n,d in support),max(n for n,d in support)
+    for r in rows:
+        n=r.get('printed_start')
+        if not r.get('numbered_structure') or not n or r['digital_start'].get('digital') is not None or not lo<=n<=hi+4:continue
+        d=n+off
+        if not r['contents_digital_page']<d<=total:continue
+        # A small extension beyond the last anchor requires its own title evidence.
+        if n>hi:
+            key=' '.join(tokens(r.get('game_title_hint') or r['heading']))
+            if r.get('heading_unverified') or not any(re.search(r'(?<!\w)'+re.escape(key)+r'(?!\w)',body.get(q,'')) for q in (d,d+1)):continue
+        r['digital_start']={'digital':d,'method':'corroborated_toc_title_offset','support':[{'printed':a,'digital':b} for a,b in support]}
+
+
 def printed_contents(pages, label, year, total):
     """Contents-only navigation, independent of catalog/game matching.
     Retain printed locators and source pages even if destination cannot be mapped.
@@ -1027,6 +1126,7 @@ def printed_contents(pages, label, year, total):
     for p in pages:
         if p['page']==1 or (p['page']>12 and not explicit_contents_heading(p)) or strong_promotion(p):continue
         digest=editorial_digest_entries(p)
+        numbered=aligned_numbered_contents(p,total)
         rows=[]; profiles={source:toc_layout_profile(p,source) for source in ('layout_lines','cached_vision_lines')}
         page_profile=max(profiles.values(),key=lambda z:z.get('score',0))
         for source in ('layout_lines','cached_vision_lines'):
@@ -1065,7 +1165,9 @@ def printed_contents(pages, label, year, total):
         editorial_groups={role for source in ('layout_lines','cached_vision_lines') for _,role,_ in contents_groups(p,source) if role not in ('reference','editorial','coverdisk')}
         structured=not explicit_directory and len(editorial_groups)>=2 and len(locators)>=4 and (display_count>=2 or leading_count>=3)
         mixed=mixed_contents_entries(p,total)
-        if mixed and (not explicit or len(locators)<=len([r for r in mixed if r['printed_start'] is not None]) and len(mixed)>len(entries)):
+        if numbered and not explicit and not digest and len(numbered)>len(mixed):
+            detected.extend(numbered);prior=p['page']
+        elif mixed and (not explicit or len(locators)<=len([r for r in mixed if r['printed_start'] is not None]) and len(mixed)>len(entries)):
             detected.extend(mixed);prior=p['page']
         elif len(locators)>=2 and (explicit or structured or (imprint and len(locators)>=4 and (display_count>=3 or leading_count>=4)) or continuation):
             detected.extend(entries);prior=p['page']
@@ -1123,8 +1225,9 @@ def printed_contents(pages, label, year, total):
                     mapping={'digital':d,'method':'corroborated_offset_adjacent_title','support':support+[{'digital':q['page'],'title_evidence':r['heading']} for q in nearby]}
         if mapping['digital'] is not None and not 1<=mapping['digital']<=total:mapping={'digital':None,'method':'unresolved','support':[]}
         out.append({**r,'digital_start':mapping})
-    recovered=[r for r in out if r.get('mixed_row_recovery') or r.get('unnumbered_summary')]
-    normal=[r for r in out if not (r.get('mixed_row_recovery') or r.get('unnumbered_summary'))]
+    corroborate_numbered_offsets(out,pages,total)
+    recovered=[r for r in out if r.get('mixed_row_recovery') or r.get('unnumbered_summary') or r.get('numbered_structure')]
+    normal=[r for r in out if not (r.get('mixed_row_recovery') or r.get('unnumbered_summary') or r.get('numbered_structure'))]
     result=sorted([*contents_hierarchy(normal,pages),*recovered],key=lambda r:(r['contents_digital_page'],r['box'][1],r['box'][0])) if recovered else contents_hierarchy(normal,pages)
     for entry in result:
         if entry.get('printed_start') and not entry.get('section_role'):
@@ -1442,7 +1545,7 @@ def discovery_main():
             if len(done)%10==0 or len(done)==len(pages): print(f'{len(done)}/{len(pages)} pages scanned; {len(hits)} unverified title/page candidates',flush=True)
     except TimeoutError as e: stop=str(e)
     except KeyboardInterrupt: stop='user_cancelled'
-    report={'revision':REV,'label':label,'source_fingerprint':manifest['fingerprint'],'catalog_entries':len(rows),'unique_catalog_titles':unique,'total_pages':len(pages),'scanned_pages':done,'unscanned_pages':[p['page'] for p in pages if p['page'] not in done],'complete_discovery':len(done)==len(pages),'stop_reason':stop,'seconds':round(time.monotonic()-start,2),'candidate_count':len(hits),'candidates':hits,'suppressed_evidence':suppressed,'records':[],'note':'Exact normalized token matches and conservative heading aliases are unverified mentions, not articles or confirmed game links. Platform lists are catalog possibilities, not printed evidence. No metadata changed. No AI invoked.'}
+    report={'revision':REV,'label':label,'source_fingerprint':manifest['fingerprint'],'publication_platform_hint':os.environ.get('GUIDEVAULT_PUBLICATION_PLATFORM',''),'catalog_entries':len(rows),'unique_catalog_titles':unique,'total_pages':len(pages),'scanned_pages':done,'unscanned_pages':[p['page'] for p in pages if p['page'] not in done],'complete_discovery':len(done)==len(pages),'stop_reason':stop,'seconds':round(time.monotonic()-start,2),'candidate_count':len(hits),'candidates':hits,'suppressed_evidence':suppressed,'records':[],'note':'Exact normalized token matches and conservative heading aliases are unverified mentions, not articles or confirmed game links. Platform lists are catalog possibilities, not printed evidence. No metadata changed. No AI invoked.'}
     try:
         ranked,tiers,toc=refine(hits,pages,deadline)
         year=a.issue_year if a.issue_year is not None else issue_year(label)
@@ -2290,6 +2393,7 @@ def toc_department_names(contents):
     for row in contents:
         heading=row.get('heading','').strip()
         role=row.get('section_role')
+        if row.get('numbered_structure') and row.get('parent_section_id'):continue
         # Parent categories and explicitly named departments are eligible;
         # a top-level numbered review/preview/tips block is also a department.
         if not heading or not (role in ('category','department','reference') or row.get('department_heading') or
@@ -2899,6 +3003,8 @@ def unified_review(out, document_key=None, catalog_path=None):
                     scope_evidence.append({'platform':platform,'digital_page':p['page'],'source':source,'quote':m.group()})
     scope_platforms={r['platform'] for r in scope_evidence}
     issue_scope=next(iter(scope_platforms)) if len(scope_platforms)==1 else None
+    metadata_platform=base.get('publication_platform_hint','')
+    if not isinstance(metadata_platform,str) or not metadata_platform.strip() or re.search(r'(?i)multi[ -]?platform|unknown|various',metadata_platform):metadata_platform=None
     games={}; unresolved=[]; consumed=set(); navigation=[]
     page_map={p['page']:p for p in page_evidence.get('source_pages',[])}
     genre_context=base['label']+' '+ ' '.join(p.get('text','') for n,p in page_map.items() if n<=3)
@@ -3129,6 +3235,8 @@ def unified_review(out, document_key=None, catalog_path=None):
                     selected=None; probable=False; kind='Game heading reference' if full_heading else 'Brief Mention'
                     evidence['identity_method']=None
                     evidence['editorial_gate']='Insufficient exact heading or bounded editorial evidence'
+        if metadata_platform and not issue_scope and not local_platform and not selected and not full_heading and not r.get('heading_evidence') and not any(platform_key(c.get('platform',''))==platform_key(metadata_platform) for c in candidates):
+            suppressed.append({'reason':'unanchored_cross_platform_mention','digital_page':r['page'],'source_ref':{'file':'review-queue.json','record_index':i},'printed_title':title,'evidence':evidence});continue
         if pc['kind'] in ('cover','checklist','contents','scoreboard','directory'):
             # These references never create a game lead. Link to an existing lead
             # only when the same full title resolves to one compatible ID.
@@ -3205,12 +3313,36 @@ def unified_review(out, document_key=None, catalog_path=None):
     for i,r in enumerate(contents):
         r['game_mentions']=[]; r['related_review_game_ids']=[]
         if r.get('unnumbered_summary'):continue
+        if r.get('numbered_structure') and (r.get('section_role')!='article' or re.fullmatch(r'(?i)(?:reviews?|previews?|features?)\s+(?:intro|introduction|index)',r['heading'])):continue
         start=r.get('digital_start',{}).get('digital')
         page_platform=None;page_platform_evidence=[]
         if start and not r.get('section_platform_hint') and page_map.get(start):
             page_platform,page_platform_evidence=page_platform_hint(page_map[start])
-        inherited_platform=r.get('section_platform_hint') or page_platform or issue_scope
-        title,platform,candidates=contents_game_candidates(r['heading'],exact,aliases,subtitle_aliases,base.get('issue_year'),inherited_platform)
+        inherited_platform=r.get('section_platform_hint') or page_platform or issue_scope or metadata_platform
+        lookup_heading=r.get('game_title_hint') or r['heading']
+        # Repair only very constrained OCR variants with independent article text.
+        # Never shorten an unknown sequel or replace a garbled title wholesale.
+        if r.get('numbered_structure') and start and inherited_platform:
+            local=' '.join(tokens(' '.join(page_map[n].get('text','') for n in (start,start+1) if n in page_map and contexts.get(n,{}).get('kind')!='advertisement')))
+            key=' '.join(tokens(lookup_heading)); variants=set()
+            if ' and ' in key:variants.add(key.replace(' and ',' '))
+            if len(key.split())>=2 and key.endswith('s') and len(key.split()[-1])>=5:variants.add(key[:-1])
+            if r.get('heading_unverified'):
+                prefix=re.match(r'^(.{4,70}?):\s',lookup_heading)
+                variants={' '.join(tokens(prefix[1]))} if prefix else set()
+            repaired={}
+            for variant in variants:
+                # Conjunction variant can be corroborated by the printed wording
+                # or the normalized catalog title. Plural repair requires exact body wording.
+                if not (re.search(r'(?<!\w)'+re.escape(variant)+r'(?!\w)',local) or (' and ' in key and variant==key.replace(' and ',' ') and re.search(r'(?<!\w)'+re.escape(key)+r'(?!\w)',local))):continue
+                for g in exact.get(variant,[]):
+                    if platform_key(g['platform'])==platform_key(inherited_platform) and eligible(dict(g,chronology=chronology(g,base.get('issue_year')))):repaired[g['id']]=g
+            # Preserve a valid original exact identity rather than 'correcting' it.
+            original=any(platform_key(g['platform'])==platform_key(inherited_platform) for g in exact.get(key,[]))
+            if not original and len(repaired)==1:
+                g=next(iter(repaired.values()));r['original_heading_ocr']=r['heading'];r['heading']=g['title'];r['heading_unverified']=False;r['title_recovery']='catalog_variant_corroborated_on_article';lookup_heading=g['title']
+        if r.get('numbered_structure') and r.get('heading_unverified'):continue
+        title,platform,candidates=contents_game_candidates(lookup_heading,exact,aliases,subtitle_aliases,base.get('issue_year'),inherited_platform)
         if not platform:
             if r.get('section_role')!='article' or r.get('coverage_role') in ('coverdisk','editorial','department'):continue
             title=r['heading']; keys=contents_title_keys(title); raw_candidates={}
@@ -3239,8 +3371,9 @@ def unified_review(out, document_key=None, catalog_path=None):
         explicit_platform=PLATFORM_HEADINGS.get(' '.join(tokens(explicit_match[1]))) if explicit_match else None
         scope_conflict=bool((explicit_platform and r.get('section_platform_hint') and platform_key(explicit_platform)!=platform_key(r['section_platform_hint'])) or (page_platform and r.get('section_platform_hint') and platform_key(page_platform)!=platform_key(r['section_platform_hint'])) or (explicit_platform and page_platform and platform_key(explicit_platform)!=platform_key(page_platform)))
         r['platform_scope_conflict']=scope_conflict
-        r['platform_scope_source']='printed_heading' if explicit_platform else 'parent_section' if r.get('section_platform_hint') else 'article_page' if page_platform else 'issue_editorial' if issue_scope else None
+        r['platform_scope_source']='printed_heading' if explicit_platform else 'parent_section' if r.get('section_platform_hint') else 'article_page' if page_platform else 'issue_editorial' if issue_scope else 'library_metadata' if metadata_platform else None
         chosen=choose_contents_game(viable,corroborated,platform,subtitle_candidate,scope_conflict)
+        if r.get('numbered_structure') and subtitle_candidate:chosen=None
         r['related_review_game_ids']=[chosen['id']] if chosen else []
         if not chosen and candidates:
             r['match_needs_review']=True
@@ -3265,7 +3398,7 @@ def unified_review(out, document_key=None, catalog_path=None):
         strong_platform_scope=r.get('platform_scope_source') in ('printed_heading','parent_section')
         add('printed-contents.json',i,start,title,r.get('coverage_role') if r.get('coverage_role') in ('Game review','Game preview','Strategy guide','Walkthrough','Game feature / article') else 'Game feature / article (TOC lead)',candidates,chosen,
             'section_inferred_review' if chosen and (subtitle_candidate or not strong_platform_scope) else 'platform_supported_review' if chosen and platform else 'section_inferred_review' if chosen else 'unresolved',
-            {'collection':'printed_contents','identity_method':'platform_qualified_subtitle_root_candidate' if subtitle_candidate else 'explicit_contents_title_and_platform' if strong_platform_scope else 'article_page_platform_context' if platform else 'unique_unqualified_catalog_title' if chosen else 'contents_title_platform_unverified',
+            {'collection':'printed_contents','identity_method':'platform_qualified_subtitle_root_candidate' if subtitle_candidate else 'explicit_contents_title_and_platform' if strong_platform_scope else 'library_metadata_platform_hint' if r.get('platform_scope_source')=='library_metadata' else 'article_page_platform_context' if platform else 'unique_unqualified_catalog_title' if chosen else 'contents_title_platform_unverified',
              'article_platform_hint':platform,'article_platform_evidence':page_platform_evidence,'platform_conflict':scope_conflict,
              'context_compatible_catalog_ids':[c['id'] for c in viable],
              'contents_observations':[r['locator_evidence']], 'contents_digital_page':r['contents_digital_page'],
@@ -3275,6 +3408,7 @@ def unified_review(out, document_key=None, catalog_path=None):
     if mention_trie:
         for r in contents:
             if time.monotonic()>=mention_deadline:break
+            if r.get('numbered_structure'):continue  # exact full-title path owns these rows
             if r.get('unnumbered_summary'):
                 try: matches=digest_article_matches(r,list(page_map.values()),contexts,mention_trie,base.get('issue_year'),mention_deadline)
                 except TimeoutError:break
@@ -3411,7 +3545,7 @@ def unified_review(out, document_key=None, catalog_path=None):
     ordered=sorted(games.values(),key=lambda g:(g['confidence']!='platform_supported_review',g['title'].casefold(),g['platform'],g['game_id']))
     report={'revision':'unified-magazine-review-v1','document_key':key,'source_fingerprint':fp,'label':base['label'],
             'source':raw.get('source'),'issue_year':base.get('issue_year'),'total_pages':total,
-            'issue_platform_scope':issue_scope,'issue_platform_evidence':scope_evidence,
+            'issue_platform_scope':issue_scope,'issue_platform_evidence':scope_evidence,'publication_platform_hint':metadata_platform,
             'complete_index_discovery':base.get('complete_discovery',False),'visual_status':raw.get('status','not_requested'),
             'visual_resolution_status':raw.get('resolution_status','not_requested'),'games':ordered,'unresolved_evidence':unresolved,'navigation_leads':navigation,
             'printed_contents':contents,
