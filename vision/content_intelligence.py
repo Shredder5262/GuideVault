@@ -3,7 +3,7 @@
 import argparse, json, os, re, sys, time, tempfile, unicodedata, statistics
 from collections import Counter, defaultdict
 from pathlib import Path
-REV = 'content-intelligence-v6.1-priority-coverage-evidence'
+REV = 'content-intelligence-v6.2-editorial-relevance'
 DATA = Path(os.environ.get("GUIDEVAULT_DATA", "/data"))
 def read(p):
     return json.loads(p.read_text(encoding='utf-8-sig'))
@@ -132,7 +132,7 @@ def refine(hits, pages, deadline):
     for p in pages:
         if time.monotonic()>=deadline: raise TimeoutError('Budget expired during refinement')
         lines=[r[0] for r in p['layout_lines']+p['cached_vision_lines'] if isinstance(r[0],str)]
-        if any(tokens(x)==['contents'] or tokens(x)==['table','of','contents'] for x in lines): contents.add(p['page'])
+        if explicit_contents_heading(p) and not strong_promotion(p): contents.add(p['page'])
     def line_match(key,line):
         ts=tokens(line); k=key.split()
         if ts==k: return True
@@ -303,12 +303,35 @@ def numeral_hits(p,index,deadline):
                 if ev not in h['evidence']: h['evidence'].append(ev)
     return list(result.values())
 
+def promotion_text(page):
+    # OCR engines can recover different parts of a full-page advertisement.
+    return ' '.join(tokens(' '.join([page.get('text',''), *[r[0] for f in ('layout_lines','cached_vision_lines') for r in page.get(f,[]) if r and isinstance(r[0],str)]])))
+
+
 def strong_promotion(page):
-    text=page['text']
-    # Strong commercial signals; copyright/trademark alone is not sufficient.
+    text=promotion_text(page)
     patterns=[r'\border back issues\b',r'\bcredit card\b',r'\bpostage and handling\b',r'\bcheck or money order\b',r'\bcontest entry form\b',r'\bgrand prize\b',r'\bsubscription(?:s| form)?\b',r'\bsubscribe now\b',r'\b(?:name|city)\s+(?:address|state)\b']
     signals=[pat for pat in patterns if re.search(pat,text,re.I)]
-    return signals if len(signals)>=2 else []
+    if len(signals)>=2: return signals
+    # Manufacturer and retailer ads often have no order form. Require multiple
+    # independent commercial signals, not a single phrase such as Coming Soon.
+    families={
+        'exclusive product slogan':r'\b(?:only (?:on|for|from) the|the hottest (?:video )?games|the ultimate (?:gaming|video game) (?:system|experience))\b',
+        'sales or availability':r'\b(?:sold separately|available (?:now|at participating retailers|at your local)|ask your (?:local )?dealer|visit your (?:local )?retailer|suggested retail price|while supplies last|order now|call toll free)\b',
+        'product library promotion':r'\b(?:largest (?:[0-9]+ bit )?(?:game )?library|(?:game|software) library|the library|coming soon|and more to come)\b',
+        'manufacturer legal notice':r'\b(?:trademarks? of|registered trademarks?|all rights reserved|licensed (?:by|from|to)|copyright)\b',
+        'product marketing':r'\b(?:superior (?:cd |stereo )?(?:graphics|sound)|spectacular (?:cd )?quality|supplement the system|game system of the year|first video games on)\b',
+    }
+    found=[name for name,pattern in families.items() if re.search(pattern,text,re.I)]
+    commercial_anchor=any(name in found for name in ('exclusive product slogan','sales or availability','product marketing'))
+    return found if commercial_anchor and len(found)>=3 else []
+
+
+def explicit_contents_heading(page):
+    lines=[r[0] for f in ('layout_lines','cached_vision_lines') for r in page.get(f,[]) if r and isinstance(r[0],str)]
+    lines+=page.get('text','').splitlines()
+    return any(re.fullmatch(r'(?:table of contents|contents(?: of this issue)?|in this issue|inside this issue|what.?s inside|what is inside|this month.?s contents)', ' '.join(tokens(line))) or (len(tokens(line))<=6 and re.fullmatch(r'.+ contents', ' '.join(tokens(line)))) for line in lines)
+
 
 def alias_hits(p,aliases,deadline):
     hits={}
@@ -763,6 +786,7 @@ def printed_contents(pages, label, year, total):
         w=max(r[1]+r[3] for r in rows); h=max(r[2]+r[4] for r in rows)
         if not w or not h:return []
         result=[]; used=set(); column_bounds=contents_column_model(rows,w)
+        graphic=explicit_contents_heading(p) and strategy=='editorial_graphic'
         gap_ratio=.98 if strategy=='editorial_graphic' else .72 if strategy in ('multi_column','hierarchical') else .88
         baseline_ratio=.95 if strategy=='editorial_graphic' else .70 if strategy in ('multi_column','hierarchical') else .85
         def add(n,t,r,kind,number=None):
@@ -786,8 +810,10 @@ def printed_contents(pages, label, year, total):
             options=[]
             for j,r in enumerate(rows):
                 t,rx,ry,tw,th=r[:5]; gap=max(rx-x-rw,x-rx-tw)
-                if r is n or (len(column_bounds)>1 and contents_column_index(r,column_bounds)!=contents_column_index(n,column_bounds)) or gap< -3 or gap>(column_bounds[contents_column_index(n,column_bounds)][1]-column_bounds[contents_column_index(n,column_bounds)][0])*gap_ratio or abs(ry+th/2-cy)>max(5,min(th,rh)*(baseline_ratio if re.match(r'(?i)p',n[0]) else baseline_ratio*.62)) or not heading(t):continue
-                if re.fullmatch(r'(?i)(?:p(?:age)?\.?\s*)?\d{1,3}',t.strip()) or re.match(r'^\d{1,3}\s+',t) or th<rh*.35 or th>rh*2.5:continue
+                aligned=abs(ry+th/2-cy)<=max(5,min(th,rh)*(baseline_ratio if re.match(r'(?i)p',n[0]) else baseline_ratio*.62))
+                if graphic and min(ry+th,y+rh)>max(ry,y): aligned=True
+                if r is n or (len(column_bounds)>1 and contents_column_index(r,column_bounds)!=contents_column_index(n,column_bounds)) or gap< -3 or gap>(column_bounds[contents_column_index(n,column_bounds)][1]-column_bounds[contents_column_index(n,column_bounds)][0])*gap_ratio or not aligned or not heading(t):continue
+                if re.fullmatch(r'(?i)(?:p(?:age)?\.?\s*)?\d{1,3}',t.strip()) or re.match(r'^\d{1,3}\s+',t) or th<rh*(.20 if graphic else .35) or th>rh*(5 if graphic else 2.5):continue
                 options.append((max(0,gap)+abs(ry+th/2-cy)*3,j,r))
             if not options:continue
             _,j,r=min(options,key=lambda v:v[0]); used.add(j)
@@ -806,7 +832,7 @@ def printed_contents(pages, label, year, total):
         return result
     detected=[]; prior=None
     for p in pages[:min(12,len(pages))]:
-        if p['page']==1:continue
+        if p['page']==1 or strong_promotion(p):continue
         rows=[]; profiles={source:toc_layout_profile(p,source) for source in ('layout_lines','cached_vision_lines')}
         page_profile=max(profiles.values(),key=lambda z:z.get('score',0))
         for source in ('layout_lines','cached_vision_lines'):
@@ -836,12 +862,15 @@ def printed_contents(pages, label, year, total):
         display_count=sum(r['box'][3]>=body_height*1.35 for r in entries if body_height and r['source']=='layout_lines')
         leading_count=sum(r['layout_method']=='leading_locator' or (r['layout_method']=='separate_locator' and isinstance(r['locator_evidence'],list) and any(coords(q) and q[0].strip()==r['locator_evidence'][0].strip() and q[1]<r['box'][0] and abs(q[2]-r['box'][1])<r['box'][3] for q in p.get(r['source'],[]))) for r in entries)
         group_count=max((len(contents_groups(p,source)) for source in ('layout_lines','cached_vision_lines')),default=0)
-        if len(layout)>65 and display_count<3 and group_count<2:continue
-        explicit=any(' '.join(tokens(r[0])) in ('contents','table of contents') or bool(re.search(r'(?i)\bcontents\s*$',r[0]) and len(tokens(r[0]))<=6) for source in ('layout_lines','cached_vision_lines') for r in p.get(source,[]) if coords(r)) or any(re.fullmatch(r'\s*[| ]*(?:table of )?contents[| :]*\s*',t,re.I) for t in p.get('text','').splitlines())
+        explicit=explicit_contents_heading(p)
+        explicit_directory=any(contents_category(q[0])=='reference' for q in layout)
+        if len(layout)>65 and display_count<3 and group_count<2 and (not explicit or explicit_directory):continue
         imprint=bool(re.search(r'(?i)\b(?:ISSN|all rights reserved|published monthly)\b|©',p.get('text','')))
         locators={r['printed_start'] for r in entries}
         continuation=prior is not None and p['page']==prior+1 and len(locators)>=4 and len(locators&{r['printed_start'] for r in detected})<=1
-        if len(locators)>=2 and (explicit or (imprint and len(locators)>=4 and (display_count>=3 or leading_count>=4)) or continuation):
+        editorial_groups={role for source in ('layout_lines','cached_vision_lines') for _,role,_ in contents_groups(p,source) if role not in ('reference','editorial','coverdisk')}
+        structured=not explicit_directory and len(editorial_groups)>=2 and len(locators)>=4 and (display_count>=2 or leading_count>=3)
+        if len(locators)>=2 and (explicit or structured or (imprint and len(locators)>=4 and (display_count>=3 or leading_count>=4)) or continuation):
             detected.extend(entries);prior=p['page']
     if not detected:return []
     # Use existing anchored pagination. Add standalone footer folios only when a
@@ -883,7 +912,11 @@ def printed_contents(pages, label, year, total):
                 mapping={'digital':d,'method':'corroborated_footer_offset','support':[{'printed':a,'digital':b} for a,b in support]}
         if mapping['digital'] is not None and not 1<=mapping['digital']<=total:mapping={'digital':None,'method':'unresolved','support':[]}
         out.append({**r,'digital_start':mapping})
-    return contents_hierarchy(out,pages)
+    result=contents_hierarchy(out,pages)
+    for entry in result:
+        if entry.get('printed_start') and not entry.get('section_role'):
+            entry.update(section_role='article',coverage_role='Game feature / article')
+    return result
 
 
 def section_report(ranked,pages,toc,label,year,deadline):
@@ -1594,9 +1627,10 @@ def page_context(p, title_count=0):
     if p['page']==1: return {'kind':'cover','signals':['first digital page (possible cover)']}
     lines=[r[0] for f in ('layout_lines','cached_vision_lines') for r in p.get(f,[]) if coords(r)]
     text=' '.join(tokens(p.get('text','')+' '+ ' '.join(lines)))
-    if re.search(r'\b(?:contents|table of contents)\b',text) and any(region_key(r)=='contents' or region_key(r)=='table of contents' for r in lines): return {'kind':'contents','signals':['explicit contents heading']}
+    promotion=strong_promotion(p)
+    if promotion: return {'kind':'advertisement','signals':promotion}
+    if explicit_contents_heading(p): return {'kind':'contents','signals':['explicit contents heading']}
     if any(region_key(r) in ('scoreboard','sega scoreboard','high scores','high score board') for r in lines) and re.search(r'\b(?:top \d+ scores|highest score|high score)\b',text): return {'kind':'scoreboard','signals':['scoreboard and score-list language']}
-    if strong_promotion(p): return {'kind':'advertisement','signals':['multiple commercial signals']}
     checklist=[q for q in ('software checklist','game checklist','games checklist','games for your reference','check off the ones','check off the games') if q in text]
     if title_count>=5 and checklist: return {'kind':'checklist','signals':checklist}
     size=p.get('layout_size',[])
@@ -2281,7 +2315,7 @@ def unified_review(out, document_key=None, catalog_path=None):
                     ('Sega CD',r'(?:sega cd|mega cd)')]
     scope_evidence=[]
     for p in page_evidence.get('source_pages',[]):
-        if not 1<=p['page']<=3: continue
+        if not 1<=p['page']<=3 or strong_promotion(p): continue
         for source,raw_text in [('ocr',p.get('text','')),('cached_vision_lines','\n'.join(x[0] for x in p.get('cached_vision_lines',[])))]:
             text=re.sub(r'(?<=\w)-\s*\n\s*(?=\w)','',raw_text)
             text=' '.join(text.split())
@@ -2300,6 +2334,9 @@ def unified_review(out, document_key=None, catalog_path=None):
     indexed_by_page=defaultdict(list)
     for r in indexed.get('records',[]): indexed_by_page[r['page']].append(r)
     contexts={n:directory_context(p,indexed_by_page[n],page_context(p,title_counts[n])) for n,p in page_map.items()}
+    contents=printed_contents(list(page_map.values()),base['label'],base.get('issue_year'),total)
+    for n in {r['contents_digital_page'] for r in contents}:
+        if contexts[n]['kind']!='advertisement': contexts[n]={'kind':'contents','signals':['validated editorial contents layout']}
     regions, inferred_platform, inferred_scope=region_leads(list(page_map.values()),base.get('candidates',[]),contexts,base.get('issue_year'),issue_scope)
     save(out/'region-leads.json',{'revision':REV,'source_fingerprint':fp,'records':regions,'inferred_platform':inferred_platform,'inferred_platform_evidence':inferred_scope})
     deferred=[]
@@ -2313,6 +2350,9 @@ def unified_review(out, document_key=None, catalog_path=None):
     def add(source, index, n, title, kind, candidates, selected, confidence, evidence, status):
         n=page(n)
         ref={'file':source,'record_index':index}
+        if contexts.get(n,{}).get('kind')=='advertisement':
+            suppressed.append({'reason':'commercial_advertisement','source_ref':ref,'digital_page':n,'printed_title':title,'catalog_candidates':candidates,'signals':contexts[n]['signals'],'evidence':evidence})
+            return
         item={'digital_page':n,'printed_title':title,'content_kind':kind,'confidence':confidence,
               'source_status':status,'evidence':evidence,'source_ref':ref,'catalog_candidates':candidates,
               'coverage_status':'unverified', 'viable_catalog_candidates':[c for c in candidates if eligible(c) and (evidence.get('context_compatible_catalog_ids') is None or c.get('id') in evidence['context_compatible_catalog_ids'])]}
@@ -2373,6 +2413,8 @@ def unified_review(out, document_key=None, catalog_path=None):
             'description_ocr':r.get('description_ocr'),'publisher':r.get('publisher_text'),'heading_ocr':r.get('heading_ocr',[])},r['reason'])
     for i,r in enumerate(indexed.get('records',[])):
         p=page_map.get(r['page'])
+        if contexts.get(r['page'],{}).get('kind')=='advertisement':
+            suppressed.append({'reason':'commercial_advertisement','source_ref':{'file':'review-queue.json','record_index':i},'digital_page':r['page'],'signals':contexts[r['page']]['signals'],'record':r}); continue
         reason='publication_masthead' if masthead_collision(r,p,base['label']) else ('unsupported_single_word_alias' if weak_alias(r) else None)
         if reason:
             suppressed.append({'reason':reason,'source_ref':{'file':'review-queue.json','record_index':i},'record':r}); continue
@@ -2528,7 +2570,6 @@ def unified_review(out, document_key=None, catalog_path=None):
     # Use the same real contents entries displayed in Sections, not the older
     # experimental section parser. A unique exact/explicit alias + printed
     # platform + mapped article destination is strong feature evidence.
-    contents=printed_contents(list(page_map.values()),base['label'],base.get('issue_year'),total)
     exact=defaultdict(list); aliases={}; subtitle_aliases=defaultdict(dict); mention_trie={}
     if catalog_path is not None and contents:
         catalog=catalog_rows(read(Path(catalog_path)))
@@ -2554,6 +2595,7 @@ def unified_review(out, document_key=None, catalog_path=None):
         try:mention_trie=build_contents_mention_trie(catalog,time.monotonic()+15)
         except TimeoutError:mention_trie={}
     for i,r in enumerate(contents):
+        r['game_mentions']=[]; r['related_review_game_ids']=[]
         start=r.get('digital_start',{}).get('digital')
         page_platform=None;page_platform_evidence=[]
         if start and not r.get('section_platform_hint') and page_map.get(start):
@@ -2577,7 +2619,7 @@ def unified_review(out, document_key=None, catalog_path=None):
             if not candidates:continue
         start=r['digital_start'].get('digital'); viable=[c for c in candidates if eligible(c)]
         r['catalog_candidates']=viable
-        if not start or start==r['contents_digital_page'] or not page_map.get(start):continue
+        if not start or start==r['contents_digital_page'] or not page_map.get(start) or contexts.get(start,{}).get('kind')=='advertisement':continue
         corroborated=[c for c in viable if c['id'] in games and any(e['digital_page']==start and substantive_kind(e['content_kind']) for e in games[c['id']]['evidence'])]
         subtitle_candidate=any(c.get('article_subtitle_candidate') for c in viable)
         explicit_match=re.fullmatch(r'.+?\s*\(([^()]+)\)\s*',r['heading'])
@@ -2606,7 +2648,7 @@ def unified_review(out, document_key=None, catalog_path=None):
             if time.monotonic()>=mention_deadline:break
             start=r.get('digital_start',{}).get('digital');description=r.get('description_text','')
             source_text=' '.join(x for x in (r.get('heading',''),description) if x)
-            if not start or not source_text or r.get('section_role') in ('category','reference') or r.get('coverage_role') in ('department','editorial','coverdisk','reference'):continue
+            if not start or contexts.get(start,{}).get('kind')=='advertisement' or not source_text or r.get('section_role') in ('category','reference') or r.get('coverage_role') in ('department','editorial','coverdisk','reference'):continue
             hint=None if r.get('platform_scope_conflict') else (r.get('section_platform_hint') or r.get('article_platform_hint') or issue_scope)
             kind=r.get('coverage_role') if r.get('coverage_role') in ('Game review','Game preview','Strategy guide','Game feature / article') else 'Game feature / article'
             try:hits=list(find_matches(source_text,mention_trie,mention_deadline))
