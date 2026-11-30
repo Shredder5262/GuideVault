@@ -3,7 +3,7 @@
 import argparse, json, os, re, sys, time, tempfile, unicodedata, statistics
 from collections import Counter, defaultdict
 from pathlib import Path
-REV = 'content-intelligence-v6.0-adaptive-toc-matching'
+REV = 'content-intelligence-v6.1-priority-coverage-evidence'
 DATA = Path(os.environ.get("GUIDEVAULT_DATA", "/data"))
 def read(p):
     return json.loads(p.read_text(encoding='utf-8-sig'))
@@ -141,7 +141,7 @@ def refine(hits, pages, deadline):
         return ts[:len(k)]==k and bool(tail) and (all(t.isdecimal() for t in tail) and bool(re.search(r'\.{2,}|\s{2,}',line)) or tail in (['nintendo'],['nes'],['genesis'],['game','boy'],['sega'],['master','system']))
     common={'up','one','two','three','max','vs','it','go','on','in','a','i','the','and','of','to','no','yes'}
     ad_patterns=[r'\bcontest entry form\b',r'\border back issues\b',r'\bcredit card\b',r'\bdealer[’\']?s?\b',r'\ball rights reserved\b',r'\btrademarks? of\b',r'\bphone\s*\(?\d{3}',r'\bmail order\b',r'\bcall now\b',r'\bgrand prize\b',r'\b(?:inc|corp)\.\s*\d{2,}']
-    tip=re.compile(r'\b(passwords?|sound test|level select|secret room|unlimited|extra lives|hidden|walkthrough|strategy|tips|codes|map[s]?|continue[s]?)\b',re.I)
+    tip=re.compile(r'\b(?:game\s*genie|genie codes?|cheat(?:s|ing)?|passwords?|passcodes?|sound test|level select|secret (?:codes?|rooms?|levels?|stages?)|unlimited|infinite|invincib\w*|extra lives|extra continues|hidden|walk ?throughs?|step.by.step|strategy|tactics|tips|tricks|hints|codes?|maps?|routes?|continues?)\b',re.I)
     pageinfo={}
     for p in pages:
         txt=p['text']; ad=[s for s in ad_patterns if re.search(s,txt,re.I)]
@@ -163,24 +163,41 @@ def refine(hits, pages, deadline):
                 xx,yy,ww,hh=other[1:5]
                 if yy>=y+h*0.6 and yy<=y+max(h*6,100) and abs(xx-x)<=max(w*.5,80) and tip.search(other[0]):
                     if other[0] not in local: local.append(other[0])
+        # The exact-title match already gives us a bounded quote around the
+        # occurrence. Use that local text to recover explicit code and guide
+        # references even when OCR did not preserve a standalone heading.
+        direct_context=[]
+        for ev in hit.get('evidence',[]):
+            quote=ev.get('quote','')
+            printed=ev.get('printed_title','')
+            at=quote.casefold().find(printed.casefold()) if printed else -1
+            context=quote[max(0,at-100):at+len(printed)+140] if at>=0 else quote
+            kind=classify_instruction_text(context)
+            if kind:
+                item={'kind_hint':kind,'page':hit['page'],'source':ev.get('source','ocr'),
+                      'title_line':printed,'quote':context,'evidence_scope':'direct_title_context'}
+                if item not in direct_context: direct_context.append(item)
         signals=[]
         if heading: signals.append('standalone_title_line')
         if key in toc_keys: signals.append('listed_in_contents')
         if local: signals.append('nearby_gameplay_heading')
+        if direct_context: signals.append('direct_gameplay_context')
         if pageinfo[hit['page']]['advertising_signals']: signals.append('possible_advertising_page')
         if single: signals.append('single_word_title')
         if len(key.replace(' ',''))<=2 or key in common: signals.append('high_collision_title')
         if hit['page'] in contents:
             tier='contents_lead' if heading else 'low_priority'
-        elif 'high_collision_title' in signals:
-            tier='review' if heading and (key in toc_keys or local) else 'low_priority'
         elif pageinfo[hit['page']]['advertising_signals']>=2:
             tier='possible_advertisement'
+        elif 'high_collision_title' in signals:
+            tier='review' if (heading and (key in toc_keys or local)) or direct_context else 'low_priority'
+        elif direct_context: tier='priority_review'
         elif heading and (local or key in toc_keys): tier='priority_review'
         elif heading or (not single and key in toc_keys): tier='review'
         elif not single: tier='unverified_mention'
         else: tier='low_priority'
-        item=dict(hit, review_tier=tier, review_signals=signals, heading_evidence=heading, nearby_gameplay_text=local[:8]); reviewed.append(item); tiers[tier]+=1
+        item=dict(hit, review_tier=tier, review_signals=signals, heading_evidence=heading,
+                  nearby_gameplay_text=local[:8],direct_context_evidence=direct_context); reviewed.append(item); tiers[tier]+=1
     order={'priority_review':0,'review':1,'contents_lead':2,'unverified_mention':3,'possible_advertisement':4,'low_priority':5}
     reviewed.sort(key=lambda x:(order[x['review_tier']],x['page'],x['title_key']))
     # Contents entries without exact catalog matches are leads, not inferred titles.
@@ -393,7 +410,13 @@ def toc_extract(hits,pages,toc,deadline):
 
 # Deliberately limited to heading-adjacent lines, never infer a classification
 # from unrelated words elsewhere on a page.
-KIND_RULES=[('Map / level guide',r'\b(?:maps?|route)\b'),('Cheats / passwords',r'\b(?:passwords?|passw\w{2,}|sound test|level select|unlimited|invincib\w*|extra lives|extra continues|secret code|hidden screen)\b'),('Walkthrough',r'\bwalkthrough\b'),('Strategy guide',r'\bstrategy guide\b'),('Gameplay tips',r'\b(?:tips|tricks|super screen|find the scrolls|how to|beat\b)')]
+KIND_RULES=[
+    ('Cheats / passwords',r'\b(?:game\s*genie|gamegenie|genie codes?|cheat(?:s|ing)?|cheat sheets?|code lists?|codes?|passwords?|passcodes?|secret codes?|sound test|level select|unlimited|infinite lives|invincib\w*|extra lives|extra continues|button combinations?|button codes?|hidden (?:levels?|rooms?|stages?)|secret (?:levels?|rooms?|stages?))\b'),
+    ('Walkthrough',r'\b(?:walk ?throughs?|step.by.step|complete solutions?|level.by.level|how to beat|how to finish|getting through (?:the )?levels?)\b'),
+    ('Strategy guide',r'\b(?:strategy guides?|tactics|boss guides?|level guides?)\b'),
+    ('Map / level guide',r'\b(?:maps?|routes?|level layouts?|maps? and diagrams?)\b'),
+    ('Gameplay tips',r'\b(?:tips|tricks|hints|super screen|find the scrolls|how to|beat\b)')
+]
 
 def classify_local(h,p):
     keys=[h['title_key']]+h.get('matched_alias_keys',[]); results=[]
@@ -439,7 +462,10 @@ def consolidate(ranked,pages,toc,year,deadline):
             h['review_tier']='possible_advertisement'
         elif h['platform_conflict'] and h['review_tier'] in ('priority_review','review'):
             h['review_tier']='identity_review'
-        h['kind_evidence']=[] if h['review_tier'] in ('contents_lead','possible_advertisement','chronology_review','low_priority','identity_review') else classify_local(h,pmap[h['page']])
+        excluded_tier=h['review_tier'] in ('contents_lead','possible_advertisement','chronology_review','low_priority','identity_review')
+        h['kind_evidence']=[] if excluded_tier else classify_local(h,pmap[h['page']])
+        if not excluded_tier:
+            h['kind_evidence'].extend(e for e in h.get('direct_context_evidence',[]) if e not in h['kind_evidence'])
         if h['kind_evidence'] and h['review_tier']=='review': h['review_tier']='priority_review'
         tiers[h['review_tier']]+=1; bytitle[h['title_key']].append(h)
     groups=[]
@@ -545,9 +571,11 @@ def contents_category(title):
     k=' '.join(tokens(title))
     if re.fullmatch(r'(?:game |software )?reviews?',k) or re.fullmatch(r'(?:[a-z0-9]+ ){1,2}game reviews?',k) or (re.search(r'\breviews?\b',k) and contents_section_platform(title)):return 'Game review'
     if re.fullmatch(r'(?:game |software )?(?:previews?|scoops|news|first looks?)',k) or re.fullmatch(r'(?:[a-z0-9]+ ){1,2}game previews?',k):return 'Game preview'
-    if re.fullmatch(r'(?:special |game |cover )?features?|articles',k):return 'Game feature / article'
+    if re.fullmatch(r'(?:special |game |cover )?features?|articles|cover stor(?:y|ies)|game spotlights?|spotlights?|game profiles?|interviews?|inside stor(?:y|ies)|behind the scenes|special reports?|game of the month',k):return 'Game feature / article'
     if re.fullmatch(r'(?:regular )?(?:departments|columns|regulars)',k):return 'department'
     if k in ('index','game index','game directory','directory','directories','references','game references'):return 'reference'
+    if re.fullmatch(r'(?:complete |game |level )?(?:walk ?throughs?|solutions?)|walk ?throughs?',k):return 'Walkthrough'
+    if re.fullmatch(r'(?:game )?genie(?: codes?)?|(?:game )?(?:genie )?(?:cheat )?codes?|code lists?|(?:game )?cheat sheets?|(?:game )?cheats?|(?:game )?passwords?|passcodes?|(?:game )?secrets?|hints?|(?:game )?maps?|level maps?|boss guides?|level guides?|maps? and diagrams?',k):return 'Strategy guide'
     if re.fullmatch(r'(?:[a-z0-9]+ )*(?:super )?strateg(?:y|ies)(?: guides?)?',k):return 'Strategy guide'
     if re.fullmatch(r'(?:[a-z0-9]+ )*(?:tips|tricks|cheats|passwords)(?: (?:and )?(?:secrets|tricks|tips|codes|passwords|cheats)){0,3}(?: guides?)?',k):return 'Strategy guide'
     if re.search(r'\bcover\s?dis[ck]\b',k) and len(k.split())<=10:return 'coverdisk'
@@ -1609,9 +1637,9 @@ def context_title_heading(r,p):
     return False
 
 
-# Use the OCR text and geometry already present in the index. The new pass is
-# deliberately bounded to explicit tips columns, prominent features in those
-# pages, and game-specific paragraphs in hardware features.
+# Use the OCR text and geometry already present in the index. Coverage evidence
+# is title-led and bounded to the same column/article region; it supplements
+# explicit tips columns and the existing hardware-feature rules.
 def region_text(s):
     for a,b in [('â„¢','™'),('â€œ','“'),('â€\x9d','”'),('â€','”'),('â€™','’'),('Â®','®')]:
         s=s.replace(a,b)
@@ -1620,6 +1648,87 @@ def region_text(s):
 
 def region_key(s):
     return ' '.join(tokens(region_text(s)))
+
+
+def article_heading_key(text, pool):
+    """Resolve a short game-led heading, including common code/guide wrappers."""
+    raw=region_text(text).strip()
+    key=region_key(raw)
+    if key in pool:return key
+    # A printed platform suffix is part of the evidence, not part of the game title.
+    m=re.fullmatch(r'\s*(.*?)\s*\(([^()]+)\)\s*[.™® ]*',raw)
+    if m and region_key(m.group(2)) in PLATFORM_HEADINGS:
+        base=region_key(m.group(1))
+        if base in pool:return base
+    prefixes=(
+        'game genie codes for ','gamegenie codes for ','game genie codes ','game genie ',
+        'cheat codes for ','cheat codes ','secret codes for ','passwords for ','passwords ',
+        'codes for ','codes ','cheats for ','cheats ','walkthrough for ','walkthrough of ',
+        'walkthrough ','walk through for ','walk through ','strategy guide for ',
+        'strategy guide ','tips for ','tips ','hints for ','hints ','secrets for ',
+        'map for ','guide to ','review of ','preview of ','feature on '
+    )
+    for prefix in prefixes:
+        if key.startswith(prefix):
+            candidate=key[len(prefix):].strip()
+            if candidate in pool:return candidate
+    suffixes=(
+        ' game genie codes',' gamegenie codes',' game genie',' cheat codes',' secret codes',' passwords',
+        ' passcodes',' walkthrough',' walk through',' strategy guide',' tips and tricks',
+        ' secrets',' boss guide',' level guide',' maps',' map',' cheats',' codes',' tips',
+        ' hints',' review',' preview',' feature',' guide'
+    )
+    for suffix in suffixes:
+        if key.endswith(suffix):
+            candidate=key[:-len(suffix)].strip()
+            if candidate in pool:return candidate
+    return None
+
+
+def region_article_body(rows, anchor, anchor_key, pool, median, page_width, bounds=None, lane_rows=None, heading_keys=None):
+    """Collect bounded same-column text beneath a game heading, stopping at the next game."""
+    x,y,w,h=anchor[1:5]
+    bounds=bounds or contents_column_model(rows,page_width)
+    lane=contents_column_index(anchor,bounds)
+    ordered=lane_rows.get(lane,[]) if lane_rows is not None else sorted(
+        (r for r in rows if contents_column_index(r,bounds)==lane),key=lambda r:(r[2],r[1]))
+    end_y=y+max(median*24,h*18,320)
+    body=[]
+    for row in ordered:
+        if row is anchor or row[2]<y+h*.55:continue
+        if row[2]>end_y:break
+        other_key=heading_keys.get(id(row)) if heading_keys is not None else article_heading_key(row[0],pool)
+        if other_key and other_key!=anchor_key:
+            break
+        text=region_text(row[0]).strip()
+        if re.fullmatch(r'(?:p(?:age)?\.?\s*)?\d{1,3}',text,re.I):continue
+        # A new large display heading is a natural article boundary even when it
+        # is not a LaunchBox game title.
+        if body and row[4]>=median*1.8 and len(tokens(text))<=8:
+            break
+        body.append(row)
+        if len(body)>=32:break
+    return body
+
+
+def classify_region_article(body, page_kind):
+    text=' '.join(region_text(r[0]) for r in body)
+    word_count=len(tokens(text))
+    if word_count<6:return None
+    instruction=classify_instruction_text(text)
+    if instruction:return instruction
+    if page_kind=='review' and word_count>=10:return 'Game review'
+    if page_kind=='preview' and word_count>=10:return 'Game preview'
+    if re.search(r'\b(?:interview|we asked|Q\s*&\s*A|questions for)\b',text,re.I):return 'Interview'
+    if re.search(r'\b(?:review|our verdict|final verdict|rated?\s+[a-f0-9])\b',text,re.I) and word_count>=15:return 'Game review'
+    if re.search(r'\b(?:preview|first look|hands.on|coming soon|in development|upcoming)\b',text,re.I) and word_count>=12:return 'Game preview'
+    if re.search(r'\b(?:retrospective|history of|making of|behind the scenes|cover story|spotlight|exclusive feature|game of the month)\b',text,re.I) and word_count>=20:
+        return 'Retrospective' if re.search(r'\b(?:retrospective|history of|making of)\b',text,re.I) else 'Game feature / article'
+    action_count=len({m.group(0).casefold() for m in re.finditer(r'\b(?:press|push|jump|punch\w*|kick\w*|defeat|beat|attack|avoid|trap|move|shoot|protect|rescue|enemies|levels?|weakness\w*|controller|joystick|button\w*|continue|collect|explore|find)\b',text,re.I)})
+    if word_count>=24 and action_count>=2:return 'Game feature / article'
+    sentence_count=len(re.findall(r'[.!?](?:\s|$)',text))
+    if word_count>=40 and sentence_count>=2:return 'Game feature / article'
+    return None
 
 
 def region_leads(pages, candidates, contexts, year, explicit_scope=None):
@@ -1646,20 +1755,21 @@ def region_leads(pages, candidates, contexts, year, explicit_scope=None):
                     if len(provenance[k])<16: provenance[k].append({'file':'content-candidates.json','record_index':i,'digital_page':r['page']})
     records=[]
     action=re.compile(r'\b(?:press|push|jump|punch\w*|kick\w*|defeat|beat|attack|avoid|trap|receive|move|shoot|stop|protect|rescue|enemies|levels?|weakness\w*|controller|joystick|button\w*|continue)\b',re.I)
-    def emit(p, title, kind, rows, signals):
-        key=region_key(title); cs=list(pool.get(key,{}).values()); local,local_ev=page_platform_hint(p)
+    def emit(p, title, kind, rows, signals, identity_key=None, source='layout_lines'):
+        key=identity_key or region_key(title); cs=list(pool.get(key,{}).values()); local,local_ev=page_platform_hint(p)
         inferred=local or explicit_scope or platform
         if local and (explicit_scope or platform) and platform_key(local)!=platform_key(explicit_scope or platform): inferred=None; conflict=True
         else: conflict=len({platform_key(x['platform']) for x in local_ev})>1
         viable=[c for c in cs if c.get('chronology') not in ('release_later_than_issue','platform_later_era') and not c.get('platform_conflict') and (not inferred or platform_key(c['platform'])==platform_key(inferred))]
-        # One compatible ID is a tentative lead, never a confirmed relationship.
-        selected=viable[0] if len(viable)==1 and not conflict and inferred else None
+        # An explicit platform can disambiguate ports; otherwise a globally
+        # unique catalog identity is still a useful tentative review lead.
+        selected=viable[0] if len(viable)==1 and not conflict and (inferred or len({c['id'] for c in cs})==1) else None
         if not cs or not selected:
             # Keep unresolved full titles including titles not present in the
             # discovered catalog. This is especially important for sequels.
             selected=None
         text=' '.join(region_text(r[0]) for r in rows)
-        records.append({'digital_page':p['page'],'printed_title':title,'content_kind':kind,'catalog_candidates':cs,'selected':selected,'evidence':{'region_kind':kind,'region_signals':signals,'region_boxes':rows,'quotes':[{'quote':text,'source':'layout_lines'}], 'issue_platform_scope':inferred,'issue_platform_evidence':scope if inferred==platform and platform else [],'page_platform_evidence':local_ev,'context_compatible_catalog_ids':[c['id'] for c in viable], 'platform_conflict':conflict,'identity_method':'inferred_hardware_and_editorial' if selected and inferred==platform and platform else 'local_platform' if selected and local else 'unique_catalog_identity_tentative' if selected else None,'catalog_source_refs':provenance.get(key,[])}})
+        records.append({'digital_page':p['page'],'printed_title':title,'content_kind':kind,'catalog_candidates':cs,'selected':selected,'evidence':{'region_kind':kind,'region_signals':signals,'region_boxes':rows,'quotes':[{'quote':text,'source':source}], 'issue_platform_scope':inferred,'issue_platform_evidence':scope if inferred==platform and platform else [],'page_platform_evidence':local_ev,'context_compatible_catalog_ids':[c['id'] for c in viable], 'platform_conflict':conflict,'identity_method':'inferred_hardware_and_editorial' if selected and inferred==platform and platform else 'local_platform' if selected and local else 'unique_catalog_identity_tentative' if selected else None,'catalog_source_refs':provenance.get(key,[])}})
     for p in pages:
         pc=contexts[p['page']]['kind']
         if pc in ('cover','checklist','advertisement','contents','scoreboard','directory'): continue
@@ -1696,6 +1806,46 @@ def region_leads(pages, candidates, contexts, year, explicit_scope=None):
                 text=' '.join(q[0] for q in nearby)
                 if len(tokens(text))>=35 and len(set(m.group(0).casefold() for m in action.finditer(text)))>=2:
                     emit(p,region_text(r[0]),'Game feature / article', [r]+nearby,['prominent full title with local gameplay prose'])
+        # General title-led coverage pass. The previous recognizer only examined
+        # large headings on pages containing a tips-column marker or one special
+        # hardware feature. This pass independently checks both indexed OCR line
+        # sources and recognizes code lists, walkthroughs, reviews and substantial
+        # game stories without treating a passing body-text mention as a heading.
+        page_width=(p.get('layout_size') or [0])[0] if p.get('layout_size') else 0
+        for source in ('layout_lines','cached_vision_lines'):
+            source_rows=[r for r in p.get(source,[]) if coords(r)]
+            if not source_rows:continue
+            width=max(page_width,max(r[1]+r[3] for r in source_rows),1)
+            line_median=statistics.median(r[4] for r in source_rows)
+            bounds=contents_column_model(source_rows,width)
+            lane_rows=defaultdict(list)
+            heading_keys={}
+            for row in source_rows:
+                lane_rows[contents_column_index(row,bounds)].append(row)
+                heading_keys[id(row)]=article_heading_key(row[0],pool)
+            for lane in lane_rows:lane_rows[lane].sort(key=lambda r:(r[2],r[1]))
+            anchors=[]
+            for r in source_rows:
+                key=heading_keys[id(r)]
+                if not key or fragmented_heading(key,p):continue
+                if len(tokens(key))==1 and len(key.replace(' ',''))<4:continue
+                # A short exact catalog title must have either display weight or
+                # substantive text immediately below it; the body test below
+                # supplies the latter and avoids relying on font size alone.
+                anchors.append((r,key))
+            for anchor,key in anchors:
+                body=region_article_body(source_rows,anchor,key,pool,line_median,width,bounds,lane_rows,heading_keys)
+                body_text=' '.join(region_text(q[0]) for q in body)
+                kind=classify_region_article(body,pc)
+                if not kind:continue
+                minimum=6 if kind in ('Passwords','Cheats & Secrets') else 10 if kind in ('Walkthrough','Boss Guide','Maps & Diagrams','Tips & Tricks','Strategy Guide') else 18
+                if len(tokens(body_text))<minimum:continue
+                signals=['exact catalog title heading','bounded same-column article text']
+                if kind in ('Passwords','Cheats & Secrets'):signals.append('game-code or password evidence')
+                elif kind in ('Walkthrough','Boss Guide','Maps & Diagrams'):signals.append('walkthrough or level-guide evidence')
+                elif kind in ('Game review','Game preview'):signals.append('review or preview evidence')
+                else:signals.append('substantial game-specific feature evidence')
+                emit(p,region_text(anchor[0]),kind,[anchor]+body,signals,identity_key=key,source=source)
         # Hardware feature: a full title in a screenshot caption plus a
         # nearby repeated title in prose and game-specific mechanics. No
         # promotion based on the hardware name alone or a single mention.
@@ -1723,7 +1873,22 @@ def region_leads(pages, candidates, contexts, year, explicit_scope=None):
                 for title in names:
                     if not re.search(r'\b(?:3\s*[- ]?\s*d|[ivx]+|\d+)\s*$',title,re.I) and region_key(title) not in pool: continue
                     emit(p,title.strip(),'Game preview',[r,q],['explicit design/development-stage statement; full title preserved'])
-    return records, platform, scope
+    # The two OCR sources can describe the same title/page. Keep one review
+    # observation per title, page and coverage type while retaining both proofs.
+    deduplicated={}
+    for record in records:
+        marker=(record['digital_page'],region_key(record['printed_title']),record['content_kind'])
+        existing=deduplicated.get(marker)
+        if existing is None:
+            deduplicated[marker]=record
+            continue
+        evidence=existing['evidence']; incoming=record['evidence']
+        evidence['region_signals']=sorted(set(evidence.get('region_signals',[])+incoming.get('region_signals',[])))
+        evidence['region_boxes'].extend(row for row in incoming.get('region_boxes',[]) if row not in evidence['region_boxes'])
+        evidence['quotes'].extend(q for q in incoming.get('quotes',[]) if q not in evidence['quotes'])
+        if existing.get('selected') is None and record.get('selected') is not None:
+            existing['selected']=record['selected']
+    return list(deduplicated.values()), platform, scope
 
 
 def descriptive_coverage(r, p, selected):
@@ -1761,6 +1926,8 @@ def assistance_coverage(r, kind, label):
         return kind
     local=' '.join(region_text(str(x)) for x in r.get('nearby_gameplay_text',[]))
     local+=' '+' '.join(region_text(e.get('quote','')) for e in r.get('kind_evidence',[]))
+    classified=classify_instruction_text(local)
+    if classified:return classified
     if re.search(r'\b(?:passwords?|passw\w{2,})\b',local,re.I): return 'Passwords'
     if re.search(r'\b(?:cheat codes?|secret codes?|sound test|level select|invincib\w*|unlimited (?:lives|ammo|ammunition)|extra lives|extra continues|button combination)\b',local,re.I): return 'Cheats & Secrets'
     if kind=='Cheats / passwords': return kind
@@ -1799,6 +1966,8 @@ def scoped_assistance_label(record, kind, page, page_records, genre):
     if not re.match(r'^(?:Passwords|Cheats|Tips|Gameplay coverage|Walkthrough|Strategy guide|Boss Guide)',kind,re.I): return kind
     local=bounded_article_text(record,page,page_records)
     if not local.strip(): return kind
+    classified=classify_instruction_text(local)
+    if classified:return classified
     if re.search(r'\b(?:passwords?|passw\w{2,})\b',local,re.I): return 'Passwords'
     if re.search(r'\b(?:cheat codes?|secret codes?|sound test|level select|invincib\w*|unlimited (?:lives|ammo|ammunition)|extra lives|extra continues|button combination)\b',local,re.I): return 'Cheats & Secrets'
     if re.search(r'\b(?:walkthrough|step.by.step)\b',local,re.I): return 'Walkthrough'
@@ -1817,11 +1986,14 @@ def heading_assistance(record, page, page_records):
 
 def classify_instruction_text(local):
     if not local.strip(): return None
-    if re.search(r'\b(?:passwords?|passw\w{2,})\b',local,re.I): return 'Passwords'
-    if re.search(r'\b(?:cheat codes?|secret codes?|sound test|level select|invincib\w*|unlimited (?:lives|ammo|ammunition)|extra (?:lives|continues)|hidden (?:level|room|stage|area)|secret (?:level|room|stage|area)|extra life|button combination)\b',local,re.I): return 'Cheats & Secrets'
-    if re.search(r'\b(?:press|hold|push|enter)\b.{0,100}\b(?:buttons?|start|select|control pad|joystick|up|down|left|right)\b',local,re.I) and re.search(r'\b(?:title screen|pause|code|secret|unlock|extra|hidden)\b',local,re.I): return 'Cheats & Secrets'
+    if re.search(r'\b(?:passwords?|pass ?codes?)\b',local,re.I): return 'Passwords'
+    explicit_cheat=re.search(r'\b(?:game\s*genie|gamegenie|genie codes?|cheat(?:s|ing)?|cheat codes?|secret codes?|sound test|level select|invincib\w*|unlimited (?:lives|ammo|ammunition)|infinite lives|extra (?:lives|continues)|hidden (?:level|room|stage|area)|secret (?:level|room|stage|area)|extra life|button combinations?|button codes?)\b',local,re.I)
+    code_mechanics=re.search(r'\b(?:enter|type|input|press|hold|push|buttons?|title screen|pause|unlock|warp|level select|sound test|infinite|invincib\w*|extra lives)\b',local,re.I)
+    if explicit_cheat or (re.search(r'\bcodes?\b',local,re.I) and code_mechanics): return 'Cheats & Secrets'
     if re.search(r'\b(?:boss|defeat)\b',local,re.I) and re.search(r'\b(?:attack|weakness|dodge|hit|kick)\b',local,re.I): return 'Boss Guide'
-    if re.search(r'\b(?:walkthrough|step.by.step)\b',local,re.I): return 'Walkthrough'
+    if re.search(r'\b(?:walk ?throughs?|step.by.step|complete solutions?|level.by.level|how to beat|how to finish|getting through (?:the )?levels?)\b',local,re.I): return 'Walkthrough'
+    if re.search(r'\b(?:maps?|routes?|level layouts?|maps? and diagrams?)\b',local,re.I) and re.search(r'\b(?:level|stage|area|room|route|location|secret|boss)\b',local,re.I): return 'Maps & Diagrams'
+    if re.search(r'\b(?:strategy guide|tactics|strategy|battle plan)\b',local,re.I): return 'Strategy Guide'
     if re.search(r'\b(?:press|hold|jump|attack|avoid|move|dodge|shoot|collect|enter|defeat|beat|throw|switch|select)\b',local,re.I) and re.search(r'\b(?:you|your|then|when|to|before|after)\b',local,re.I): return 'Tips & Tricks'
     return None
 
@@ -2420,7 +2592,7 @@ def unified_review(out, document_key=None, catalog_path=None):
         r['game_mentions']=[]
         if not candidates:continue
         strong_platform_scope=r.get('platform_scope_source') in ('printed_heading','parent_section')
-        add('printed-contents.json',i,start,title,r.get('coverage_role') if r.get('coverage_role') in ('Game review','Game preview','Strategy guide','Game feature / article') else 'Game feature / article (TOC lead)',candidates,chosen,
+        add('printed-contents.json',i,start,title,r.get('coverage_role') if r.get('coverage_role') in ('Game review','Game preview','Strategy guide','Walkthrough','Game feature / article') else 'Game feature / article (TOC lead)',candidates,chosen,
             'section_inferred_review' if chosen and (subtitle_candidate or not strong_platform_scope) else 'platform_supported_review' if chosen and platform else 'section_inferred_review' if chosen else 'unresolved',
             {'collection':'printed_contents','identity_method':'platform_qualified_subtitle_root_candidate' if subtitle_candidate else 'explicit_contents_title_and_platform' if strong_platform_scope else 'article_page_platform_context' if platform else 'unique_unqualified_catalog_title' if chosen else 'contents_title_platform_unverified',
              'article_platform_hint':platform,'article_platform_evidence':page_platform_evidence,'platform_conflict':scope_conflict,
@@ -2492,9 +2664,9 @@ def unified_review(out, document_key=None, catalog_path=None):
         def priority(e):
             k=e['content_kind'].casefold()
             if e.get('source_ref',{}).get('file')=='printed-contents.json': return -1
-            if 'review (explicit' in k: return 0
-            if 'game feature' in k or 'cheat' in k or 'guide' in k or 'tips' in k or 'password' in k or 'walkthrough' in k or 'gameplay coverage' in k: return 1
-            if 'profile' in k or 'preview' in k: return 2
+            if 'review' in k: return 0
+            if any(term in k for term in ('game feature','cheat','guide','tips','password','walkthrough','gameplay coverage','map','boss','level')): return 1
+            if any(term in k for term in ('profile','preview','retrospective','interview','spotlight','reader q&a')): return 2
             if 'cover' in k or 'checklist' in k or 'directory reference' in k or 'contents reference' in k or 'high-score' in k: return 4
             if 'gameplay information' in k: return 1
             return 3

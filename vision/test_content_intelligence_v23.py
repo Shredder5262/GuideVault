@@ -268,7 +268,7 @@ class WorkflowSafetyV23Tests(unittest.TestCase):
         self.assertIn("[data-ci-candidate-id]", app)
         self.assertIn("line.dataset.ciCandidateId=String(c.id||'')", app)
         self.assertIn("danger gv-ci-reject", app)
-        self.assertIn("v23 · Adaptive TOC & game matching", app)
+        self.assertIn("v24 · One-click confirmation", app)
         self.assertIn("!c.article_subtitle_candidate", app)
 
     def test_analysis_budget_is_bounded_and_adaptive(self):
