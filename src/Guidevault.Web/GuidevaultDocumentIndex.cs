@@ -2520,12 +2520,14 @@ public static class GuidevaultDocumentIndex
                     var done=new HashSet<int>();
                     for(int p=1;p<=m.TotalPages;p++)if(await ReadPage(dir,p,token)is not null)done.Add(p);
                     var todo=Enumerable.Range(1,m.TotalPages).Where(p=>force||!done.Contains(p)).ToArray();
-                    // Two minutes is a target, not a hard stop. Budget missing pages at
-                    // two effective seconds per page plus analysis headroom, capped at six minutes.
+                    // Two minutes is a target, not a hard stop. Allow two effective
+                    // seconds per missing page, one second per indexed page for full-issue
+                    // analysis, plus 90 seconds of preparation/headroom. Cap the whole job
+                    // at six minutes; completed page records remain resumable checkpoints.
                     if(j.Unified)
                     {
                         var elapsed=(DateTimeOffset.UtcNow-j.Started).TotalSeconds;
-                        var allowance=Math.Clamp((int)Math.Ceiling(elapsed+90+2.0*todo.Length),120,360);
+                        var allowance=Math.Clamp((int)Math.Ceiling(elapsed+90+2.0*todo.Length+m.TotalPages),120,360);
                         lock(JobLock)j.BudgetSeconds=allowance;
                         linked.CancelAfter(TimeSpan.FromSeconds(Math.Max(1,allowance-elapsed)));
                     }

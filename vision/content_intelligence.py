@@ -3,7 +3,7 @@
 import argparse, json, os, re, sys, time, tempfile, unicodedata, statistics
 from collections import Counter, defaultdict
 from pathlib import Path
-REV = 'content-intelligence-v5.9-contents-hierarchy'
+REV = 'content-intelligence-v6.0-adaptive-toc-matching'
 DATA = Path(os.environ.get("GUIDEVAULT_DATA", "/data"))
 def read(p):
     return json.loads(p.read_text(encoding='utf-8-sig'))
@@ -312,7 +312,7 @@ PLATFORM_HEADINGS={
     'nintendo entertainment system':'Nintendo Entertainment System',
     'genesis':'Sega Genesis','sega genesis':'Sega Genesis','mega drive':'Sega Genesis',
     'sega master system':'Sega Master System','master system':'Sega Master System',
-    'turbografx 16':'NEC TurboGrafx-16','turhogr atx 16':'NEC TurboGrafx-16',
+    'turbografx 16':'NEC TurboGrafx-16','turbo grafx 16':'NEC TurboGrafx-16','tg 16':'NEC TurboGrafx-16','tg16':'NEC TurboGrafx-16','turhogr atx 16':'NEC TurboGrafx-16',
     'turhogra tx 16':'NEC TurboGrafx-16','turhogra tx16':'NEC TurboGrafx-16',
     'turhogratx 16':'NEC TurboGrafx-16','game boy':'Nintendo Game Boy',
     'super nintendo':'Super Nintendo Entertainment System','snes':'Super Nintendo Entertainment System',
@@ -541,15 +541,109 @@ def footer_map(pages,label,year,deadline):
     return {'anchors':accepted,'unconfirmed_anchors':[a for a in anchors if a not in accepted],'conflicts':conflicts,'offset_counts':dict(counts)},locate
 
 def contents_category(title):
-    """Layout labels, not magazine-specific profiles. Return coverage role only for explicit headings."""
+    """Recognize reusable editorial category patterns, including publication-branded prefixes."""
     k=' '.join(tokens(title))
-    if re.fullmatch(r'(?:game |software )?reviews?',k):return 'Game review'
-    if re.fullmatch(r'(?:game |software )?(?:previews?|scoops|news|first looks?)',k):return 'Game preview'
+    if re.fullmatch(r'(?:game |software )?reviews?',k) or re.fullmatch(r'(?:[a-z0-9]+ ){1,2}game reviews?',k) or (re.search(r'\breviews?\b',k) and contents_section_platform(title)):return 'Game review'
+    if re.fullmatch(r'(?:game |software )?(?:previews?|scoops|news|first looks?)',k) or re.fullmatch(r'(?:[a-z0-9]+ ){1,2}game previews?',k):return 'Game preview'
     if re.fullmatch(r'(?:special |game |cover )?features?|articles',k):return 'Game feature / article'
     if re.fullmatch(r'(?:regular )?(?:departments|columns|regulars)',k):return 'department'
-    if re.fullmatch(r'(?:strategy|strategies|cheats|tips)(?: guides| and secrets| and tricks)?',k):return 'Strategy guide'
+    if k in ('index','game index','game directory','directory','directories','references','game references'):return 'reference'
+    if re.fullmatch(r'(?:[a-z0-9]+ )*(?:super )?strateg(?:y|ies)(?: guides?)?',k):return 'Strategy guide'
+    if re.fullmatch(r'(?:[a-z0-9]+ )*(?:tips|tricks|cheats|passwords)(?: (?:and )?(?:secrets|tricks|tips|codes|passwords|cheats)){0,3}(?: guides?)?',k):return 'Strategy guide'
     if re.search(r'\bcover\s?dis[ck]\b',k) and len(k.split())<=10:return 'coverdisk'
     return None
+
+
+def contents_section_platform(title):
+    """Return a platform only when the printed category explicitly names one."""
+    k=' '.join(tokens(title))
+    for alias,platform in sorted(PLATFORM_HEADINGS.items(),key=lambda x:len(x[0]),reverse=True):
+        a=' '.join(tokens(alias))
+        if a and (k==a or k.startswith(a+' ')):
+            return platform
+    return None
+
+
+def contents_column_model(rows,width):
+    """Infer column lanes from repeated text left edges; return conservative horizontal bands."""
+    candidates=[r for r in rows if coords(r) and not re.fullmatch(r'(?i)(?:p(?:age)?\.?\s*)?\d{1,3}',r[0].strip()) and len(tokens(r[0]))>=1 and len(r[0].strip())>=4]
+    xs=sorted(r[1] for r in candidates)
+    clusters=[]; threshold=max(48,width*.075)
+    for x in xs:
+        if not clusters or abs(x-statistics.median(clusters[-1]))>threshold:clusters.append([x])
+        else:clusters[-1].append(x)
+    clusters=[c for c in clusters if len(c)>=2]
+    if len(clusters)<2:return [(0.0,float(width))]
+    if len(clusters)>4:clusters=sorted(clusters,key=len,reverse=True)[:4];clusters.sort(key=lambda c:statistics.median(c))
+    centers=[statistics.median(c) for c in clusters]
+    edges=[0.0]+centers[1:]+[float(width)]
+    return [(edges[i],edges[i+1]) for i in range(len(centers))]
+
+
+def contents_column_index(row,bounds):
+    if len(bounds)<=1:return 0
+    x,y,w,h=row[1:5]
+    is_number=bool(re.fullmatch(r'(?i)(?:p(?:age)?\.?\s*)?\d{1,3}',row[0].strip()))
+    point=x+w/2 if is_number else x+min(w, max(8,w*.12))
+    for i,(left,right) in enumerate(bounds):
+        if left<=point<right or (i==len(bounds)-1 and point<=right):return i
+    return min(range(len(bounds)),key=lambda i:abs(point-(bounds[i][0]+bounds[i][1])/2))
+
+
+def toc_layout_profile(p,source):
+    """Score generic TOC strategies from the page's visual structure, not its publication name."""
+    rows=[r for r in p.get(source,[]) if coords(r)]
+    if not rows:return {'strategy':'flat_list','confidence':0.0,'score':0.0,'columns':1,'category_count':0,'signals':[]}
+    width=max(r[1]+r[3] for r in rows); bounds=contents_column_model(rows,width)
+    groups=contents_groups(p,source); category_count=sum(role!='editorial' for _,role,_ in groups)
+    heights=[r[4] for r in rows if len(tokens(r[0]))>=1 and len(r[0].strip())>=4 and r[4]>0]
+    median_h=statistics.median(heights) if heights else 1
+    large=sum(1 for r in rows if len(tokens(r[0]))>=1 and len(r[0].strip())>=4 and r[4]>=median_h*1.35)
+    locators=sum(1 for r in rows if re.fullmatch(r'(?i)(?:p(?:age)?\.?\s*)?\d{1,3}',r[0].strip()))
+    column_count=len(bounds)
+    scores={
+        'flat_list':0.45+(0.20 if category_count<2 else 0)+(0.10 if column_count==1 else 0),
+        'multi_column':0.18+(0.55 if column_count>=2 else 0)+(0.05 if locators>=3 else 0),
+        'editorial_graphic':0.18+(0.35 if large>=2 else 0)+(0.28 if locators>=2 else 0)+(0.15 if category_count==1 else 0),
+        'hierarchical':0.18+(0.58 if category_count>=2 else 0)+(0.08 if column_count>=2 else 0)
+    }
+    strategy=max(scores,key=scores.get); score=scores[strategy]
+    signals=[]
+    if category_count:signals.append(f'{category_count} explicit category headings')
+    if column_count>1:signals.append(f'{column_count} text columns')
+    if large:signals.append(f'{large} display-sized text blocks')
+    if locators:signals.append(f'{locators} standalone page locators')
+    return {'strategy':strategy,'confidence':round(min(.99,.55+max(0,score-.45)*.8),2),'score':round(score,3),'columns':column_count,'category_count':category_count,'signals':signals,'scores':{k:round(v,3) for k,v in scores.items()}}
+
+
+def attach_contents_descriptions(p,entries,source):
+    """Attach short, same-column descriptive copy to a TOC entry without absorbing the next heading."""
+    rows=[r for r in p.get(source,[]) if coords(r)]
+    if not rows or not entries:return
+    width=max(r[1]+r[3] for r in rows); bounds=contents_column_model(rows,width)
+    for entry in entries:
+        x,y,w,h=entry['box']; lane=contents_column_index(['',x,y,w,h],bounds)
+        later=[q['box'][1] for q in entries if q is not entry and q['box'][1]>y+h*.35 and contents_column_index(['',q['box'][0],q['box'][1],q['box'][2],q['box'][3]],bounds)==lane]
+        next_y=min(later) if later else y+max(4*h,140)
+        candidates=[]
+        for row in rows:
+            text=row[0].strip(); rx,ry,rw,rh=row[1:5]
+            if contents_column_index(row,bounds)!=lane or ry<y+h*.55 or ry>=next_y-1:continue
+            if re.fullmatch(r'(?i)(?:p(?:age)?\.?\s*)?\d{1,3}',text) or contents_category(text):continue
+            if len(text)<14 or len(text)>240 or len(tokens(text))<4:continue
+            if len(tokens(text))<7 and not re.search(r'[.!?:,;]',text):continue
+            if ' '.join(tokens(text))==' '.join(tokens(entry['heading'])):continue
+            if re.match(r'(?i)^(?:contents|table of contents|index|copyright|issn|all rights reserved)\b',text):continue
+            if rh>max(h*2.5,statistics.median([r[4] for r in rows])*2.2):continue
+            candidates.append((ry,text))
+        candidates.sort(key=lambda z:z[0])
+        lines=[]; seen=set()
+        for _,text in candidates[:5]:
+            k=' '.join(tokens(text))
+            if k and k not in seen:lines.append(text);seen.add(k)
+        if lines:
+            entry['description_text']=' '.join(lines)[:600]
+            entry['description_evidence']=lines
 
 def contents_groups(p,source):
     rows=[r for r in p.get(source,[]) if coords(r)]
@@ -569,8 +663,9 @@ def contents_hierarchy(entries,pages):
         p=page_by[n]
         for source in ('layout_lines','cached_vision_lines'):
             observed=contents_groups(p,source)
-            # An isolated generic heading in a flat TOC is not enough to establish hierarchy.
-            if len([g for g in observed if g[1]!='editorial'])<2:continue
+            # One explicit category is enough when it owns article rows on this page;
+            # platform and reference headings must not be discarded as isolated labels.
+            if not observed:continue
             rows=[r for r in entries if r['contents_digital_page']==n and r['source']==source]
             geom=[q for q in p.get(source,[]) if coords(q)]
             width=max((q[1]+q[3] for q in geom),default=1)
@@ -586,9 +681,9 @@ def contents_hierarchy(entries,pages):
                 key=' '.join(tokens(t));gid=f'{n}:{key}'
                 match=next((r for r in entries if r['contents_digital_page']==n and ' '.join(tokens(r['heading']))==key),None)
                 if match:
-                    match.update(section_id=gid,section_role='category',coverage_role=role)
+                    match.update(section_id=gid,section_role='category',coverage_role=role,section_platform_hint=contents_section_platform(t))
                 elif gid not in groups:
-                    groups[gid]={'heading':t,'printed_start':None,'contents_digital_page':n,'source':source,'box':list(q[1:5]),'locator_evidence':[q[0]],'layout_method':'category_heading','digital_start':{'digital':None,'method':'unresolved','support':[]},'section_id':gid,'section_role':'category','coverage_role':role}
+                    groups[gid]={'heading':t,'printed_start':None,'contents_digital_page':n,'source':source,'box':list(q[1:5]),'locator_evidence':[q[0]],'layout_method':'category_heading','digital_start':{'digital':None,'method':'unresolved','support':[]},'section_id':gid,'section_role':'category','coverage_role':role,'section_platform_hint':contents_section_platform(t) if role!='editorial' else None}
                 if role=='editorial':continue
             for r in rows:
                 if r.get('section_role')=='category':continue
@@ -597,7 +692,7 @@ def contents_hierarchy(entries,pages):
                 choices=[(t,role,q) for t,role,q in observed if role!='editorial' and q[2]+q[4]*.5<y+h*.5 and lane(q[1]+q[3]/2)==lane(cx)]
                 if not choices:continue
                 t,role,q=max(choices,key=lambda g:g[2][2]);gid=f'{n}:'+ ' '.join(tokens(t))
-                r.update(parent_section_id=gid,section_role='department' if role=='department' else 'article',coverage_role=role)
+                r.update(parent_section_id=gid,parent_heading=t,section_role='department' if role=='department' else 'reference' if role=='reference' else 'article',coverage_role=role,section_platform_hint=contents_section_platform(t))
     # Keep flat TOCs intact. A category must actually be printed; never fabricate a parent.
     return sorted([*entries,*groups.values()],key=lambda r:(r['contents_digital_page'],r['box'][1],r['box'][0])) if groups or any(r.get('section_role')=='category' for r in entries) else entries
 
@@ -634,12 +729,14 @@ def printed_contents(pages, label, year, total):
         if not 4<=len(t)<=145 or len(tokens(t))>19 or not re.search(r'[A-Za-z]{3}',t): return ''
         if re.search(r'(?i)^(?:see (?:pg|page)|page\s+|copyright|available|published|subscribe|check out|you |your |we |get the |compare your |jump into |avoid |keep )|[©]|\b(?:all rights reserved|trademarks? of|see (?:pg|page))\b',t): return ''
         return t
-    def rows_for(p, source):
+    def rows_for(p, source, strategy='flat_list'):
         rows=[r for r in p.get(source,[]) if coords(r)]
         if not rows:return []
         w=max(r[1]+r[3] for r in rows); h=max(r[2]+r[4] for r in rows)
         if not w or not h:return []
-        result=[]; used=set()
+        result=[]; used=set(); column_bounds=contents_column_model(rows,w)
+        gap_ratio=.98 if strategy=='editorial_graphic' else .72 if strategy in ('multi_column','hierarchical') else .88
+        baseline_ratio=.95 if strategy=='editorial_graphic' else .70 if strategy in ('multi_column','hierarchical') else .85
         def add(n,t,r,kind,number=None):
             # A locator and the first title line may be fused into one OCR row.
             # Complete obvious line wraps before deduplication, regardless of locator style.
@@ -653,7 +750,7 @@ def printed_contents(pages, label, year, total):
             if not t or not 1<=n<=total*2+8:return
             mast=label.split('|')[0].strip()
             if mast and mast!='?' and ry>=h*.89 and ' '.join(tokens(mast)) in ' '.join(tokens(t)):return
-            result.append({'heading':t,'printed_start':n,'contents_digital_page':p['page'],'source':source,'box':list(r[1:5]),'locator_evidence':evidence,'layout_method':kind})
+            result.append({'heading':t,'printed_start':n,'contents_digital_page':p['page'],'source':source,'box':list(r[1:5]),'locator_evidence':evidence,'layout_method':kind,'layout_strategy':strategy})
         numbers=[r for r in rows if re.fullmatch(r'(?i)(?:p(?:age)?\.?\s*)?\d{1,3}',r[0].strip())]
         # A standalone locator can be on either side of a mixed-case title.
         for n in numbers:
@@ -661,7 +758,7 @@ def printed_contents(pages, label, year, total):
             options=[]
             for j,r in enumerate(rows):
                 t,rx,ry,tw,th=r[:5]; gap=max(rx-x-rw,x-rx-tw)
-                if r is n or gap< -3 or gap>w*.85 or abs(ry+th/2-cy)>max(5,min(th,rh)*(.85 if re.match(r'(?i)p',n[0]) else .52)) or not heading(t):continue
+                if r is n or (len(column_bounds)>1 and contents_column_index(r,column_bounds)!=contents_column_index(n,column_bounds)) or gap< -3 or gap>(column_bounds[contents_column_index(n,column_bounds)][1]-column_bounds[contents_column_index(n,column_bounds)][0])*gap_ratio or abs(ry+th/2-cy)>max(5,min(th,rh)*(baseline_ratio if re.match(r'(?i)p',n[0]) else baseline_ratio*.62)) or not heading(t):continue
                 if re.fullmatch(r'(?i)(?:p(?:age)?\.?\s*)?\d{1,3}',t.strip()) or re.match(r'^\d{1,3}\s+',t) or th<rh*.35 or th>rh*2.5:continue
                 options.append((max(0,gap)+abs(ry+th/2-cy)*3,j,r))
             if not options:continue
@@ -682,8 +779,10 @@ def printed_contents(pages, label, year, total):
     detected=[]; prior=None
     for p in pages[:min(12,len(pages))]:
         if p['page']==1:continue
-        rows=[]
-        for source in ('layout_lines','cached_vision_lines'):rows.extend(rows_for(p,source))
+        rows=[]; profiles={source:toc_layout_profile(p,source) for source in ('layout_lines','cached_vision_lines')}
+        page_profile=max(profiles.values(),key=lambda z:z.get('score',0))
+        for source in ('layout_lines','cached_vision_lines'):
+            if p.get(source):rows.extend(rows_for(p,source,profiles[source]['strategy']))
         # Prefer clean separated vision readings but retain distinct headings sharing a page.
         by={}
         for r in sorted(rows,key=lambda r:(r['heading'].count('(')>r['heading'].count(')') or bool(re.search(r'(?i)\b(?:the|of|and|in|a|to)$',r['heading'])),r['source']!='cached_vision_lines',r['layout_method']!='separate_locator',-len(r['heading']))):
@@ -696,10 +795,15 @@ def printed_contents(pages, label, year, total):
             if existing and any(x['source']=='cached_vision_lines' for _,x in existing) and r['source']!='cached_vision_lines':continue
             existing.append((key,r))
         entries=[r for k in sorted(by) for _,r in by[k]]
+        for entry in entries:
+            profile=profiles.get(entry['source'],page_profile)
+            entry['layout_strategy']=profile['strategy'];entry['layout_confidence']=profile['confidence'];entry['layout_signals']=profile['signals']
+        for source in ('layout_lines','cached_vision_lines'):
+            attach_contents_descriptions(p,[r for r in entries if r['source']==source],source)
         # Dense alphabetical game indexes are not feature/department TOCs even
         # when they carry a Contents masthead. Look for display hierarchy or
         # leading numbered heading rows instead of ordinary directory lines.
-        layout=[r for r in p.get('layout_lines',[]) if coords(r) and len(tokens(r[0]))>=2]
+        layout=[r for r in p.get('layout_lines',[]) if coords(r) and len(tokens(r[0]))>=1 and len(r[0].strip())>=4]
         body_height=statistics.median(r[4] for r in layout) if layout else 0
         display_count=sum(r['box'][3]>=body_height*1.35 for r in entries if body_height and r['source']=='layout_lines')
         leading_count=sum(r['layout_method']=='leading_locator' or (r['layout_method']=='separate_locator' and isinstance(r['locator_evidence'],list) and any(coords(q) and q[0].strip()==r['locator_evidence'][0].strip() and q[1]<r['box'][0] and abs(q[2]-r['box'][1])<r['box'][3] for q in p.get(r['source'],[]))) for r in entries)
@@ -1023,7 +1127,7 @@ def discovery_main():
     ap.add_argument('--issue-year',type=int,help='Optional explicit publication year when the catalog report has no cover date')
     pick=ap.add_mutually_exclusive_group(); pick.add_argument('--list',action='store_true'); pick.add_argument('--latest',action='store_true'); pick.add_argument('--select'); pick.add_argument('--index-directory',type=Path)
     a=ap.parse_args()
-    if not 1<=a.budget_seconds<=180: ap.error('Budget must be between 1 and 180 seconds')
+    if not 1<=a.budget_seconds<=360: ap.error('Budget must be between 1 and 360 seconds')
     if a.issue_year is not None and not 1900<=a.issue_year<=2100: ap.error('Invalid issue year')
     if a.index_directory: directory=a.index_directory; label=a.label or 'Explicit index directory'
     else:
@@ -1911,19 +2015,65 @@ def targeted_article_vision(a,out,baseline):
         report['error']=str(exc)[:500]; return finish('runtime_error')
 
 
-def contents_game_candidates(heading, exact, aliases, year):
-    """Use only explicitly printed platform qualifiers, never infer from issue majority."""
+def contents_title_keys(value):
+    """Normalize punctuation and a clearly hyphenated single-letter prefix without dropping sequel data."""
+    raw=region_text(str(value or '')).strip(); keys={' '.join(tokens(raw))}
+    m=re.match(r'^\s*([A-Za-z])\s*[-–—]\s*([A-Za-z]{3,})(.*)$',raw)
+    if m:keys.add(' '.join(tokens(m.group(1)+m.group(2)+m.group(3))))
+    return {k for k in keys if k}
+
+
+def contents_game_candidates(heading, exact, aliases, subtitle_aliases, year, inherited_platform=None):
+    """Resolve an exact TOC title against its printed platform or an explicit parent-section platform."""
     m=re.fullmatch(r'(.+?)\s*\(([^()]+)\)\s*',heading)
-    if not m: return '',None,[]
-    title=m[1].strip(); platform=PLATFORM_HEADINGS.get(' '.join(tokens(m[2])))
+    title=m[1].strip() if m else heading.strip()
+    platform=PLATFORM_HEADINGS.get(' '.join(tokens(m[2]))) if m else None
+    platform=platform or inherited_platform
     if not platform:return title,None,[]
-    # A labelled feature may introduce a game title (e.g. ProClassic – ...).
-    title=re.sub(r'(?i)^(?:proclassic|review|preview|game review|game preview|game feature|walkthrough|strategy guide|special feature)\s*[:–—-]\s*','',title)
-    key=' '.join(tokens(title)); pk=platform_key(platform)
-    candidates={str(g['id']):g for g in exact.get(key,[]) if platform_key(g['platform'])==pk}
+    title=re.sub(r'(?i)^(?:proclassic|proview|prochallenge|protips|review|preview|game review|game preview|game feature|walkthrough|strategy guide|special feature)\s*[:–—-]\s*','',title)
+    pk=platform_key(platform); candidates={}
+    keys=contents_title_keys(title)
+    for key in keys:
+        candidates.update({str(g['id']):g for g in exact.get(key,[]) if platform_key(g['platform'])==pk})
     if not candidates:
-        candidates={str(g['id']):g for g,kind in aliases.get(key,[]) if platform_key(g['platform'])==pk}
+        for key in keys:
+            candidates.update({str(g['id']):g for g,kind in aliases.get(key,[]) if platform_key(g['platform'])==pk})
+    if not candidates:
+        for key in keys | set().union(*(subtitle_root_keys(k) for k in keys)):
+            for g in subtitle_aliases.get((key,pk),{}).values():
+                candidates[str(g['id'])]=dict(g,article_subtitle_candidate=True,match_method='subtitle_root_abbreviation')
     return title,platform,[dict(g,chronology=chronology(g,year)) for g in candidates.values()]
+
+
+def choose_contents_game(viable,corroborated,platform,subtitle_candidate=False,scope_conflict=False):
+    """Promote only unique, context-compatible titles; abbreviated roots always require human review."""
+    if scope_conflict:return None
+    if platform and len(viable)==1:return viable[0]
+    if not platform and len(corroborated)==1:return corroborated[0]
+    if not platform and len(viable)==1 and not subtitle_candidate:return viable[0]
+    return None
+
+
+def build_contents_mention_trie(catalog,deadline):
+    """Index complete catalog titles and explicit aliases for mentions in TOC article headings and blurbs."""
+    trie={}; common={'about','action','adventure','baseball','computer','football','game','games','guide','power','quest','review','reviews','sports','strategy','super','tips','video','world'}
+    for row in catalog:
+        if time.monotonic()>=deadline:raise TimeoutError('Budget expired building contents game index')
+        variants=[row['title']]
+        for field in ('alternateTitles','alternateNames','aliases','alternativeTitles'):
+            values=row.get(field,[]);values=[values] if isinstance(values,str) else values
+            if isinstance(values,list):
+                for value in values:
+                    if isinstance(value,dict):value=value.get('title') or value.get('name')
+                    if isinstance(value,str):variants.append(value)
+        for raw in variants:
+            key=' '.join(tokens(raw));parts=key.split()
+            if not key or (len(parts)==1 and (len(parts[0])<4 or parts[0] in common)):continue
+            node=trie
+            for token in parts:node=node.setdefault(token,{})
+            terminal=node.setdefault(None,[]);info=game_info(row)
+            if not any(g['id']==info['id'] for g in terminal):terminal.append(info)
+    return trie
 
 
 def unified_review(out, document_key=None, catalog_path=None):
@@ -2207,7 +2357,7 @@ def unified_review(out, document_key=None, catalog_path=None):
     # experimental section parser. A unique exact/explicit alias + printed
     # platform + mapped article destination is strong feature evidence.
     contents=printed_contents(list(page_map.values()),base['label'],base.get('issue_year'),total)
-    exact=defaultdict(list); aliases={}
+    exact=defaultdict(list); aliases={}; subtitle_aliases=defaultdict(dict); mention_trie={}
     if catalog_path is not None and contents:
         catalog=catalog_rows(read(Path(catalog_path)))
         for row in catalog: exact[' '.join(tokens(row['title']))].append(game_info(row))
@@ -2217,27 +2367,97 @@ def unified_review(out, document_key=None, catalog_path=None):
         for row in catalog: by_platform[platform_key(row['platform'])].append(row)
         for rows in by_platform.values():
             for alias,values in build_aliases(rows,alias_deadline).items():aliases.setdefault(alias,[]).extend(values)
+        for row in catalog:
+            variants=[row['title']]
+            for field in ('alternateTitles','alternateNames','aliases','alternativeTitles'):
+                vals=row.get(field,[]);vals=[vals] if isinstance(vals,str) else vals
+                if isinstance(vals,list):
+                    variants.extend(v if isinstance(v,str) else (v.get('title') or v.get('name') or '') for v in vals if isinstance(v,(str,dict)))
+            for raw in variants:
+                roots=[raw];parts=re.split(r':|\s[-–—]\s',raw,maxsplit=1)
+                if len(parts)==2:roots.append(parts[0])
+                for root in roots:
+                    for alias_key in subtitle_root_keys(root):
+                        if len(alias_key.replace(' ',''))>=4:subtitle_aliases[(alias_key,platform_key(row['platform']))][str(row['id'])]=game_info(row)
+        try:mention_trie=build_contents_mention_trie(catalog,time.monotonic()+15)
+        except TimeoutError:mention_trie={}
     for i,r in enumerate(contents):
-        title,platform,candidates=contents_game_candidates(r['heading'],exact,aliases,base.get('issue_year'))
+        start=r.get('digital_start',{}).get('digital')
+        page_platform=None;page_platform_evidence=[]
+        if start and not r.get('section_platform_hint') and page_map.get(start):
+            page_platform,page_platform_evidence=page_platform_hint(page_map[start])
+        inherited_platform=r.get('section_platform_hint') or page_platform
+        title,platform,candidates=contents_game_candidates(r['heading'],exact,aliases,subtitle_aliases,base.get('issue_year'),inherited_platform)
         if not platform:
             if r.get('section_role')!='article' or r.get('coverage_role') in ('coverdisk','editorial','department'):continue
-            title=r['heading']; key=' '.join(tokens(title))
-            candidates=[dict(g,chronology=chronology(g,base.get('issue_year'))) for g in exact.get(key,[])]
+            title=r['heading']; keys=contents_title_keys(title); raw_candidates={}
+            for key in keys:
+                raw_candidates.update({str(g['id']):g for g in exact.get(key,[])})
+            if not raw_candidates:
+                for key in keys:
+                    raw_candidates.update({str(g['id']):dict(g,match_method='catalog_alias') for g,kind in aliases.get(key,[])})
+            if not raw_candidates:
+                for key in keys | set().union(*(subtitle_root_keys(k) for k in keys)):
+                    for (alias_key,pk),values in subtitle_aliases.items():
+                        if alias_key==key:
+                            for g in values.values():raw_candidates[str(g['id'])]=dict(g,article_subtitle_candidate=True,match_method='subtitle_root_abbreviation')
+            candidates=[dict(g,chronology=chronology(g,base.get('issue_year'))) for g in raw_candidates.values()]
             if not candidates:continue
         start=r['digital_start'].get('digital'); viable=[c for c in candidates if eligible(c)]
         r['catalog_candidates']=viable
         if not start or start==r['contents_digital_page'] or not page_map.get(start):continue
         corroborated=[c for c in viable if c['id'] in games and any(e['digital_page']==start and substantive_kind(e['content_kind']) for e in games[c['id']]['evidence'])]
-        chosen=viable[0] if platform and len(viable)==1 else corroborated[0] if not platform and len(corroborated)==1 else None
+        subtitle_candidate=any(c.get('article_subtitle_candidate') for c in viable)
+        explicit_match=re.fullmatch(r'.+?\s*\(([^()]+)\)\s*',r['heading'])
+        explicit_platform=PLATFORM_HEADINGS.get(' '.join(tokens(explicit_match[1]))) if explicit_match else None
+        scope_conflict=bool((explicit_platform and r.get('section_platform_hint') and platform_key(explicit_platform)!=platform_key(r['section_platform_hint'])) or (page_platform and r.get('section_platform_hint') and platform_key(page_platform)!=platform_key(r['section_platform_hint'])) or (explicit_platform and page_platform and platform_key(explicit_platform)!=platform_key(page_platform)))
+        r['platform_scope_conflict']=scope_conflict
+        r['platform_scope_source']='printed_heading' if explicit_platform else 'parent_section' if r.get('section_platform_hint') else 'article_page' if page_platform else None
+        chosen=choose_contents_game(viable,corroborated,platform,subtitle_candidate,scope_conflict)
         r['related_review_game_ids']=[chosen['id']] if chosen else []
+        r['article_platform_hint']=platform
+        r['article_platform_evidence']=page_platform_evidence
+        r['game_mentions']=[]
         if not candidates:continue
+        strong_platform_scope=r.get('platform_scope_source') in ('printed_heading','parent_section')
         add('printed-contents.json',i,start,title,r.get('coverage_role') if r.get('coverage_role') in ('Game review','Game preview','Strategy guide','Game feature / article') else 'Game feature / article (TOC lead)',candidates,chosen,
-            'platform_supported_review' if chosen and platform else 'section_inferred_review' if chosen else 'unresolved',
-            {'collection':'printed_contents','identity_method':'explicit_contents_title_and_platform' if platform else 'contents_title_platform_unverified',
-             'article_platform_hint':platform,'context_compatible_catalog_ids':[c['id'] for c in viable],
+            'section_inferred_review' if chosen and (subtitle_candidate or not strong_platform_scope) else 'platform_supported_review' if chosen and platform else 'section_inferred_review' if chosen else 'unresolved',
+            {'collection':'printed_contents','identity_method':'platform_qualified_subtitle_root_candidate' if subtitle_candidate else 'explicit_contents_title_and_platform' if strong_platform_scope else 'article_page_platform_context' if platform else 'unique_unqualified_catalog_title' if chosen else 'contents_title_platform_unverified',
+             'article_platform_hint':platform,'article_platform_evidence':page_platform_evidence,'platform_conflict':scope_conflict,
+             'context_compatible_catalog_ids':[c['id'] for c in viable],
              'contents_observations':[r['locator_evidence']], 'contents_digital_page':r['contents_digital_page'],
              'printed_start':r['printed_start'],'digital_start_mapping':r['digital_start'],
              'quotes':[{'quote':r['heading'],'source':'contents heading'}]},'unverified_section_lead')
+    mention_index=0;seen_toc_mentions=set();mention_deadline=time.monotonic()+15
+    if mention_trie:
+        for r in contents:
+            if time.monotonic()>=mention_deadline:break
+            start=r.get('digital_start',{}).get('digital');description=r.get('description_text','')
+            source_text=' '.join(x for x in (r.get('heading',''),description) if x)
+            if not start or not source_text or r.get('section_role') in ('category','reference') or r.get('coverage_role') in ('department','editorial','coverdisk','reference'):continue
+            hint=None if r.get('platform_scope_conflict') else (r.get('section_platform_hint') or r.get('article_platform_hint') or issue_scope)
+            kind=r.get('coverage_role') if r.get('coverage_role') in ('Game review','Game preview','Strategy guide','Game feature / article') else 'Game feature / article'
+            try:hits=list(find_matches(source_text,mention_trie,mention_deadline))
+            except TimeoutError:break
+            for hit in hits:
+                ids=tuple(sorted(str(g['id']) for g in hit['games']));marker=(ids,start)
+                if marker in seen_toc_mentions or region_key(hit['printed_title'])==region_key(r['heading']):continue
+                seen_toc_mentions.add(marker)
+                all_candidates=[dict(g,chronology=chronology(g,base.get('issue_year'))) for g in hit['games']]
+                viable=[g for g in all_candidates if eligible(g) and (not hint or platform_key(g['platform'])==platform_key(hint))]
+                if not viable:continue
+                selected=viable[0] if len(viable)==1 else None
+                evidence={'collection':'printed_contents_description','article_heading':r['heading'],'parent_heading':r.get('parent_heading'),
+                    'description_ocr':description,'article_text':source_text,'catalog_mention':hit['printed_title'],'quote':hit['quote'],'contents_digital_page':r['contents_digital_page'],
+                    'printed_start':r['printed_start'],'digital_start_mapping':r['digital_start'],'article_platform_hint':hint,
+                    'context_compatible_catalog_ids':[g['id'] for g in viable],'identity_method':'catalog_title_in_toc_heading_or_description',
+                    'layout_strategy':r.get('layout_strategy'),'source_ocr_truncated':False}
+                add('printed-contents-mentions.json',mention_index,start,hit['printed_title'],kind,all_candidates,selected,
+                    'section_inferred_review' if selected else 'unresolved',evidence,'unverified_contents_article_mention')
+                r['game_mentions'].append({'title':hit['printed_title'],'game_id':selected['id'] if selected else None,
+                    'candidates':[{'id':g['id'],'title':g['title'],'platform':g['platform']} for g in viable],'digital_page':start})
+                if selected and selected['id'] not in r['related_review_game_ids']:r['related_review_game_ids'].append(selected['id'])
+                mention_index+=1
     save(out/'printed-contents.json',{'source_fingerprint':fp,'records':contents})
 
     for i,r in enumerate(regions):
@@ -2334,7 +2554,7 @@ def entry():
     helper.add_argument('--budget-seconds',type=int,default=120)
     helper.add_argument('--catalog',type=Path,default=DATA/'config/launchbox.integration.json')
     b,_=helper.parse_known_args(rest)
-    if not 1<=b.budget_seconds<=180: ap.error('Budget must be 1–180 seconds')
+    if not 1<=b.budget_seconds<=360: ap.error('Budget must be 1–360 seconds')
     if not a.internal_run:
         deadline=started+b.budget_seconds
         proc=subprocess.Popen([sys.executable,str(Path(__file__).resolve()),*sys.argv[1:],'--internal-run','--absolute-deadline',str(deadline)],start_new_session=True)

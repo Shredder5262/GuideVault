@@ -1,7 +1,8 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Text.Json;
 
-// Read-only scan bridge to the image-owned v5.1 engine. Decisions use the existing relationship store.
+// Read-only scan bridge to the image-owned adaptive TOC/game-matching engine. Decisions use the existing relationship store.
 internal static class GuidevaultContentIntelligence
 {
     private const string Python = "/opt/guidevault-vision/bin/python";
@@ -128,8 +129,15 @@ internal static class GuidevaultContentIntelligence
         var key = GuidevaultDocumentIndex.ContentIntelligenceKey(item);
         var fingerprint = key.Split('/')[1];
         var index = GuidevaultDocumentIndex.ContentIntelligenceDirectory(root, item, fingerprint);
-        if (!File.Exists(Path.Combine(index, "manifest.json")))
+        var manifestPath=Path.Combine(index,"manifest.json");
+        if (!File.Exists(manifestPath))
             throw new InvalidOperationException("Index this magazine using Scan Magazine before running Content Intelligence.");
+        // Keep the two-minute target for smaller issues, but allow a bounded amount
+        // of analysis time for larger magazines. The unified indexing job's own
+        // cancellation token remains the overall end-to-end ceiling.
+        using var manifest=JsonDocument.Parse(await File.ReadAllTextAsync(manifestPath,token));
+        var totalPages=manifest.RootElement.TryGetProperty("totalPages",out var pageCount)&&pageCount.TryGetInt32(out var parsedPages)?Math.Clamp(parsedPages,1,10000):1;
+        var analysisBudgetSeconds=Math.Clamp(90+2*totalPages,120,360);
         // The engine validates every indexed page itself; no expensive index rebuild in this request.
         var extension = Path.GetExtension(item.Path).ToLowerInvariant();
         if (visual && extension is not (".cbz" or ".zip" or ".pdf"))
@@ -144,13 +152,13 @@ internal static class GuidevaultContentIntelligence
             UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true
         }};
         foreach (var arg in new[] { Script, "--index-directory", index, "--document-key", key, "--label", label,
-            "--catalog", catalogPath, "--output", run, "--budget-seconds", "178" }) process.StartInfo.ArgumentList.Add(arg);
+            "--catalog", catalogPath, "--output", run, "--budget-seconds", analysisBudgetSeconds.ToString(CultureInfo.InvariantCulture) }) process.StartInfo.ArgumentList.Add(arg);
         if (visual) foreach (var arg in new[] { "--visual", "--source", item.Path }) process.StartInfo.ArgumentList.Add(arg);
         process.StartInfo.Environment["GUIDEVAULT_DATA"] = root;
         process.StartInfo.Environment["HF_HUB_OFFLINE"] = "1";
         process.StartInfo.Environment["OMP_THREAD_LIMIT"] = "2";
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
-        deadline.CancelAfter(TimeSpan.FromSeconds(180));
+        deadline.CancelAfter(TimeSpan.FromSeconds(analysisBudgetSeconds));
         var watch = Stopwatch.StartNew();
         process.Start();
         async Task ReadProgress()
@@ -196,7 +204,7 @@ internal static class GuidevaultContentIntelligence
             return (report, Math.Round(watch.Elapsed.TotalSeconds, 2));
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested)
-        { throw new InvalidOperationException("Content Intelligence reached the 180-second analysis safety limit. Previous review retained."); }
+        { throw new InvalidOperationException("Content Intelligence reached its adaptive analysis allowance (up to six minutes). Previous review retained."); }
         finally
         {
             try { if (!process.HasExited) { process.Kill(entireProcessTree: true); await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(3)); } } catch { }
