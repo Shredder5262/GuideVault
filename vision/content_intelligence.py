@@ -3,7 +3,7 @@
 import argparse, json, os, re, sys, time, tempfile, unicodedata, statistics
 from collections import Counter, defaultdict
 from pathlib import Path
-REV = 'content-intelligence-v6.9-visual-discovery'
+REV = 'content-intelligence-v7.0-editorial-structure'
 DATA = Path(os.environ.get("GUIDEVAULT_DATA", "/data"))
 def read(p):
     return json.loads(p.read_text(encoding='utf-8-sig'))
@@ -326,9 +326,71 @@ def commercial_region_signals(raw):
     return []
 
 
+def editorial_digest_entries(p):
+    """Recover an early editorial digest with a masthead and repeated heading/blurb blocks.
+
+    No game catalog, publication name or printed folio is required. Require an
+    independent imprint, a strong issue-introduction cue, at least four aligned
+    display headings with prose, and at least three editorial synopsis blocks.
+    This is intentionally not a general article or game-list classifier.
+    """
+    if not 2<=p['page']<=8:return []
+    size=p.get('layout_size') or []
+    if len(size)<2 or not all(isinstance(v,(int,float)) and v>0 for v in size[:2]):return []
+    width,height=size[:2]; raw=p.get('text','')
+    if not re.search(r'(?i)\b(?:published by|ISSN|editorial offices|all rights reserved)\b',raw):return []
+    if not re.search(r'(?i)\b(?:executive editor|editorial assistant|art director|managing editor|editor in chief)\b',raw):return []
+    # Never exempt a transactional form or a retailer/manufacturer advertisement.
+    if re.search(r'(?i)\b(?:order yours|mail to:|sign me up|check or money order|credit card number|available at (?:your|toys)|send your name and address)\b',raw):return []
+    rows=[r for r in p.get('layout_lines',[]) if coords(r) and height*.08<r[2]<height*.86]
+    if not rows:return []
+    heads=[r for r in rows if 4<=len(r[0].strip())<=55 and 1<=len(tokens(r[0]))<=7 and r[0].isupper() and r[4]>=height*.010 and not re.search(r'[:.!?]$',r[0].strip())]
+    def editorial_role(t,body):
+        k=' '.join(tokens(t)); b=' '.join(tokens(body))
+        if re.search(r'\b(?:reviews? of|give you reviews|reviewed here|our reviews)\b',b) or re.search(r'\breviews?\b',k):return 'Game review'
+        if re.search(r'\b(?:previews? of|release schedule|games to be reviewed)\b',b) or re.search(r'\b(?:previews?|coming soon)\b',k):return 'Game preview'
+        if re.search(r'\b(?:tips|tricks|cheats|passwords|codes)\b',b) or re.search(r'(?:tips|tricks|cheats)$',k):return 'Strategy guide'
+        return 'department'
+    best=[]
+    for anchor in heads:
+        lane=sorted([r for r in heads if abs(r[1]-anchor[1])<=width*.045],key=lambda r:r[2])
+        if len(lane)<4:continue
+        blocks=[]
+        for i,r in enumerate(lane):
+            t,x,y,w,h=r[:5];end=lane[i+1][2] if i+1<len(lane) else min(height*.86,y+height*.13)
+            body=[q for q in rows if y+h*.65<q[2]<end and abs(q[1]-x)<=width*.055 and q[4]<=h*1.35 and len(tokens(q[0]))>=3 and q[3]>=width*.055 and not q[0].isupper()]
+            body.sort(key=lambda q:q[2]); lines=[q[0] for q in body[:5]]; desc=' '.join(lines)
+            if len(tokens(desc))<10 or not re.search(r'[a-z]',desc):continue
+            blocks.append((r,desc,lines))
+        if len(blocks)<4:continue
+        cues=sum(bool(re.search(r'(?i)\b(?:this issue|last issue|next issue|this month|we(?:[’\']ll| give| review| have|\b)|our|you|readers?|reviews?|previews?|tips|questions|contest|imports)\b',desc)) for _,desc,_ in blocks)
+        # A repeated editorial column must be distinct from the staff masthead.
+        staff=[r for r in rows if re.search(r'(?i)\b(?:editor|advertising manager|production coordinator|subscriptions)\b',r[0]) and abs(r[1]-anchor[1])>width*.12]
+        intro=' '.join(r[0] for r in p.get('layout_lines',[]) if coords(r) and r[2]<blocks[0][0][2] and r[1]+r[3]/2>anchor[1] and len(tokens(r[0]))>=5)
+        if len(staff)<2 or cues<max(3,len(blocks)*.6) or not re.search(r'(?i)\b(?:this issue|this month|next issue|readers|reviews|previews|turn the page|inside)\b',intro):continue
+        if len(blocks)>len(best):best=blocks
+    result=[]
+    for r,desc,lines in best:
+        # Cover credit is not a TOC department; it may follow the final blurb.
+        clean=[]
+        for line in lines:
+            if re.match(r'(?i)^cover (?:art|illustration|photo)\s*:',line):break
+            clean.append(line)
+        if clean:desc=' '.join(clean);lines=clean
+        role=editorial_role(r[0],desc)
+        result.append(dict(heading=r[0].strip(),printed_start=None,contents_digital_page=p['page'],source='layout_lines',box=list(r[1:5]),locator_evidence=[r[0]],description_text=desc,description_evidence=lines,layout_method='editorial_digest',layout_strategy='editorial_graphic',layout_confidence=.75,layout_signals=['aligned editorial heading and synopsis blocks','separate staff masthead and issue introduction'],section_role='article',coverage_role=role,department_heading=True,unnumbered_summary=True,section_platform_hint=None))
+    return result
+
+
 def strong_promotion(page):
     text=promotion_text(page)
     raw='\n'.join([page.get('text',''), *[r[0] for f in ('layout_lines','cached_vision_lines') for r in page.get(f,[]) if r and isinstance(r[0],str)]])
+    # Explicit retailer distribution copy is stronger than gameplay marketing text.
+    if re.search(r'(?i)\bavailable at\b.{0,160}\b(?:catalog|retailers?|boutique|stores?|software etc)\b',raw.replace('\n',' ')) and (re.search(r'[$£€]\s*\d',raw) or re.search(r'(?i)\b(?:copyright|trademark|technologies|catalog)\b',raw)):
+        return ['retailer distribution copy','commercial price or manufacturer notice']
+    if re.search(r'(?i)\b(?:through|from)\s+\w+\s+catalog\b',raw) and re.search(r'(?i)\b(?:give.away|send your name|more affordable|available|free video)\b',raw):return ['retailer catalog distribution','commercial offer']
+    if re.search(r'(?i)\bmail to\s*:',raw) and re.search(r'(?i)\b(?:subscription|each issue|sign me|issues for|subscribe)\b',raw):return ['subscription solicitation']
+    if editorial_digest_entries(page):return []
     commercial=commercial_region_signals(raw)
     if commercial and not explicit_contents_heading(page):return commercial
     patterns=[r'\border back issues\b',r'\bcredit card\b',r'\bpostage and handling\b',r'\bcheck or money order\b',r'\bcontest entry form\b',r'\bgrand prize\b',r'\bsubscription(?:s| form)?\b',r'\bsubscribe now\b',r'\b(?:name|city)\s+(?:address|state)\b']
@@ -964,6 +1026,7 @@ def printed_contents(pages, label, year, total):
     detected=[]; prior=None
     for p in pages:
         if p['page']==1 or (p['page']>12 and not explicit_contents_heading(p)) or strong_promotion(p):continue
+        digest=editorial_digest_entries(p)
         rows=[]; profiles={source:toc_layout_profile(p,source) for source in ('layout_lines','cached_vision_lines')}
         page_profile=max(profiles.values(),key=lambda z:z.get('score',0))
         for source in ('layout_lines','cached_vision_lines'):
@@ -995,7 +1058,7 @@ def printed_contents(pages, label, year, total):
         group_count=max((len(contents_groups(p,source)) for source in ('layout_lines','cached_vision_lines')),default=0)
         explicit=explicit_contents_heading(p)
         explicit_directory=any(contents_category(q[0])=='reference' for q in layout)
-        if len(layout)>65 and display_count<3 and group_count<2 and (not explicit or explicit_directory):continue
+        if len(layout)>65 and display_count<3 and group_count<2 and (not explicit or explicit_directory) and not digest:continue
         imprint=bool(re.search(r'(?i)\b(?:ISSN|all rights reserved|published monthly)\b|©',p.get('text','')))
         locators={r['printed_start'] for r in entries}
         continuation=prior is not None and p['page']==prior+1 and len(locators)>=4 and len(locators&{r['printed_start'] for r in detected})<=1
@@ -1006,6 +1069,8 @@ def printed_contents(pages, label, year, total):
             detected.extend(mixed);prior=p['page']
         elif len(locators)>=2 and (explicit or structured or (imprint and len(locators)>=4 and (display_count>=3 or leading_count>=4)) or continuation):
             detected.extend(entries);prior=p['page']
+        elif digest:
+            detected.extend(digest);prior=p['page']
     if not detected:return []
     # Use existing anchored pagination. Add standalone footer folios only when a
     # stable offset is corroborated on several distinct digital pages.
@@ -1058,8 +1123,8 @@ def printed_contents(pages, label, year, total):
                     mapping={'digital':d,'method':'corroborated_offset_adjacent_title','support':support+[{'digital':q['page'],'title_evidence':r['heading']} for q in nearby]}
         if mapping['digital'] is not None and not 1<=mapping['digital']<=total:mapping={'digital':None,'method':'unresolved','support':[]}
         out.append({**r,'digital_start':mapping})
-    recovered=[r for r in out if r.get('mixed_row_recovery')]
-    normal=[r for r in out if not r.get('mixed_row_recovery')]
+    recovered=[r for r in out if r.get('mixed_row_recovery') or r.get('unnumbered_summary')]
+    normal=[r for r in out if not (r.get('mixed_row_recovery') or r.get('unnumbered_summary'))]
     result=sorted([*contents_hierarchy(normal,pages),*recovered],key=lambda r:(r['contents_digital_page'],r['box'][1],r['box'][0])) if recovered else contents_hierarchy(normal,pages)
     for entry in result:
         if entry.get('printed_start') and not entry.get('section_role'):
@@ -2203,6 +2268,7 @@ def directory_context(p, records, context):
 
 def dedicated_contents_feature(row):
     """A named game article, not a review/preview roundup or short tips department."""
+    if row.get('department_heading'):return False
     if row.get('section_role') != 'article' or not row.get('digital_start', {}).get('digital'):
         return False
     if row.get('coverage_role') not in ('Strategy guide', 'Walkthrough', 'Game feature / article'):
@@ -2226,7 +2292,7 @@ def toc_department_names(contents):
         role=row.get('section_role')
         # Parent categories and explicitly named departments are eligible;
         # a top-level numbered review/preview/tips block is also a department.
-        if not heading or not (role in ('category','department','reference') or
+        if not heading or not (role in ('category','department','reference') or row.get('department_heading') or
                 (not row.get('parent_section_id') and not row.get('parent_heading') and contents_category(heading))):continue
         key=region_key(heading)
         if key and key not in seen:
@@ -2289,7 +2355,7 @@ def toc_recovery_candidates(pages):
         lines=[r[0] for r in p.get('layout_lines',[]) if coords(r)]
         groups=sum(bool(contents_category(t)) for t in lines)
         locators=sum(bool(re.search(r'(?:^\d{1,3}\s+\D|\s+\d{1,3}\W*$|^\d{1,3}$)',t)) for t in lines)
-        score=100*explicit+min(groups,5)*6+min(locators,10)*2+max(0,10-n)
+        score=100*explicit+80*bool(editorial_digest_entries(p))+min(groups,5)*3+min(locators,10)+max(0,12-n)*4
         scored.append((score,n))
     return [n for _,n in sorted(scored,key=lambda v:(-v[0],v[1]))[:3]]
 
@@ -2367,7 +2433,7 @@ def visual_toc_candidates(pages):
     # Reserve a slot for a conventional early contents page rather than using
     # only OCR-derived rankings (which can favour dense non-contents pages).
     early=next((n for n in (3,4,2,5,6) if n in eligible and n not in ranked[:2]),None)
-    return list(dict.fromkeys([*ranked[:2], *([early] if early is not None else []), *ranked]))[:3]
+    return list(dict.fromkeys([*ranked[:1], *([early] if early is not None else []), *ranked]))[:3]
 
 
 def visual_toc_lines(result, target, crop=None):
@@ -2715,6 +2781,47 @@ def build_contents_mention_trie(catalog,deadline):
             terminal=node.setdefault(None,[]);info=game_info(row)
             if not any(g['id']==info['id'] for g in terminal):terminal.append(info)
     return trie
+
+
+def digest_article_matches(entry,pages,contexts,trie,year,deadline):
+    """Match a digest synopsis to individual articles, not every title to one page.
+
+    Require a full display heading and independent local review/tips evidence.
+    Preserve competing editions; a CD label must never silently select a HuCard.
+    """
+    if not entry.get('unnumbered_summary') or entry.get('coverage_role') not in ('Game review','Game preview','Strategy guide'):return []
+    hits=list(find_matches(entry.get('description_text',''),trie,deadline)); results=[]
+    for hit in hits:
+        key=hit['key']; occurrences=[]
+        for p in pages:
+            if time.monotonic()>=deadline:raise TimeoutError('Digest article matching budget expired')
+            if p['page']<=entry['contents_digital_page'] or contexts.get(p['page'],{}).get('kind') in ('advertisement','contents','cover','directory','checklist','scoreboard') or strong_promotion(p):continue
+            height=(p.get('layout_size') or [0,0])[1]
+            if not height:continue
+            rows=[r for r in p.get('layout_lines',[]) if coords(r)]; display=[r for r in rows if r[4]>=height*.013 and r[2]<height*.87 and len(tokens(r[0]))<=12]
+            options=[(r,r[0]) for r in display]
+            for r in display:
+                # Two adjacent, centered lines can be one complete title.
+                for q in display:
+                    if 0<q[2]-r[2]<=r[4]*1.8 and abs(q[1]+q[3]/2-r[1]-r[3]/2)<max(r[3],q[3])*.25 and .65*r[4]<=q[4]<=1.5*r[4]:
+                        options.append((r,r[0]+' '+q[0]))
+            for r,title in options:
+                if region_key(title)!=key:continue
+                y=r[2];x=r[1];w=r[3]; local=[q[0] for q in rows if y<q[2]<min(height*.92,y+height*.32) and min(x+w,q[1]+q[3])>max(x,q[1])]
+                body=' '.join(local); normalized=' '.join(tokens(body)); role=entry['coverage_role']
+                ratings=sum(bool(re.search(r'\b'+k+r'\b',normalized)) for k in ('playability','overall','graphics','music'))
+                tips=bool(re.search(r'\b(?:press|hold|button|password|code|secret|tip|trick)\b',normalized))
+                if len(tokens(body))<12 or (role=='Game review' and ratings<2) or (role=='Strategy guide' and not tips) or role=='Game preview':continue
+                # Use only explicit media/platform labels near the review heading.
+                nearby=' '.join(q[0] for q in rows if y<=q[2]<=y+height*.10 and min(x+w,q[1]+q[3])>max(x,q[1]))
+                platform=None
+                if re.search(r'(?i)\bturbo\s*chip\b',nearby):platform='NEC TurboGrafx-16'
+                elif re.search(r'(?i)\b(?:super\s+)?c\s*d[\s—_-]*rom\b',nearby) and re.search(r'(?i)\b(?:tg-16|turbografx|turbochip)\b',entry.get('description_text','')):platform='NEC TurboGrafx-CD'
+                occurrences.append((p['page'],title,platform,nearby));break
+        if len(occurrences)!=1:continue
+        n,title,platform,quote=occurrences[0]
+        results.append(dict(hit=hit,digital_page=n,title=title,platform=platform,platform_quote=quote))
+    return results
 
 
 def locate_mixed_contents_article(entry,pages,contexts,trie,year,platform,deadline):
@@ -3097,6 +3204,7 @@ def unified_review(out, document_key=None, catalog_path=None):
         except TimeoutError:break
     for i,r in enumerate(contents):
         r['game_mentions']=[]; r['related_review_game_ids']=[]
+        if r.get('unnumbered_summary'):continue
         start=r.get('digital_start',{}).get('digital')
         page_platform=None;page_platform_evidence=[]
         if start and not r.get('section_platform_hint') and page_map.get(start):
@@ -3167,6 +3275,38 @@ def unified_review(out, document_key=None, catalog_path=None):
     if mention_trie:
         for r in contents:
             if time.monotonic()>=mention_deadline:break
+            if r.get('unnumbered_summary'):
+                try: matches=digest_article_matches(r,list(page_map.values()),contexts,mention_trie,base.get('issue_year'),mention_deadline)
+                except TimeoutError:break
+                if matches:
+                    r['digital_start']={'digital':min(m['digital_page'] for m in matches),'method':'first_corroborated_editorial_article','support':[{'digital':m['digital_page'],'title':m['title']} for m in matches]}
+                for m in matches:
+                    hit=m['hit']; n=m['digital_page']; hint=m['platform'] or issue_scope
+                    candidates=[dict(g,chronology=chronology(g,base.get('issue_year'))) for g in hit['games']]
+                    viable=[g for g in candidates if eligible(g) and (not hint or platform_key(g['platform'])==platform_key(hint))]
+                    selected=viable[0] if len(viable)==1 else None
+                    evidence={'collection':'editorial_digest_article','article_heading':r['heading'],'contents_digital_page':r['contents_digital_page'],'printed_start':None,'article_platform_hint':hint,'context_compatible_catalog_ids':[g['id'] for g in viable],'identity_method':'exact_digest_title_and_editorial_heading','quotes':[{'quote':hit['printed_title'],'source':'contents synopsis'},{'quote':m['title'],'source':'article heading'},{'quote':m['platform_quote'],'source':'nearby article labels'}]}
+                    add('printed-contents-mentions.json',mention_index,n,hit['printed_title'],r['coverage_role'],candidates,selected,'section_inferred_review' if selected else 'unresolved',evidence,'unverified_contents_article_mention')
+                    r['game_mentions'].append({'title':hit['printed_title'],'game_id':selected['id'] if selected else None,'candidates':[{'id':g['id'],'title':g['title'],'platform':g['platform']} for g in viable],'digital_page':n})
+                    if selected and selected['id'] not in r['related_review_game_ids']:r['related_review_game_ids'].append(selected['id'])
+                    mention_index+=1
+                matched_keys={m['hit']['key'] for m in matches}
+                # Keep literal, title-cased multiword leads visible when a damaged
+                # article heading prevents independent verification. Never promote
+                # an uncorroborated synopsis match into the magazine metadata.
+                try: remaining=list(find_matches(r.get('description_text',''),mention_trie,mention_deadline)) if r['coverage_role'] in ('Game review','Strategy guide','Game preview') else []
+                except TimeoutError:remaining=[]
+                for hit in remaining:
+                    words=hit['printed_title'].split()
+                    if hit['key'] in matched_keys or len(words)<2 or not words[0][:1].isupper() or not words[-1][:1].isupper():continue
+                    matched_keys.add(hit['key'])
+                    candidates=[dict(g,chronology=chronology(g,base.get('issue_year'))) for g in hit['games']]
+                    viable=[g for g in candidates if eligible(g) and (not issue_scope or platform_key(g['platform'])==platform_key(issue_scope))]
+                    if not viable:continue
+                    add('printed-contents-mentions.json',mention_index,r['contents_digital_page'],hit['printed_title'],'Contents reference',candidates,None,'unresolved',{'collection':'editorial_digest_article','article_heading':r['heading'],'contents_digital_page':r['contents_digital_page'],'printed_start':None,'context_compatible_catalog_ids':[g['id'] for g in viable],'quotes':[{'quote':hit['printed_title'],'source':'contents synopsis'}]},'unverified_contents_pagination')
+                    r['game_mentions'].append({'title':hit['printed_title'],'game_id':None,'candidates':[{'id':g['id'],'title':g['title'],'platform':g['platform']} for g in viable],'digital_page':None})
+                    mention_index+=1
+                continue
             start=r.get('digital_start',{}).get('digital');description=r.get('description_text','')
             source_text=' '.join(x for x in (r.get('heading',''),description) if x)
             if (start and contexts.get(start,{}).get('kind')=='advertisement') or not source_text or r.get('section_role') in ('category','reference') or r.get('coverage_role') in ('department','editorial','coverdisk','reference'):continue
@@ -3355,10 +3495,10 @@ def entry():
     if a.source and not a.reuse_report:
         baseline=unified_review(out,key,b.catalog)
         if baseline.get('complete_index_discovery') and not baseline.get('printed_contents'):
-            targeted_visual_toc(a,out,baseline)
+            targeted_toc_recovery(a,out,baseline)
             baseline=unified_review(out,key,b.catalog)
             if not baseline.get('printed_contents'):
-                targeted_toc_recovery(a,out,baseline)
+                targeted_visual_toc(a,out,baseline)
     if a.year is None:
         print('Profile visual stage skipped: issue year unknown.',flush=True)
     elif profiles.get('unresolved_profiles') and time.monotonic()<a.visual_deadline:
