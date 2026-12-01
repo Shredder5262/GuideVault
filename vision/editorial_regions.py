@@ -125,19 +125,48 @@ def page_records(p, source, total):
     return sorted(out,key=lambda r:(r['printed_start'] is None,r['printed_start'] or 0,r['box'][1],r['box'][0]))
 
 
-def discover(pages,total):
+# Repeated navigation bullets and explicit page labels are a separate structural
+# signal, useful when a decorative contents masthead is unreadable. Require
+# multiple independently printed locators; never infer missing numbers.
+PAGE_LABEL = re.compile(r'(?i)\b(?:pg|page)\.?\s*(\d{1,3})(?!\d)')
+BULLET = re.compile(r'^\s*[>»›•]+\s*')
+
+
+def navigation_list(p, source, total):
+    rows=[r for r in p.get(source,[]) if len(r)>=5 and isinstance(r[0],str) and all(isinstance(v,(int,float)) for v in r[1:5]) and r[3]>0 and r[4]>0]
+    candidates=[]
+    for r in rows:
+        raw=r[0]; m=BULLET.match(raw)
+        if not m: continue
+        text=raw[m.end():]; loc=PAGE_LABEL.search(text)
+        t=heading(re.split(r'[.·…]{2,}|[>»›•]|\b(?:pg|page)\.?\s*\d',text, maxsplit=1,flags=re.I)[0])
+        if not t or not re.match(r'[A-Za-z]',t):continue
+        n=int(loc[1]) if loc else None
+        if n is not None and not p['page']<n<=total*2+8:n=None
+        candidates.append(dict(heading=t,printed_start=n,contents_digital_page=p['page'],source=source,box=list(r[1:5]),locator_evidence=[raw],locator_box=list(r[1:5]),layout_method='explicit_navigation_bullet',layout_strategy='editorial_regions',section_role='article',coverage_role=role(t),region_structure=True,description_text='',description_evidence=[],department_heading=True))
+    # A list of game names alone is not a TOC. Require repeated labelled
+    # navigation, including at least three distinct locators, and a list lane.
+    if len({int(m[1]) for r in rows if BULLET.match(r[0]) for m in PAGE_LABEL.finditer(r[0]) if p['page']<int(m[1])<=total*2+8})<3:return []
+    if len(candidates)<6:return []
+    width=(p.get('layout_size') or [1])[0]
+    if sum(abs(r['box'][0]-statistics.median(q['box'][0] for q in candidates))<=width*.06 for r in candidates)<6:return []
+    return candidates
+
+
+def discover(pages,total,opening=24):
     result=[];prior=None
     for p in sorted(pages,key=lambda p:p['page']):
-        if not 2<=p['page']<=12:continue
+        if not 2<=p['page']<=opening:continue
         options=[]
         for source in ('layout_lines','cached_vision_lines'):
+            nav=navigation_list(p,source,total)
+            if nav:options.append(nav)
             rows=page_records(p,source,total)
             marker=any(MARKER.search(r[0]) and (len(r[0].split())<=8 or re.search(r"(?i)what['’]?s in this issue",r[0])) for r in p.get(source,[]) if r)
             distinct=len({r['printed_start'] for r in rows if r['printed_start'] is not None})
-            # Only a validated adjacent page may act as a continuation.
             continuation=prior==p['page']-1 and distinct>=3 and sum(r['coverage_role']!='department' for r in rows)>=2
             if (marker and distinct>=1) or continuation:options.append(rows)
         if options:
-            best=max(options,key=lambda rs:(len({r['printed_start'] for r in rs}),sum(len(r['description_text']) for r in rs)))
+            best=max(options,key=lambda rs:(sum(r['printed_start'] is not None for r in rs),sum(len(r['description_text']) for r in rs),len(rs)))
             result.extend(best);prior=p['page']
     return result if len({r['printed_start'] for r in result if r['printed_start'] is not None})>=2 else []

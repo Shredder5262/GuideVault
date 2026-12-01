@@ -3,7 +3,7 @@
 import argparse, json, os, re, sys, time, tempfile, unicodedata, statistics
 from collections import Counter, defaultdict
 from pathlib import Path
-REV = 'content-intelligence-v7.7-editorial-evidence'
+REV = 'content-intelligence-v7.8-adaptive-publications'
 DATA = Path(os.environ.get("GUIDEVAULT_DATA", "/data"))
 def read(p):
     return json.loads(p.read_text(encoding='utf-8-sig'))
@@ -461,6 +461,7 @@ PLATFORM_HEADINGS={
     'super nintendo':'Super Nintendo Entertainment System','super nes':'Super Nintendo Entertainment System','snes':'Super Nintendo Entertainment System',
     'game gear':'Sega Game Gear','arcade':'Arcade','atari 2600':'Atari 2600',
     'sega saturn':'Sega Saturn','saturn':'Sega Saturn','sony playstation':'Sony Playstation','playstation':'Sony Playstation',
+    'ps1':'Sony Playstation','ps2':'Sony Playstation 2','playstation 2':'Sony Playstation 2','ps3':'Sony Playstation 3','playstation 3':'Sony Playstation 3','psp':'Sony PSP','playstation portable':'Sony PSP',
 }
 
 def platform_key(p):
@@ -1427,6 +1428,22 @@ def page_platform_hint(p):
     return (found[0]['platform'] if len(keys)==1 else None),found
 
 
+def bounded_platform_label(rows):
+    found=[]
+    if not rows:return None,found
+    anchor=rows[0]; x,y,w,h=anchor[1:5]
+    for q in rows[1:]:
+        if not coords(q):continue
+        xx,yy,ww,hh=q[1:5]
+        if not (y+h*.60<=yy<=y+h*3.4 and min(x+w,xx+ww)>max(x,xx)):continue
+        raw=region_text(q[0]); m=re.match(r'(?i)^\s*(?:\(([^()]+)\)\s*$|(.{2,30}?)\s+(?:available|release(?: date)?|genre|publisher|developer|players|format)\s*:)',raw)
+        if not m:continue
+        platform=PLATFORM_HEADINGS.get(region_key(m[1] or m[2]))
+        if platform and region_key(m[1] or m[2]) not in ('nintendo','sega','arcade'):found.append((platform,raw))
+    keys={platform_key(p) for p,_ in found}
+    return (found[0][0] if len(keys)==1 else None),found
+
+
 def article_platform_hint(record, page):
     keys={record['title_key'],*record.get('matched_alias_keys',[])}
     found=[]
@@ -1439,6 +1456,8 @@ def article_platform_hint(record, page):
                 platform=PLATFORM_HEADINGS.get(region_key(m.group(2)))
                 if platform: found.append({'platform':platform,'digital_page':page['page'],'source':field,'quote':text})
             if region_key(text.rstrip('. ')) not in keys: continue
+            _, labels=bounded_platform_label([r,*[q for q in rows if q is not r]])
+            found.extend({'platform':v,'digital_page':page['page'],'source':field,'quote':text+' '+raw} for v,raw in labels)
             for q in rows:
                 xx,yy,ww,hh=q[1:5]
                 if not (y+h*.65<=yy<=y+h*2.7 and min(x+w,xx+ww)>max(x,xx)): continue
@@ -2120,9 +2139,12 @@ def region_leads(pages, candidates, contexts, year, explicit_scope=None):
     action=re.compile(r'\b(?:press|push|jump|punch\w*|kick\w*|defeat|beat|attack|avoid|trap|receive|move|shoot|stop|protect|rescue|enemies|levels?|weakness\w*|controller|joystick|button\w*|continue)\b',re.I)
     def emit(p, title, kind, rows, signals, identity_key=None, source='layout_lines'):
         key=identity_key or region_key(title); cs=list(pool.get(key,{}).values()); local,local_ev=page_platform_hint(p)
+        direct,direct_labels=bounded_platform_label(rows)
+        direct_ev=[{'platform':v,'digital_page':p['page'],'source':source,'quote':raw} for v,raw in direct_labels]
+        if direct:local,local_ev=direct,direct_ev
         inferred=local or explicit_scope or platform
         if local and (explicit_scope or platform) and platform_key(local)!=platform_key(explicit_scope or platform): inferred=None; conflict=True
-        else: conflict=len({platform_key(x['platform']) for x in local_ev})>1
+        else: conflict=len({platform_key(x['platform']) for x in local_ev+direct_ev})>1
         viable=[c for c in cs if c.get('chronology') not in ('release_later_than_issue','platform_later_era') and not c.get('platform_conflict') and (not inferred or platform_key(c['platform'])==platform_key(inferred))]
         # An explicit platform can disambiguate ports; otherwise a globally
         # unique catalog identity is still a useful tentative review lead.
@@ -2133,7 +2155,7 @@ def region_leads(pages, candidates, contexts, year, explicit_scope=None):
             selected=None
         text=' '.join(region_text(r[0]) for r in rows)
         if commercial_region_signals(' '.join(r[0] for r in rows)):return
-        records.append({'digital_page':p['page'],'printed_title':title,'content_kind':kind,'catalog_candidates':cs,'selected':selected,'evidence':{'region_kind':kind,'region_signals':signals,'region_boxes':rows,'quotes':[{'quote':text,'source':source}], 'issue_platform_scope':inferred,'issue_platform_evidence':scope if inferred==platform and platform else [],'page_platform_evidence':local_ev,'context_compatible_catalog_ids':[c['id'] for c in viable], 'platform_conflict':conflict,'identity_method':'inferred_hardware_and_editorial' if selected and inferred==platform and platform else 'local_platform' if selected and local else 'unique_catalog_identity_tentative' if selected else None,'catalog_source_refs':provenance.get(key,[])}})
+        records.append({'digital_page':p['page'],'printed_title':title,'content_kind':kind,'catalog_candidates':cs,'selected':selected,'evidence':{'region_kind':kind,'region_signals':signals,'region_boxes':rows,'article_platform_hint':direct,'article_platform_evidence':direct_ev,'quotes':[{'quote':text,'source':source}], 'issue_platform_scope':inferred,'issue_platform_evidence':scope if inferred==platform and platform else [],'page_platform_evidence':local_ev,'context_compatible_catalog_ids':[c['id'] for c in viable], 'platform_conflict':conflict,'identity_method':'inferred_hardware_and_editorial' if selected and inferred==platform and platform else 'local_platform' if selected and local else 'unique_catalog_identity_tentative' if selected else None,'catalog_source_refs':provenance.get(key,[])}})
     for p in pages:
         pc=contexts[p['page']]['kind']
         if pc in ('cover','checklist','advertisement','contents','scoreboard','directory'): continue
@@ -2467,12 +2489,14 @@ def toc_recovery_candidates(pages):
         n=p['page']
         if n<=1:continue
         explicit=explicit_contents_heading(p)
-        if n>12 and not explicit:continue
+        if n>24 and not explicit:continue
         if strong_promotion(p) and not explicit:continue
         lines=[r[0] for r in p.get('layout_lines',[]) if coords(r)]
         groups=sum(bool(contents_category(t)) for t in lines)
         locators=sum(bool(re.search(r'(?:^\d{1,3}\s+\D|\s+\d{1,3}\W*$|^\d{1,3}$)',t)) for t in lines)
-        score=100*explicit+80*bool(editorial_digest_entries(p))+min(groups,5)*3+min(locators,10)+max(0,12-n)*4
+        navigation=sum(bool(re.search(r'(?i)\b(?:pg|page)\.?\s*\d{1,3}\b',t)) for t in lines)
+        bullets=sum(bool(re.match(r'^\s*[>»›•]',t)) for t in lines)
+        score=100*explicit+80*bool(editorial_digest_entries(p))+ (70 if navigation>=3 and bullets>=5 else 0)+min(groups,5)*3+min(locators,10)+max(0,12-n)*4
         scored.append((score,n))
     return [n for _,n in sorted(scored,key=lambda v:(-v[0],v[1]))[:3]]
 
@@ -2550,7 +2574,7 @@ def visual_toc_candidates(pages):
     # Reserve a slot for a conventional early contents page rather than using
     # only OCR-derived rankings (which can favour dense non-contents pages).
     early=next((n for n in (3,4,2,5,6) if n in eligible and n not in ranked[:2]),None)
-    adjacent=next((p['page']+1 for p in pages if p['page'] in ranked[:1] and explicit_contents_heading(p) and p['page']+1 in eligible and p['page']+1<=12),None)
+    adjacent=next((p['page']+1 for p in pages if p['page'] in ranked[:1] and explicit_contents_heading(p) and p['page']+1 in eligible and p['page']+1<=24),None)
     return list(dict.fromkeys([*ranked[:1], *([adjacent] if adjacent is not None else []), *([early] if early is not None else []), *ranked]))[:3]
 
 
@@ -3372,6 +3396,13 @@ def unified_review(out, document_key=None, catalog_path=None):
             if commercial:
                 suppressed.append({'reason':'commercial_article_region','source_ref':ref,'digital_page':n,'printed_title':title,'catalog_candidates':candidates,'signals':commercial,'evidence':evidence})
                 return
+        explicit=evidence.get('article_platform_hint')
+        if explicit:
+            prior_ids=evidence.get('context_compatible_catalog_ids')
+            compatible=[c['id'] for c in candidates if platform_key(c['platform'])==platform_key(explicit) and (prior_ids is None or c['id'] in prior_ids)]
+            evidence=dict(evidence,context_compatible_catalog_ids=compatible)
+            if selected and selected['id'] not in compatible:
+                selected=None;confidence='unresolved'
         item={'digital_page':n,'printed_title':title,'content_kind':kind,'confidence':confidence,
               'source_status':status,'evidence':evidence,'source_ref':ref,'catalog_candidates':candidates,
               'coverage_status':'unverified', 'viable_catalog_candidates':[c for c in candidates if eligible(c) and (evidence.get('context_compatible_catalog_ids') is None or c.get('id') in evidence['context_compatible_catalog_ids'])]}
@@ -3450,7 +3481,7 @@ def unified_review(out, document_key=None, catalog_path=None):
         context=local_platform or issue_scope
         toc_supported=[c for c in r.get('platform_supported_catalog_candidates',[]) if eligible(c) and (not article_platform or platform_key(c['platform'])==platform_key(article_platform))]
         # If independent platform signals disagree, leave the record unresolved.
-        local_conflict=bool(local_platform and issue_scope and platform_key(local_platform)!=platform_key(issue_scope))
+        local_conflict=bool(local_platform and issue_scope and platform_key(local_platform)!=platform_key(issue_scope)) or len({platform_key(x['platform']) for x in article_platform_evidence})>1
         # Multiple page-level headings on a multi-system page establish no exclusive
         # context; only contradictory specific evidence is a conflict.
         toc_conflict=bool(context and toc_supported and any(platform_key(c['platform'])!=platform_key(context) for c in toc_supported))
@@ -4051,7 +4082,12 @@ def front_matter_discovery(options,out,pages,fp,label,year):
     for name,engine in [('layout-discovery.json','Independent locator-column OCR'),('toc-recovery.json','Tesseract PSM 11'),('visual-toc.json','Florence-2 regional OCR'),('toc-row-recovery.json','Tesseract PSM 7 row crop')]:
         status(name,engine,'source_unavailable' if not options.source else 'not_needed')
     if not options.visual:status('visual-toc.json','Florence-2 regional OCR','not_requested')
-    if options.source:
+    short_direct=not contents and total<=10 and all(len(tokens(p.get('text','')))>=20 for p in pages) and not any(explicit_contents_heading(p) for p in pages)
+    if short_direct:
+        method='direct_short_publication'
+        for name,engine in [('layout-discovery.json','Independent locator-column OCR'),('toc-recovery.json','Tesseract PSM 11'),('visual-toc.json','Florence-2 regional OCR'),('toc-row-recovery.json','Tesseract PSM 7 row crop')]:
+            status(name,engine,'skipped_readable_short_publication')
+    if options.source and not short_direct:
         if not contents and independent_layout_recovery(worker,out,baseline):
             contents=read(out/'layout-discovery.json')['records'];method='independent_layout'
         if not contents and targeted_toc_recovery(worker,out,baseline):
@@ -4076,8 +4112,9 @@ def front_matter_discovery(options,out,pages,fp,label,year):
         if row.get('region_structure'):
             row['section_platform_hint']=contents_section_platform(row['heading'])
     plan=plan_reading(contents,total)
+    if short_direct:plan['mode']='direct_short_publication'
     cover=pages[0] if pages else {}
-    save(out/'front-matter.json',dict(source_fingerprint=fp,status='recognized' if contents else 'not_recovered',method=method,
+    save(out/'front-matter.json',dict(source_fingerprint=fp,status='recognized' if contents else 'direct_reading' if short_direct else 'not_recovered',method=method,
         cover=dict(digital_page=1,source=cover.get('source'),has_text=bool(cover.get('text')),cached_visual_lines=len(cover.get('cached_vision_lines',[]))),
         opening_pages=sorted(opening),records=contents,contents_pages=plan['contents_pages']))
     save(out/'reading-plan.json',dict(source_fingerprint=fp,**plan))
