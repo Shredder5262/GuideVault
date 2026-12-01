@@ -3,7 +3,7 @@
 import argparse, json, os, re, sys, time, tempfile, unicodedata, statistics
 from collections import Counter, defaultdict
 from pathlib import Path
-REV = 'content-intelligence-v7.5-cover-contents-first'
+REV = 'content-intelligence-v7.6-editorial-regions'
 DATA = Path(os.environ.get("GUIDEVAULT_DATA", "/data"))
 def read(p):
     return json.loads(p.read_text(encoding='utf-8-sig'))
@@ -458,7 +458,7 @@ PLATFORM_HEADINGS={
     'turbografx 16':'NEC TurboGrafx-16','turbo grafx 16':'NEC TurboGrafx-16','tg 16':'NEC TurboGrafx-16','tg16':'NEC TurboGrafx-16','turhogr atx 16':'NEC TurboGrafx-16',
     'turhogra tx 16':'NEC TurboGrafx-16','turhogra tx16':'NEC TurboGrafx-16',
     'turhogratx 16':'NEC TurboGrafx-16','game boy':'Nintendo Game Boy',
-    'super nintendo':'Super Nintendo Entertainment System','snes':'Super Nintendo Entertainment System',
+    'super nintendo':'Super Nintendo Entertainment System','super nes':'Super Nintendo Entertainment System','snes':'Super Nintendo Entertainment System',
     'game gear':'Sega Game Gear','arcade':'Arcade','atari 2600':'Atari 2600',
     'sega saturn':'Sega Saturn','saturn':'Sega Saturn','sony playstation':'Sony Playstation','playstation':'Sony Playstation',
 }
@@ -1049,7 +1049,7 @@ def corroborate_numbered_offsets(rows,pages,total):
         r['digital_start']={'digital':d,'method':'corroborated_toc_title_offset','support':[{'printed':a,'digital':b} for a,b in support]}
 
 
-def printed_contents(pages, label, year, total, search_pages=None):
+def printed_contents(pages, label, year, total, search_pages=None, region_records=None):
     """Contents-only navigation, independent of catalog/game matching.
     Retain printed locators and source pages even if destination cannot be mapped.
     """
@@ -1122,8 +1122,8 @@ def printed_contents(pages, label, year, total, search_pages=None):
             if m and (r[3]>=w*.40 or re.search(r'[.·…]{2,}',t) or compact):
                 add(int(m[2]),m[1],r,'trailing_locator')
         return result
-    detected=[]; prior=None
-    for p in pages:
+    detected=list(region_records or []); prior=None
+    for p in ([] if region_records is not None else pages):
         if search_pages is not None and p['page'] not in search_pages:continue
         if p['page']==1 or (p['page']>12 and not explicit_contents_heading(p)) or strong_promotion(p):continue
         digest=editorial_digest_entries(p)
@@ -1227,8 +1227,8 @@ def printed_contents(pages, label, year, total, search_pages=None):
         if mapping['digital'] is not None and not 1<=mapping['digital']<=total:mapping={'digital':None,'method':'unresolved','support':[]}
         out.append({**r,'digital_start':mapping})
     corroborate_numbered_offsets(out,pages,total)
-    recovered=[r for r in out if r.get('mixed_row_recovery') or r.get('unnumbered_summary') or r.get('numbered_structure')]
-    normal=[r for r in out if not (r.get('mixed_row_recovery') or r.get('unnumbered_summary') or r.get('numbered_structure'))]
+    recovered=[r for r in out if r.get('mixed_row_recovery') or r.get('unnumbered_summary') or r.get('numbered_structure') or r.get('region_structure')]
+    normal=[r for r in out if not (r.get('mixed_row_recovery') or r.get('unnumbered_summary') or r.get('numbered_structure') or r.get('region_structure'))]
     result=sorted([*contents_hierarchy(normal,pages),*recovered],key=lambda r:(r['contents_digital_page'],r['box'][1],r['box'][0])) if recovered else contents_hierarchy(normal,pages)
     for entry in result:
         if entry.get('printed_start') and not entry.get('section_role'):
@@ -2448,7 +2448,7 @@ def contents_with_recovery(pages, recovered, label, year, total):
     # Never replace the original page text or persistent index. The secondary
     # layout is isolated from the ordinary article/game recognition pipeline.
     candidates=[dict(p,cached_vision_lines=by[p['page']]) if p['page'] in by else p for p in pages]
-    rows=printed_contents(candidates,label,year,total)
+    rows=editorial_region_contents(candidates,label,year,total,printed_contents(candidates,label,year,total))
     for r in rows:
         if r['contents_digital_page'] in by and r['source']=='cached_vision_lines':
             r['recovery_engine']='Tesseract sparse text (PSM 11)'
@@ -2545,7 +2545,8 @@ def visual_toc_candidates(pages):
     # Reserve a slot for a conventional early contents page rather than using
     # only OCR-derived rankings (which can favour dense non-contents pages).
     early=next((n for n in (3,4,2,5,6) if n in eligible and n not in ranked[:2]),None)
-    return list(dict.fromkeys([*ranked[:1], *([early] if early is not None else []), *ranked]))[:3]
+    adjacent=next((p['page']+1 for p in pages if p['page'] in ranked[:1] and explicit_contents_heading(p) and p['page']+1 in eligible and p['page']+1<=12),None)
+    return list(dict.fromkeys([*ranked[:1], *([adjacent] if adjacent is not None else []), *([early] if early is not None else []), *ranked]))[:3]
 
 
 def visual_toc_lines(result, target, crop=None):
@@ -2566,6 +2567,27 @@ def visual_toc_lines(result, target, crop=None):
     return sorted(lines,key=lambda r:(r[2],r[1]))
 
 
+def editorial_region_contents(pages,label,year,total,legacy=None):
+    """Choose stronger region observations before catalog matching, retaining proven legacy layouts."""
+    from editorial_regions import discover
+    candidates=discover([p for p in pages if not strong_promotion(p)],total)
+    if not candidates:return list(legacy or [])
+    by=defaultdict(list)
+    for r in candidates:by[r['contents_digital_page']].append(r)
+    selected=[]; old=list(legacy or [])
+    for n,rows in by.items():
+        existing=[r for r in old if r['contents_digital_page']==n]
+        methods=Counter(r['layout_method'] for r in rows)
+        # A fused editorial locator is direct evidence; prefer it over
+        # staff-masthead text incorrectly interpreted as navigation.
+        strong=methods['stacked_locator']>=3 or methods['embedded_editorial_locator']>=2
+        if not existing or strong or (len(rows)>len(existing) and not any(r.get('numbered_structure') or r.get('unnumbered_summary') for r in existing)):
+            selected.extend(rows);old=[r for r in old if r['contents_digital_page']!=n]
+    if not selected:return list(legacy or [])
+    mapped=printed_contents(pages,label,year,total,region_records=selected)
+    return sorted(old+mapped,key=lambda r:(r['contents_digital_page'],r['box'][1],r['box'][0]))
+
+
 def visual_contents(pages, recovered, label, year, total):
     """Validate independent visual layout, not a catalog-driven guess at a TOC."""
     by={r['page']:r['lines'] for r in recovered if r.get('lines')}
@@ -2582,7 +2604,8 @@ def visual_contents(pages, recovered, label, year, total):
             roles={role for _,role,_ in contents_groups(q,'layout_lines') if role not in ('reference','editorial','coverdisk')}
             if len(roles)<2:continue
         candidates=[q if z['page']==n else z for z in pages]
-        rows=[r for r in printed_contents(candidates,label,year,total) if r['contents_digital_page']==n]
+        legacy=printed_contents(candidates,label,year,total)
+        rows=[r for r in editorial_region_contents(candidates,label,year,total,legacy) if r['contents_digital_page']==n]
         distinct={r['printed_start'] for r in rows if r.get('printed_start') is not None}
         if len(distinct)<(2 if explicit_contents_heading(q) else 4):continue
         for r in rows:
@@ -2599,7 +2622,7 @@ def targeted_visual_toc(a,out,baseline):
     """
     import subprocess, selectors
     pages=read(out/'magazine-evidence.json')['source_pages'];by={p['page']:p for p in pages}
-    candidates=visual_toc_candidates(pages);dest=out/'visual-toc.json'
+    candidates=list(dict.fromkeys([*getattr(a,'region_visual_candidates',[]),*visual_toc_candidates(pages)]))[:3];dest=out/'visual-toc.json'
     report=dict(source_fingerprint=baseline['source_fingerprint'],engine='Florence-2 regional OCR',status='starting',candidates=candidates,attempts=[],pages=[])
     def finish(status):
         report['status']=status;save(dest,report)
@@ -2657,6 +2680,7 @@ def targeted_visual_toc(a,out,baseline):
                             merged.append(r)
                         lines=merged
                     candidate=[dict(page=n,lines=lines)]
+                    report.setdefault('observations',[]).extend(candidate)
                     if visual_contents(pages,candidate,baseline['label'],baseline.get('issue_year'),baseline['total_pages']):
                         report['pages']=candidate;found=True
                     save(dest,report)
@@ -3542,6 +3566,7 @@ def unified_review(out, document_key=None, catalog_path=None):
     for i,r in enumerate(contents):
         r['game_mentions']=[]; r['related_review_game_ids']=[]
         if r.get('unnumbered_summary'):continue
+        if r.get('region_structure') and r.get('coverage_role') in ('department','editorial','reference'):continue
         if r.get('numbered_structure') and (r.get('section_role')!='article' or re.fullmatch(r'(?i)(?:reviews?|previews?|features?)\s+(?:intro|introduction|index)',r['heading'])):continue
         start=r.get('digital_start',{}).get('digital')
         page_platform=None;page_platform_evidence=[]
@@ -3678,6 +3703,7 @@ def unified_review(out, document_key=None, catalog_path=None):
             try:hits=list(find_matches(source_text,mention_trie,mention_deadline))
             except TimeoutError:break
             for hit in hits:
+                if r.get('region_structure') and len(hit['printed_title'].split())==1 and not hit['printed_title'][:1].isupper():continue
                 ids=tuple(sorted(str(g['id']) for g in hit['games']));marker=(ids,start,r['contents_digital_page'] if not start else None,r['printed_start'] if not start else None)
                 if marker in seen_toc_mentions or region_key(hit['printed_title'])==region_key(r['heading']):continue
                 seen_toc_mentions.add(marker)
@@ -3806,7 +3832,7 @@ def unified_review(out, document_key=None, catalog_path=None):
             'printed_contents':contents,'structural_contents':structural_contents,
             'layout_discovery':{k:v for k,v in layout_discovery.items() if k not in ('records','observations')},
             'toc_recovery':{k:v for k,v in toc_recovery.items() if k!='pages'},
-            'visual_toc':{k:v for k,v in visual_toc.items() if k!='pages'},
+            'visual_toc':{k:v for k,v in visual_toc.items() if k not in ('pages','observations')},
             'toc_row_recovery':row_recovery,
             'suppressed_evidence':suppressed,'overview_discovery':overview_discovery(ordered,unresolved,issue_scope or inferred_platform,contents),
             'article_vision':{k:v for k,v in article_vision.items() if k not in ('records','attempts')},'engine_revision':REV,'inferred_platform_scope':inferred_platform,'inferred_platform_evidence':inferred_scope,'page_contexts':[{ 'digital_page':n,**c} for n,c in sorted(contexts.items()) if c['kind']!='unclassified'],
@@ -3893,6 +3919,24 @@ def automatic_contents_recovery(a,out,key,catalog,baseline):
     return baseline
 
 
+def merge_editorial_region_vision(original,fresh):
+    """Never replace a printed folio or verified heading with a conflicting reading.
+    Only extend exact block descriptions or add nonconflicting observed rows.
+    """
+    from editorial_regions import STAFF
+    result=list(original)
+    for r in fresh:
+        page=r['contents_digital_page']; folio=r.get('printed_start'); key=' '.join(tokens(r['heading']))
+        same=[(i,q) for i,q in enumerate(result) if q['contents_digital_page']==page and ' '.join(tokens(q['heading']))==key]
+        if same:
+            i,q=same[0]
+            if q.get('region_structure') and q.get('printed_start')==folio and len(r.get('description_text',''))>len(q.get('description_text','')) and not STAFF.search(r.get('description_text','')):
+                result[i]={**q,'description_text':r['description_text'],'description_evidence':r.get('description_evidence',[]),'description_recovery_engine':'Florence-2 regional OCR'}
+        elif r.get('region_structure') and folio is not None and not any(q['contents_digital_page']==page and q.get('printed_start')==folio for q in result):
+            result.append(r)
+    return sorted(result,key=lambda r:(r['contents_digital_page'],r['box'][1],r['box'][0]))
+
+
 def front_matter_discovery(options,out,pages,fp,label,year):
     """Cover and opening-page discovery before loading the game catalog."""
     from types import SimpleNamespace
@@ -3900,8 +3944,9 @@ def front_matter_discovery(options,out,pages,fp,label,year):
     total=len(pages)
     opening=set(range(1,min(total,10)+1))
     print('Front matter: Reading cover and opening contents pages',flush=True)
-    contents=printed_contents(pages,label,year,total,search_pages=opening)
-    method='opening_index' if contents else 'not_found'
+    legacy=printed_contents(pages,label,year,total,search_pages=opening)
+    contents=editorial_region_contents(pages,label,year,total,legacy)
+    method='editorial_regions' if any(r.get('region_structure') for r in contents) else 'opening_index' if contents else 'not_found'
     if not contents:
         contents=printed_contents(pages,label,year,total)
         if contents:method='expanded_index'
@@ -3921,10 +3966,23 @@ def front_matter_discovery(options,out,pages,fp,label,year):
             contents=contents_with_recovery(pages,read(out/'toc-recovery.json')['pages'],label,year,total);method='alternate_ocr'
         if not contents and options.visual and targeted_visual_toc(worker,out,baseline):
             contents=visual_contents(pages,read(out/'visual-toc.json')['pages'],label,year,total);method='florence_regions'
+        # Existing indexed geometry may identify a valid block but fuse its
+        # synopsis with a neighbouring masthead. Optional vision can improve
+        # those blocks even when TOC discovery was already successful.
+        weak=sorted({r['contents_digital_page'] for r in contents if r.get('layout_method') in ('embedded_editorial_locator','wide_locator_baseline')})
+        if weak and options.visual and method!='florence_regions' and worker.deadline-time.monotonic()>35:
+            worker.region_visual_candidates=weak
+            baseline['printed_contents']=contents
+            if targeted_visual_toc(worker,out,baseline):
+                fresh=visual_contents(pages,read(out/'visual-toc.json')['pages'],label,year,total)
+                contents=merge_editorial_region_vision(contents,fresh)
         if contents:
             baseline['printed_contents']=contents
             targeted_toc_rows(worker,out,baseline)
         else:status('toc-row-recovery.json','Tesseract PSM 7 row crop','no_validated_toc')
+    for row in contents:
+        if row.get('region_structure'):
+            row['section_platform_hint']=contents_section_platform(row['heading'])
     plan=plan_reading(contents,total)
     cover=pages[0] if pages else {}
     save(out/'front-matter.json',dict(source_fingerprint=fp,status='recognized' if contents else 'not_recovered',method=method,

@@ -54,7 +54,15 @@ def plan_reading(contents, total, opening=10):
     selected = sorted(set(range(1,total+1))-skipped)
     # Opening pages, explicitly mapped starts, and then section pages. Never
     # use priority to silently publish a timed-out partial scan.
-    order = sorted(selected, key=lambda n:(0 if n in front else 1 if n in groups else 2,n))
+    # A mapped editorial block is a reading task. Prioritize its bounded
+    # section pages ahead of unclassified pages; never skip unknown material.
+    priority=set()
+    for r in ranges:
+        entries=groups[r['start']]
+        if any(q.get('region_structure') and q.get('coverage_role') in ('Game feature / article','Game review','Game preview','Strategy guide','Walkthrough') for q in entries):
+            # Last interval has no observed end: do not label the whole tail.
+            if r['start']!=starts[-1]:priority.update(r['pages'])
+    order = sorted(selected, key=lambda n:(0 if n in front else 1 if n in groups else 2 if n in priority else 3,n))
     return {'mode':'toc_guided' if skipped else 'full_fallback' if not contents or not reliable else 'toc_guided_full',
             'opening_pages':sorted(front),'contents_pages':toc,'mapped_starts':starts,
             'selected_pages':order,'deferred_pages':sorted(skipped),'ranges':ranges,
