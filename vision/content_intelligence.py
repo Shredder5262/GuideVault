@@ -3,7 +3,7 @@
 import argparse, json, os, re, sys, time, tempfile, unicodedata, statistics
 from collections import Counter, defaultdict
 from pathlib import Path
-REV = 'content-intelligence-v7.8-adaptive-publications'
+REV = 'content-intelligence-v7.9-recognition-quality'
 DATA = Path(os.environ.get("GUIDEVAULT_DATA", "/data"))
 def read(p):
     return json.loads(p.read_text(encoding='utf-8-sig'))
@@ -2529,7 +2529,7 @@ def targeted_toc_recovery(a,out,baseline):
     """
     import subprocess
     evidence=read(out/'magazine-evidence.json');pages=evidence['source_pages']
-    candidates=toc_recovery_candidates(pages); by={p['page']:p for p in pages}
+    candidates=list(dict.fromkeys([*getattr(a,'quality_recovery_pages',[]),*toc_recovery_candidates(pages)]))[:3]; by={p['page']:p for p in pages}
     dest=out/'toc-recovery.json'
     report=dict(source_fingerprint=baseline['source_fingerprint'],engine='Tesseract PSM 11',status='not_needed',candidates=candidates,attempts=[],pages=[])
     def finish(status):
@@ -2537,6 +2537,8 @@ def targeted_toc_recovery(a,out,baseline):
         print(f"TOC recovery: {status}; {len(report['attempts'])}/{len(candidates)} pages attempted.",flush=True)
         return status=='recovered'
     if not candidates:return finish('no_candidates')
+    required=set(getattr(a,'quality_recovery_pages',[])) & set(candidates)
+    recovered_pages=set()
     stop=min(a.deadline-12,time.monotonic()+24)
     if stop-time.monotonic()<4:return finish('insufficient_budget')
     try:
@@ -2555,14 +2557,18 @@ def targeted_toc_recovery(a,out,baseline):
                         lines=sparse_toc_lines(result.stdout,im.width,im.height,size)
                         report['attempts'].append(dict(page=n,lines=len(lines),status='read'))
                         alternate=[*report['pages'],dict(page=n,lines=lines)]
-                        if contents_with_recovery(pages,alternate,baseline['label'],baseline.get('issue_year'),baseline['total_pages']):
-                            report['pages']=alternate;return finish('recovered')
+                        from editorial_regions import quality_gate
+                        recovered_rows=contents_with_recovery(pages,alternate,baseline['label'],baseline.get('issue_year'),baseline['total_pages'])
+                        clean,_=quality_gate(recovered_rows,pages,baseline['total_pages'])
+                        recovered_pages.update(r['contents_digital_page'] for r in clean if r.get('recovery_engine'))
                         report['pages']=alternate;save(dest,report)
+                        if recovered_pages and required<=recovered_pages:return finish('recovered')
                     except (OSError,ValueError,subprocess.SubprocessError) as exc:
                         report['attempts'].append(dict(page=n,status='error',error=str(exc)[:250]));save(dest,report)
         finally:close()
     except (OSError,ValueError,subprocess.SubprocessError) as exc:
         report['error']=str(exc)[:250];report['pages']=[];return finish('runtime_error')
+    if recovered_pages:return finish('recovered')
     report['pages']=[]  # unsuccessful attempts are diagnostic only
     return finish('not_recovered')
 
@@ -2691,6 +2697,7 @@ def targeted_visual_toc(a,out,baseline):
             print(f'Visual TOC discovery: {len(files)} candidate image regions; Florence-2 starting',flush=True)
             print(f'0/{len(files)} page {plans[0]["page"]}: visual TOC discovery starting',flush=True)
             crops=defaultdict(list);seen=set();found=False;timed_out=False;buffer=b''
+            required=set(getattr(a,'quality_recovery_pages',[])) & set(candidates)
             def consume(line):
                 nonlocal found
                 try:
@@ -2710,8 +2717,11 @@ def targeted_visual_toc(a,out,baseline):
                         lines=merged
                     candidate=[dict(page=n,lines=lines)]
                     report.setdefault('observations',[]).extend(candidate)
-                    if visual_contents(pages,candidate,baseline['label'],baseline.get('issue_year'),baseline['total_pages']):
-                        report['pages']=candidate;found=True
+                    from editorial_regions import quality_gate
+                    visual_rows=visual_contents(pages,candidate,baseline['label'],baseline.get('issue_year'),baseline['total_pages'])
+                    if quality_gate(visual_rows,pages,baseline['total_pages'])[0]:
+                        report['pages']=[p for p in report['pages'] if p['page']!=n]+candidate
+                        found=required<={p['page'] for p in report['pages']}
                     save(dest,report)
                     print(f'Visual TOC discovery: page {n} ({plan["kind"]}), {len(lines)} text regions',flush=True)
                 except (ValueError,KeyError,TypeError):pass
@@ -2736,7 +2746,7 @@ def targeted_visual_toc(a,out,baseline):
                 finally:
                     if proc.poll() is None:proc.kill()
                     proc.wait();proc.stdout.close()
-                if found:return finish('recovered')
+                if report['pages']:return finish('recovered')
                 if timed_out:return finish('budget_reached')
                 if proc.returncode or (report['attempts'] and all(r['status']!='read' for r in report['attempts'])):
                     err.seek(0,os.SEEK_END);err.seek(max(0,err.tell()-1500));report['error']=err.read().decode('utf-8',errors='replace')[-500:];return finish('runtime_error')
@@ -3974,7 +3984,7 @@ def independent_layout_recovery(a,out,baseline):
     import layout_discovery as ld
     import subprocess
     pages=read(out/'magazine-evidence.json')['source_pages']; by={p['page']:p for p in pages}
-    candidates=[n for n in ld.candidate_pages(pages) if not strong_promotion(by[n])]
+    candidates=[n for n in dict.fromkeys([*getattr(a,'quality_recovery_pages',[]),*ld.candidate_pages(pages)]) if n in by and not strong_promotion(by[n])][:4]
     report=dict(source_fingerprint=baseline['source_fingerprint'],engine='Independent locator-column OCR',status='not_needed',candidates=candidates,attempts=[],observations=[],records=[])
     dest=out/'layout-discovery.json'
     def finish(status):
@@ -4073,6 +4083,9 @@ def front_matter_discovery(options,out,pages,fp,label,year):
     if not contents:
         contents=printed_contents(pages,label,year,total)
         if contents:method='expanded_index'
+    from editorial_regions import quality_gate
+    contents,initial_quality=quality_gate(contents,pages,total)
+    quality_attempts=[]
     # Reserve at least 30 seconds for matching and final report publication.
     # The outer watchdog still owns the overall deadline.
     worker=SimpleNamespace(**vars(options));worker.deadline=min(options.deadline-30,time.monotonic()+(80 if options.visual else 60))
@@ -4087,34 +4100,78 @@ def front_matter_discovery(options,out,pages,fp,label,year):
         method='direct_short_publication'
         for name,engine in [('layout-discovery.json','Independent locator-column OCR'),('toc-recovery.json','Tesseract PSM 11'),('visual-toc.json','Florence-2 regional OCR'),('toc-row-recovery.json','Tesseract PSM 7 row crop')]:
             status(name,engine,'skipped_readable_short_publication')
+    # Recover suspect pages before relying on their destinations. Keep clean
+    # rows from other pages; a failed recovery cannot restore quarantined rows.
+    unresolved_quality=set(initial_quality['weak_pages']+initial_quality['continuation_candidates'])
+    def incorporate(fresh, engine):
+        nonlocal contents, method
+        clean, quality=quality_gate(fresh,pages,total)
+        changed=False
+        for n in sorted({r['contents_digital_page'] for r in clean}):
+            incoming=[r for r in clean if r['contents_digital_page']==n]
+            existing=[r for r in contents if r['contents_digital_page']==n]
+            # Do not replace clean geometry merely because another parser
+            # returned more rows. On a weak page retain existing clean rows,
+            # and only add nonconflicting observations with direct locators.
+            added=False
+            if not existing:
+                contents.extend(incoming);changed=True;added=True
+            elif n in unresolved_quality:
+                for r in incoming:
+                    if r.get('printed_start') is None:continue
+                    if any(q.get('printed_start')==r['printed_start'] or tokens(q['heading'])==tokens(r['heading']) for q in existing):continue
+                    contents.append(r);existing.append(r);changed=True;added=True
+            if added and n not in quality['weak_pages'] and any(r.get('printed_start') is not None for r in incoming):
+                unresolved_quality.discard(n)
+        quality_attempts.append(dict(engine=engine,quality=quality,changed=changed))
+        if changed:method=engine
+        baseline['printed_contents']=contents
     if options.source and not short_direct:
-        if not contents and independent_layout_recovery(worker,out,baseline):
-            contents=read(out/'layout-discovery.json')['records'];method='independent_layout'
-        if not contents and targeted_toc_recovery(worker,out,baseline):
-            contents=contents_with_recovery(pages,read(out/'toc-recovery.json')['pages'],label,year,total);method='alternate_ocr'
-        if not contents and options.visual and targeted_visual_toc(worker,out,baseline):
-            contents=visual_contents(pages,read(out/'visual-toc.json')['pages'],label,year,total);method='florence_regions'
-        # Existing indexed geometry may identify a valid block but fuse its
-        # synopsis with a neighbouring masthead. Optional vision can improve
-        # those blocks even when TOC discovery was already successful.
+        worker.quality_recovery_pages=sorted(unresolved_quality)
+        # Corrupted merged lines need new segmentation first, not more
+        # interpretations of the same flattened text.
+        if unresolved_quality:
+            if targeted_toc_recovery(worker,out,baseline):
+                incorporate(contents_with_recovery(pages,read(out/'toc-recovery.json')['pages'],label,year,total),'alternate_ocr')
+        if not contents or unresolved_quality:
+            worker.quality_recovery_pages=sorted(unresolved_quality)
+            if independent_layout_recovery(worker,out,baseline):
+                incorporate(read(out/'layout-discovery.json')['records'],'independent_layout')
+        if not contents and not initial_quality['weak_pages'] and not initial_quality['continuation_candidates']:
+            if targeted_toc_recovery(worker,out,baseline):
+                incorporate(contents_with_recovery(pages,read(out/'toc-recovery.json')['pages'],label,year,total),'alternate_ocr')
+        if options.visual and (not contents or unresolved_quality):
+            worker.region_visual_candidates=sorted(unresolved_quality)
+            if targeted_visual_toc(worker,out,baseline):
+                incorporate(visual_contents(pages,read(out/'visual-toc.json')['pages'],label,year,total),'florence_regions')
         weak=sorted({r['contents_digital_page'] for r in contents if r.get('layout_method') in ('embedded_editorial_locator','wide_locator_baseline')})
-        if weak and options.visual and method!='florence_regions' and worker.deadline-time.monotonic()>35:
+        if weak and options.visual and method!='florence_regions' and not unresolved_quality and worker.deadline-time.monotonic()>35 and not quality_attempts:
             worker.region_visual_candidates=weak
             baseline['printed_contents']=contents
             if targeted_visual_toc(worker,out,baseline):
                 fresh=visual_contents(pages,read(out/'visual-toc.json')['pages'],label,year,total)
-                contents=merge_editorial_region_vision(contents,fresh)
+                contents=merge_editorial_region_vision(contents,quality_gate(fresh,pages,total)[0])
         if contents:
             baseline['printed_contents']=contents
             targeted_toc_rows(worker,out,baseline)
         else:status('toc-row-recovery.json','Tesseract PSM 7 row crop','no_validated_toc')
+    contents,final_quality=quality_gate(contents,pages,total)
+    if not contents and not short_direct:method='quality_rejected' if initial_quality['rejected_records'] else 'not_found'
+    unresolved_quality.update(final_quality['weak_pages']+final_quality['continuation_candidates'])
+    contents.sort(key=lambda r:(r['contents_digital_page'],r['box'][1],r['box'][0]))
     for row in contents:
         if row.get('region_structure'):
             row['section_platform_hint']=contents_section_platform(row['heading'])
     plan=plan_reading(contents,total)
+    if (unresolved_quality or initial_quality['rejected_records'] or initial_quality['continuation_candidates']) and plan['deferred_pages']:
+        # Unresolved navigation cannot safely suppress unseen editorial pages.
+        for interval in plan['ranges']:
+            interval.update(strategy='deep_section',pages=list(range(interval['start'],interval['end_exclusive'])))
+        plan.update(selected_pages=plan['selected_pages']+plan['deferred_pages'],deferred_pages=[],exhaustive_page_search=True,mode='quality_fallback')
     if short_direct:plan['mode']='direct_short_publication'
     cover=pages[0] if pages else {}
-    save(out/'front-matter.json',dict(source_fingerprint=fp,status='recognized' if contents else 'direct_reading' if short_direct else 'not_recovered',method=method,
+    save(out/'front-matter.json',dict(source_fingerprint=fp,status='partial_quality' if unresolved_quality else 'recognized' if contents else 'direct_reading' if short_direct else 'not_recovered',method=method,
+        quality=dict(initial=initial_quality,attempts=quality_attempts,final=final_quality,unresolved_pages=sorted(unresolved_quality)),
         cover=dict(digital_page=1,source=cover.get('source'),has_text=bool(cover.get('text')),cached_visual_lines=len(cover.get('cached_vision_lines',[]))),
         opening_pages=sorted(opening),records=contents,contents_pages=plan['contents_pages']))
     save(out/'reading-plan.json',dict(source_fingerprint=fp,**plan))

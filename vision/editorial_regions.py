@@ -170,3 +170,62 @@ def discover(pages,total,opening=24):
             best=max(options,key=lambda rs:(sum(r['printed_start'] is not None for r in rs),sum(len(r['description_text']) for r in rs),len(rs)))
             result.extend(best);prior=p['page']
     return result if len({r['printed_start'] for r in result if r['printed_start'] is not None})>=2 else []
+
+# A quality check is deliberately independent of game names or catalog hits.
+# Do not reject a legitimate title merely because it contains a generic word
+# such as 'staff', 'production', or 'editor'. Require stronger masthead cues.
+MASTHEAD_ROW = re.compile(r'(?i)\b(?:vice president|chief financial officer|editor.in.chief|advertising (?:director|manager|circulation|carculation)|circulation manager|fulfillment manager|production (?:director|coordinator)|national advertising|regional advertising|subscription (?:rate|information)|postmaster|all rights reserved|\bISSN\b|e-?mail\s*:|P\.?\s*O\.?\s*Box)\b')
+ADDRESS_ROW = re.compile(r'(?i)(?:\b[A-Z]{2}\s+\d{5}(?:-\d{4})?\b|\b[\w.+-]+@[\w.-]+\.[a-z]{2,}\b)')
+LEADER_NUMBER = re.compile(r'(?:[.·…]\s*){2,}\d{1,3}(?!\d)')
+
+
+def quality_gate(records, pages, total):
+    """Quarantine corrupted navigation, and report weak/continuation pages.
+
+    This is a structural check, not a completeness or accuracy score. A page
+    with mostly fused rows is not safe as a navigation source. Independent
+    clean regions can survive even when legacy flattened rows are quarantined.
+    """
+    by_page = {}
+    for r in records:
+        by_page.setdefault(r['contents_digital_page'], []).append(r)
+    accepted, rejected, weak = [], [], set()
+    for n, rows in by_page.items():
+        assessments = []
+        for r in rows:
+            t = r.get('heading', '')
+            reasons = []
+            if MASTHEAD_ROW.search(t) or ADDRESS_ROW.search(t): reasons.append('masthead_or_contact')
+            if LEADER_NUMBER.search(t): reasons.append('embedded_secondary_locator')
+            if re.search(r'(?i)\b(?:subscription|publishing)\b.{0,35}\b(?:inc|address|rate|information)\b', t): reasons.append('publishing_information')
+            assessments.append((r, reasons))
+        bad = sum(bool(v) for _, v in assessments)
+        compromised = bad >= 2 and bad * 2 >= len(rows)
+        for r, reasons in assessments:
+            if compromised and not r.get('region_structure') and not reasons:
+                reasons = ['contaminated_legacy_page']
+            if reasons:
+                rejected.append(dict(page=n, heading=r.get('heading'), printed_start=r.get('printed_start'), reasons=reasons))
+                weak.add(n)
+            else: accepted.append(r)
+    # A nearby page is a recovery lead, not an automatically accepted TOC.
+    # Require multiple distinct explicit or trailing distant printed locators
+    # plus a section cue (features/reviews/tips/etc.), or an explicit marker.
+    continuations = set()
+    for p in pages:
+        n = p['page']
+        if n in by_page or not any(abs(n-k)==1 for k in by_page): continue
+        lines = [r[0] for r in p.get('layout_lines',[]) + p.get('cached_vision_lines',[]) if r and isinstance(r[0],str)]
+        if any(MARKER.search(t) and len(t.split())<=7 for t in lines):
+            continuations.add(n); continue
+        locs = set()
+        for t in lines:
+            for m in re.finditer(r'(?i)(?:\b(?:pg|page)\.?\s*(\d{1,3})\b|\s(\d{1,3})[.]?$)',t):
+                value=int(m[1] or m[2])
+                if n+5<=value<=total*2+8:locs.add(value)
+        if len(locs)>=2 and any(re.search(r'(?i)\b(?:features?|reviews?|previews?|tips|codes|strategies|how to|special report)\b',t) and len(t.split())<=8 for t in lines):
+            continuations.add(n)
+    return accepted, dict(status='needs_recovery' if weak or continuations else 'structurally_clean' if accepted else 'no_contents',
+        input_records=len(records),accepted_records=len(accepted),rejected_records=rejected,
+        weak_pages=sorted(weak),continuation_candidates=sorted(continuations),
+        note='Structural quality checks only; accepted rows are not proof of complete or correct contents.')

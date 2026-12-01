@@ -1,0 +1,920 @@
+{
+  "label": "Official Sega Dreamcast Magazine | 002 | November 1999",
+  "total": 125,
+  "records": [
+    {
+      "heading": "EDITORIAL about a subscription, g",
+      "printed_start": 3,
+      "contents_digital_page": 6,
+      "source": "layout_lines",
+      "box": [
+        56,
+        324,
+        929,
+        30
+      ],
+      "layout_method": "trailing_locator"
+    },
+    {
+      "heading": "Holly Klingel Matt Firme ;",
+      "printed_start": 7,
+      "contents_digital_page": 6,
+      "source": "layout_lines",
+      "box": [
+        115,
+        2246,
+        1629,
+        34
+      ],
+      "layout_method": "trailing_locator"
+    },
+    {
+      "heading": "ADVERTISING CARCULATION landslide of Issue One mail. Phew! 8 Interactive revisits the Planet of the Apes",
+      "printed_start": 42,
+      "contents_digital_page": 6,
+      "source": "layout_lines",
+      "box": [
+        57,
+        1152,
+        1921,
+        44
+      ],
+      "layout_method": "trailing_locator"
+    },
+    {
+      "heading": "vice president/CFO president MDK2.............48 Extreme Boarders....58 Draconus",
+      "printed_start": 72,
+      "contents_digital_page": 6,
+      "source": "layout_lines",
+      "box": [
+        130,
+        2217,
+        1927,
+        25
+      ],
+      "layout_method": "trailing_locator"
+    },
+    {
+      "heading": "Charles Schug Red Dog...........56 Castlevania.........63 Wild Metal",
+      "printed_start": 86,
+      "contents_digital_page": 6,
+      "source": "layout_lines",
+      "box": [
+        145,
+        2297,
+        1913,
+        39
+      ],
+      "layout_method": "trailing_locator"
+    },
+    {
+      "heading": "NBA Showtime ......56 Soul Fighter ........68 Suzuki Alstare Racing",
+      "printed_start": 86,
+      "contents_digital_page": 6,
+      "source": "layout_lines",
+      "box": [
+        789,
+        2339,
+        1269,
+        32
+      ],
+      "layout_method": "trailing_locator"
+    },
+    {
+      "heading": "regional advertising managers fulfillment manager Arcadia \u2014plus loads of screens! 20 and its name is Seaman",
+      "printed_start": 88,
+      "contents_digital_page": 6,
+      "source": "layout_lines",
+      "box": [
+        58,
+        1316,
+        1882,
+        27
+      ],
+      "layout_method": "trailing_locator"
+    },
+    {
+      "heading": "production director 720 Post Road, awesome racer F355 Challenge. 24 look-alike contest and more!",
+      "printed_start": 118,
+      "contents_digital_page": 6,
+      "source": "layout_lines",
+      "box": [
+        59,
+        1469,
+        1936,
+        28
+      ],
+      "layout_method": "trailing_locator"
+    },
+    {
+      "heading": "North Hill Drive, email: robin@imaginemedia.com",
+      "printed_start": 150,
+      "contents_digital_page": 6,
+      "source": "layout_lines",
+      "box": [
+        56,
+        269,
+        627,
+        19
+      ],
+      "layout_method": "leading_locator"
+    },
+    {
+      "heading": "North Hill Dr., Brisbane, CA 94005",
+      "printed_start": 150,
+      "contents_digital_page": 6,
+      "source": "layout_lines",
+      "box": [
+        216,
+        2075,
+        326,
+        17
+      ],
+      "layout_method": "leading_locator"
+    }
+  ],
+  "pages": [
+    {
+      "page": 6,
+      "layout_lines": [
+        [
+          "CONTENTS",
+          168,
+          37,
+          447,
+          68
+        ],
+        [
+          "Contact",
+          50,
+          157,
+          156,
+          30
+        ],
+        [
+          "DC DIRECT",
+          797,
+          143,
+          530,
+          126
+        ],
+        [
+          "Dreamcast News Network",
+          795,
+          275,
+          445,
+          52
+        ],
+        [
+          "OFFICIAL SEGA ADVERTISING",
+          54,
+          195,
+          509,
+          19
+        ],
+        [
+          "DREAMCAST MAGAZINE voice: 415.468.4684 x100",
+          55,
+          221,
+          562,
+          18
+        ],
+        [
+          "Imagine Media, Inc. fax: 415.468.4686",
+          55,
+          246,
+          498,
+          20
+        ],
+        [
+          "150 North Hill Drive, email: robin@imaginemedia.com",
+          56,
+          269,
+          627,
+          19
+        ],
+        [
+          "Brisbane CA 94005 \u2018",
+          55,
+          294,
+          501,
+          16
+        ],
+        [
+          "If you have questions",
+          408,
+          307,
+          180,
+          19
+        ],
+        [
+          "EDITORIAL about a subscription, g 3",
+          56,
+          324,
+          929,
+          30
+        ],
+        [
+          "voice: 415.468.4684 please contact: \\",
+          55,
+          354,
+          854,
+          26
+        ],
+        [
+          "fax: no faxes, please Customer Service",
+          55,
+          378,
+          500,
+          27
+        ],
+        [
+          "email: DCMag@imaginemedia.com P.O. Box 53680,",
+          55,
+          401,
+          482,
+          28
+        ],
+        [
+          "Boulder, CO 80322",
+          407,
+          425,
+          158,
+          17
+        ],
+        [
+          "800.678.3643",
+          407,
+          450,
+          108,
+          14
+        ],
+        [
+          "custserv@dreamcastmagazine.com",
+          407,
+          472,
+          298,
+          19
+        ],
+        [
+          "http://service.dreamcastmagazine.",
+          407,
+          496,
+          290,
+          19
+        ],
+        [
+          "com/support/de/index.html",
+          406,
+          520,
+          230,
+          19
+        ],
+        [
+          "DCM People",
+          54,
+          560,
+          234,
+          37
+        ],
+        [
+          "Simon Cox editor-in-chief",
+          52,
+          601,
+          267,
+          18
+        ],
+        [
+          "Randy Nelson senior editor",
+          53,
+          632,
+          283,
+          22
+        ],
+        [
+          "Francesca Reyes reviews editor",
+          53,
+          662,
+          328,
+          22
+        ],
+        [
+          "Dan Fitzpatrick art director",
+          53,
+          693,
+          282,
+          22
+        ],
+        [
+          "CONTRIBUTING DESIGNERS ee es",
+          53,
+          720,
+          1477,
+          50
+        ],
+        [
+          "Dave Cordon, Gerry Serrano ri This issue: DOM goes hands-on with Sega\u2019s stunning",
+          54,
+          763,
+          1707,
+          44
+        ],
+        [
+          "Shenmue; Tekken Tag Tournament closer to reality; loads o'",
+          1126,
+          810,
+          629,
+          26
+        ],
+        [
+          "new game announcements; and a whole lot more. 12",
+          1126,
+          842,
+          607,
+          28
+        ],
+        [
+          "EDITORIAL CONTRIBUTORS",
+          53,
+          817,
+          312,
+          19
+        ],
+        [
+          "Jason Brookes, Sarah Ellerman, Dan Egger, Nicolas di Constanzo,",
+          52,
+          847,
+          651,
+          23
+        ],
+        [
+          "Noah Massey, Stephen Frost, Chris Hudak, Steven Kent, Max",
+          54,
+          878,
+          604,
+          23
+        ],
+        [
+          "Everingham, Carrie Shepherd",
+          54,
+          909,
+          288,
+          23
+        ],
+        [
+          "PHOTOGRAPHY",
+          54,
+          963,
+          176,
+          19
+        ],
+        [
+          "Hiroki Izumi, Aaron Lauer, Michael Sexton",
+          54,
+          994,
+          415,
+          20
+        ],
+        [
+          "CONTRIBUTING ARTISTS",
+          54,
+          1041,
+          279,
+          19
+        ],
+        [
+          "Axel",
+          53,
+          1073,
+          42,
+          17
+        ],
+        [
+          "For reprints call The Reprint Dept. 717.481.8500 7 e",
+          58,
+          1119,
+          1271,
+          19
+        ],
+        [
+          "We wiggle our way out from under a veritable A game where apes evolved from men? Fox",
+          787,
+          1130,
+          1252,
+          26
+        ],
+        [
+          "ADVERTISING CARCULATION landslide of Issue One mail. Phew! 8 Interactive revisits the Planet of the Apes. 42",
+          57,
+          1152,
+          1921,
+          44
+        ],
+        [
+          "Doug Faust, Amy Nibbi,",
+          58,
+          1188,
+          431,
+          19
+        ],
+        [
+          "publisher circulation manager",
+          58,
+          1208,
+          507,
+          27
+        ],
+        [
+          "Chris Yatrakis, Jonathan Venier,",
+          57,
+          1240,
+          478,
+          17
+        ],
+        [
+          "national advertising director newsstand marketing manager",
+          58,
+          1264,
+          602,
+          19
+        ],
+        [
+          "Robin John Rosales, Jim Mitchell Jeanne Mangabat, Exclusive interview with the creators of Etemal Something fishy is up at our office,",
+          58,
+          1280,
+          1980,
+          34
+        ],
+        [
+          "regional advertising managers fulfillment manager Arcadia \u2014plus loads of screens! 20 and its name is Seaman. 88",
+          58,
+          1316,
+          1882,
+          27
+        ],
+        [
+          "J.C. Standish,",
+          57,
+          1344,
+          113,
+          17
+        ],
+        [
+          "marketing director International Licensing",
+          58,
+          1366,
+          530,
+          21
+        ],
+        [
+          "Representative",
+          397,
+          1389,
+          125,
+          19
+        ],
+        [
+          "PRODUCTION Robert J. Abramson",
+          59,
+          1411,
+          505,
+          31
+        ],
+        [
+          "Richard Lesovoy, and Associates, Inc. Behind the wheel of Yu Suzuki's Reportage from Sega\u2019s wild Sonic",
+          59,
+          1437,
+          1980,
+          28
+        ],
+        [
+          "production director 720 Post Road, awesome racer F355 Challenge. 24 look-alike contest and more! 118",
+          59,
+          1469,
+          1936,
+          28
+        ],
+        [
+          "Susan Meredith, Scarsdale, New York 10583",
+          58,
+          1493,
+          570,
+          22
+        ],
+        [
+          "production coordinator",
+          59,
+          1522,
+          195,
+          18
+        ],
+        [
+          "Official Sega Dreamcast Magazine (ISSN 1525-1764) is published bi-monthly by Imagine Visual Concepts president Greg Thomas talks NFL 2K = Win a Sega World Series \u201899 coin-op and find out",
+          58,
+          1585,
+          1983,
+          35
+        ],
+        [
+          "Media Inc., 150 North Hill Drive, Brisbane, CA 94005, USA. Application t \\dical: room, $., *",
+          59,
+          1617,
+          1466,
+          14
+        ],
+        [
+          "postage pending at Brisbane, CA and additional mailing offices. Newsstand distribution is and the future of Sega\u2019s internal development. 28 what's in store for Issue Three of DCM. 120",
+          59,
+          1617,
+          1895,
+          38
+        ],
+        [
+          "handled by Curtis Circulation Company. Basic subscription rate: one year (6 issues/6 GD-",
+          59,
+          1650,
+          635,
+          17
+        ],
+        [
+          "ROMs) US: $20; Canada: $22; Foreign: $27. Canada and foreign orders must be pre-paid,",
+          59,
+          1667,
+          634,
+          16
+        ],
+        [
+          "US funds only. Canadian price includes postage and GST (GST#R128220688).",
+          59,
+          1684,
+          554,
+          16
+        ],
+        [
+          "Postmaster: Send changes of address to the Official Sega Dreamcast Magazine, P.O. Box",
+          59,
+          1700,
+          631,
+          17
+        ],
+        [
+          "52850, Boulder, CO 80322-2850. Standard Mail enclosed in the following editions: Al, A2,",
+          59,
+          1717,
+          636,
+          16
+        ],
+        [
+          "B,C, C1. Imagine Media also publishes PC Gamer, Next Generation, MacAddict,",
+          59,
+          1734,
+          572,
+          17
+        ],
+        [
+          "Maximum PC, PC Accelerator, PSM, Business 2.0 and Games Business. Entire contents",
+          59,
+          1751,
+          619,
+          14
+        ],
+        [
+          "copyright 1999, Imagine Media Inc. All rights reserved. Reproduction in whole or in part is",
+          58,
+          1768,
+          642,
+          16
+        ],
+        [
+          "prohibited. Imagine Media Inc. is not affiliated with the companies or products covered in",
+          59,
+          1784,
+          641,
+          17
+        ],
+        [
+          "the Official Sega Dreamcast Magazine. Preview Zone",
+          58,
+          1799,
+          970,
+          29
+        ],
+        [
+          "PRODUCED AND PRINTED IN THE UNITED STATES OF AMERICA.",
+          59,
+          1828,
+          482,
+          14
+        ],
+        [
+          "imagine",
+          218,
+          1906,
+          302,
+          72
+        ],
+        [
+          "Imagine Media, Inc.,",
+          293,
+          2048,
+          170,
+          19
+        ],
+        [
+          "150 North Hill Dr., Brisbane, CA 94005",
+          216,
+          2075,
+          326,
+          17
+        ],
+        [
+          "(415) 468-4684 www.imaginemedia.com",
+          204,
+          2102,
+          348,
+          19
+        ],
+        [
+          "Chris Anderson IMAGINE",
+          140,
+          2144,
+          449,
+          16
+        ],
+        [
+          "CEO ENTERTAINMENT DIVISION:",
+          194,
+          2168,
+          485,
+          16
+        ],
+        [
+          "Tom Valentino Jonathan Simpson-Bint",
+          146,
+          2197,
+          508,
+          19
+        ],
+        [
+          "vice president/CFO president MDK2.............48 Extreme Boarders....58 Draconus..........72",
+          130,
+          2217,
+          1927,
+          25
+        ],
+        [
+          "| Holly Klingel Matt Firme ; . 7",
+          115,
+          2246,
+          1629,
+          34
+        ],
+        [
+          "vice president/circulation vice president/editorial director WWF Attitude sig: @ ss 52 Toy Commander feces 62 Fighting Force 2 . ss & 76",
+          105,
+          2255,
+          1953,
+          43
+        ],
+        [
+          "Charles Schug Red Dog...........56 Castlevania.........63 Wild Metal.........86",
+          145,
+          2297,
+          1913,
+          39
+        ],
+        [
+          "general counsel",
+          146,
+          2328,
+          133,
+          19
+        ],
+        [
+          "NBA Showtime ......56 Soul Fighter ........68 Suzuki Alstare Racing . 86",
+          789,
+          2339,
+          1269,
+          32
+        ],
+        [
+          "Imagine Media is aimed at people who have a passion. A passion for games. For business. For computers.",
+          87,
+          2388,
+          588,
+          29
+        ],
+        [
+          "Or for Seaman. These are passions we share. Our goal is to feed your passion with hundreds of ways to",
+          86,
+          2414,
+          589,
+          13
+        ],
+        [
+          "use the word \u2018passion.\u2019 We love to innovate, we love to have fun, and we have a cast-iron rule always to",
+          86,
+          2431,
+          589,
+          14
+        ],
+        [
+          "deliver spectacular editorial value. That means doing whatever it takes, including adding text, to give you",
+          86,
+          2449,
+          589,
+          13
+        ],
+        [
+          "the information you need. With any luck, we'll even make you smile sometimes.",
+          86,
+          2466,
+          448,
+          13
+        ],
+        [
+          "NOVEMBER 99 Official Sega \u00a9 Dreamcast Magazine",
+          212,
+          2522,
+          783,
+          45
+        ]
+      ],
+      "cached_vision_lines": []
+    },
+    {
+      "page": 7,
+      "layout_lines": [
+        [
+          "Super Test:",
+          137,
+          980,
+          250,
+          53
+        ],
+        [
+          "Six formidable fighters square off in the ultimate in-",
+          139,
+          1141,
+          600,
+          27
+        ],
+        [
+          "depth test of videogame brawling mettle. When the",
+          140,
+          1176,
+          599,
+          26
+        ],
+        [
+          "dust clears, there can be only one true champion\u2014",
+          140,
+          1209,
+          598,
+          27
+        ],
+        [
+          "we tell you which fighter you simply must buy! 92",
+          139,
+          1243,
+          573,
+          27
+        ],
+        [
+          "HOW TO...",
+          152,
+          1983,
+          469,
+          73
+        ],
+        [
+          "Tips, Codes, Strategies",
+          147,
+          2065,
+          384,
+          39
+        ],
+        [
+          "Soul Calibur goes down for the count! We",
+          136,
+          2150,
+          523,
+          26
+        ],
+        [
+          "show you how to uncover all of the hidden",
+          135,
+          2184,
+          523,
+          26
+        ],
+        [
+          "modes, characters, and extras in this amazing",
+          137,
+          2219,
+          520,
+          27
+        ],
+        [
+          "game fighter without wasting precious",
+          136,
+          2253,
+          522,
+          27
+        ],
+        [
+          "Mission Mode points! Plus: Power Stone's",
+          136,
+          2287,
+          522,
+          26
+        ],
+        [
+          "multitude of secrets divulged, with step-by-",
+          137,
+          2322,
+          520,
+          26
+        ],
+        [
+          "step tips for unlocking them! pg 114",
+          135,
+          2356,
+          436,
+          27
+        ],
+        [
+          "The Time Tunnel",
+          888,
+          616,
+          390,
+          46
+        ],
+        [
+          "Jump head-first into the whirling vortex of our extensive investigative feature on the history of Sega",
+          895,
+          676,
+          1135,
+          29
+        ],
+        [
+          "\u2014 the games, hardware, people, and strange yet true facts behind Dreamcast\u2019s proud parent. 34",
+          896,
+          710,
+          1104,
+          28
+        ],
+        [
+          "Soul Calibur",
+          1467,
+          811,
+          204,
+          29
+        ],
+        [
+          "Virtua Fighter 3tb",
+          1367,
+          848,
+          304,
+          36
+        ],
+        [
+          "Power Stone",
+          1457,
+          886,
+          213,
+          29
+        ],
+        [
+          "Mortal Kombat Gold",
+          1328,
+          923,
+          341,
+          29
+        ],
+        [
+          "Street Fighter Alpha 3",
+          1291,
+          960,
+          378,
+          36
+        ],
+        [
+          "Marvel vs. Capcom",
+          1345,
+          998,
+          324,
+          35
+        ],
+        [
+          "Official Sega \u00a9 Dreamcast Magazine ROEMEEn 2",
+          1175,
+          2535,
+          780,
+          47
+        ]
+      ],
+      "cached_vision_lines": []
+    }
+  ]
+}
