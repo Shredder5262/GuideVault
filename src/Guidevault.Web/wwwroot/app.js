@@ -8137,12 +8137,12 @@ function toggleRightPanel(forceOpen = null) {
   });
 }
 function activateTab(tab) {
-  if (tab === 'magazine-scan' && (state.selected?.kind !== 'Magazine' || !currentUserIsAdmin())) tab = 'overview';
+  // Retired Content Intelligence tab: normalize stale navigation to Overview.
+  if (tab === 'magazine-scan') tab = 'overview';
   state.activeTab = tab || 'overview';
   document.querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b.dataset.tab === state.activeTab));
   document.querySelectorAll('.tab-panel').forEach(p => p.classList.toggle('hidden', p.id !== `${state.activeTab}Panel`));
   if (state.activeTab === 'library-data') { updateMetadataFileMaintenance(); }
-  if (state.activeTab === 'magazine-scan') gvOpenInlineMagazineScan();
   if (state.activeTab === 'reviews' && state.selected) loadPublicReviewsForItem(state.selected, true);
 }
 
@@ -18676,16 +18676,6 @@ function gvDisposeInlineMagazineScan() {
   session.dialog.remove();
   gvMagazineScanSession = null;
 }
-function gvOpenInlineMagazineScan() {
-  const host = $('detailMagazineScanHost');
-  const item = state.selected;
-  if (!host || item?.kind !== 'Magazine' || !currentUserIsAdmin()) return;
-  if (gvMagazineScanSession?.inline && gvMagazineScanSession.itemId === metadataManagerItemId(item)) return;
-  gvDisposeInlineMagazineScan();
-  if (gvMagazineScanSession) { host.textContent = 'Close the active batch scan before starting a magazine scan.'; return; }
-  host.replaceChildren();
-  gvMagazineScanDialog([item], true, host);
-}
 // v8 Phase 1: independent persistent extraction and search; legacy metadata scan remains unchanged.
 // Classify evidence independently of the backend's combined "Direct or reviewed" label.
 function gvPublicationVerificationRows(report) {
@@ -20821,14 +20811,7 @@ function renderDetails(item) {
   if (!item || !$('detailCover')) return;
   document.body.classList.toggle('strategy-detail-mode', item.kind === 'Strategy Guide');
   document.body.classList.toggle('magazine-detail-mode', item.kind === 'Magazine');
-  $('detailMagazineScan')?.classList.toggle('hidden', item.kind !== 'Magazine' || !currentUserIsAdmin());
-  if (item.kind !== 'Magazine' || !currentUserIsAdmin()) {
-    gvDisposeInlineMagazineScan();
-    if (state.activeTab === 'magazine-scan') activateTab('overview');
-  } else if (gvMagazineScanSession?.inline && gvMagazineScanSession.itemId !== metadataManagerItemId(item)) {
-    gvDisposeInlineMagazineScan();
-    if (state.activeTab === 'magazine-scan') activateTab('overview');
-  }
+  if (state.activeTab === 'magazine-scan') activateTab('overview');
   document.body.classList.toggle('manual-detail-mode', item.kind === 'Manual');
   setDetailCoverPreview(item);
   applyColorscapeToDetail(item);
