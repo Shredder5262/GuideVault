@@ -3,7 +3,7 @@
 import argparse, json, os, re, sys, time, tempfile, unicodedata, statistics
 from collections import Counter, defaultdict
 from pathlib import Path
-REV = 'content-intelligence-v7.9-recognition-quality'
+REV = 'content-intelligence-v8.0-visual-comprehension'
 DATA = Path(os.environ.get("GUIDEVAULT_DATA", "/data"))
 def read(p):
     return json.loads(p.read_text(encoding='utf-8-sig'))
@@ -1517,6 +1517,125 @@ def enrich_article_platform(hit,page,pool):
     hit['catalog_candidates'] += [dict(c,article_subtitle_candidate=True) for c in variants.values() if c['id'] not in {g['id'] for g in hit['catalog_candidates']}]
 
 
+def direct_visual_review(options,out,pages,manifest,label,year,catalog_path,config,document_key):
+    """Independent image observations, followed by catalog identity resolution.
+
+    No legacy title proposals are mixed into this experimental review. The
+    complete index is used only to find destinations and likely article pages.
+    """
+    from visual_comprehension import inspect
+    total=len(pages);fp=manifest['fingerprint'];started=time.monotonic()
+    report_path=out/'visual-comprehension.json'
+    def checkpoint(data):save(report_path,dict(source_fingerprint=fp,**data))
+    try:_,footer_locate=footer_map(pages,label,year,min(options.deadline-5,time.monotonic()+3))
+    except TimeoutError:footer_locate=lambda n:dict(digital=None,method='unresolved',support=[])
+    spreads=spread_footer_anchors(pages,label,total)
+    def locate(n):
+        matches=[d for d,a in spreads.items() if n in (a,a+1)]
+        if len(matches)==1:return dict(digital=matches[0],method='paired_spread_footer',support=[dict(printed=n,digital=matches[0])])
+        result=footer_locate(n)
+        if spreads or not isinstance(result.get('digital'),int) or not 1<=result['digital']<=total:return dict(digital=None,method='unresolved',support=[])
+        return result
+    # Index literal headings once, independent of the game catalog. These are
+    # navigation hints only; the visual model must inspect the actual image.
+    heading_pages=defaultdict(set)
+    for p in pages:
+        if time.monotonic()>options.deadline-25:break
+        if p['page']==1 or explicit_contents_heading(p) or strong_promotion(p):continue
+        for r in p.get('layout_lines',[]):
+            if coords(r) and 2<=len(tokens(r[0]))<=20:heading_pages[tuple(tokens(r[0]))].add(p['page'])
+    def title_targets(e):
+        votes=Counter(n for g in e['games'] for n in heading_pages.get(tuple(tokens(g['title'])),()))
+        return [n for n,_ in sorted(votes.items(),key=lambda x:(-x[1],x[0]))[:2]]
+    get,close=source_reader(options.source,total)
+    try:
+        result=inspect(config,get,pages,toc_recovery_candidates(pages),locate,options.deadline-15,checkpoint,title_targets=title_targets)
+    finally:close()
+    if result['status']!='completed':raise ValueError('Visual comprehension failed; previous published review retained. Check visual-comprehension.json in the run directory.')
+    observations=result['observations'];inspected=result['inspected_pages'];remaining=result['uninspected_pages']
+    # Direct visual observations are not ground truth. Catalog lookup only after
+    # the model has returned literal titles and local supporting evidence.
+    catalog=catalog_rows(read(catalog_path));exact=defaultdict(dict)
+    for row in catalog:
+        info=game_info(row)
+        variants=[row['title']]
+        for field in ('alternateTitles','alternateNames','aliases','alternativeTitles'):
+            vals=row.get(field,[]);vals=[vals] if isinstance(vals,str) else vals
+            if isinstance(vals,list):variants.extend(v if isinstance(v,str) else (v.get('title') or v.get('name') or '') for v in vals if isinstance(v,(dict,str)))
+        for value in variants:
+            for k in contents_title_keys(value):exact[k][str(info['id'])]=info
+    platform_aliases={**PLATFORM_HEADINGS,'mega cd':'Sega CD','sega cd':'Sega CD','sega mega cd':'Sega CD','sega mega drive':'Sega Genesis','dreamcast':'Sega Dreamcast','sega dreamcast':'Sega Dreamcast','pc':'Windows','windows pc':'Windows','pc windows':'Windows','atari lynx':'Atari Lynx','xbox':'Microsoft Xbox','xbox 360':'Microsoft Xbox 360'}
+    def canonical_platform(v):return platform_aliases.get(' '.join(tokens(v)),v) if v else None
+    publication=next((p['publication'] for p in observations if p['kind']=='cover'),{})
+    scope_list=list(dict.fromkeys(canonical_platform(v) for v in publication.get('platforms',[]) if v))
+    scope=scope_list[0] if len(scope_list)==1 else None
+    observed_folios=defaultdict(set)
+    for p in observations:
+        for f in p['printed_folios']:observed_folios[f].add(p['digital_page'])
+    article_pages=defaultdict(set)
+    for p in observations:
+        if p['kind']!='editorial':continue
+        for e in p['entries']:
+            if substantive_kind(e['kind']):
+                for g in e['games']:
+                    if g['role']=='featured':article_pages[region_key(g['title'])].add(p['digital_page'])
+    contents=[];games={};unresolved=[];features={};mentions={};platforms=set(scope_list);evidence_records=[]
+    for p in observations:
+        n=p['digital_page']
+        for e in p['entries']:
+            row=None
+            if p['kind']=='contents':
+                f=e['printed_start'];mapping=locate(f) if f is not None else dict(digital=None,method='missing_printed_locator',support=[])
+                if f is not None and len(observed_folios[f])==1:
+                    actual=next(iter(observed_folios[f]));mapping=dict(digital=actual,method='visual_footer_observation',support=[dict(printed=f,digital=actual)])
+                # Keep the printed locator unchanged; a unique dedicated title
+                # observed on a real editorial page is independent navigation evidence.
+                if len(e['games'])==1 and region_key(e['heading'])==region_key(e['games'][0]['title']):
+                    targets=article_pages[region_key(e['games'][0]['title'])]
+                    if len(targets)==1:
+                        actual=next(iter(targets));mapping=dict(digital=actual,method='visual_article_title_observation',support=[dict(printed=f,digital=actual,observed_title=e['games'][0]['title'])])
+                row=dict(heading=e['heading'],parent_heading=e['section'] or None,section_role='department' if e['kind']=='department' else 'article',coverage_role=e['kind'],printed_start=f,printed_end=e['printed_end'],digital_start=mapping,contents_digital_page=n,description_text=e['description'],source='direct_visual_comprehension',region_structure=True,locator_evidence=[e['evidence']],related_review_game_ids=[],game_mentions=[],department_heading=e['kind']=='department')
+                contents.append(row)
+            for g in e['games']:
+                title=g['title'];hint=canonical_platform(g['platform']);key=region_key(title)
+                candidates={}
+                for k in contents_title_keys(title):candidates.update(exact.get(k,{}))
+                candidates=[dict(c,chronology=chronology(c,year)) for c in candidates.values()]
+                # Explicit local platform overrides publication context. A
+                # missing platform remains ambiguous instead of guessing a port.
+                viable=[c for c in candidates if c['chronology'] not in ('release_later_than_issue','platform_later_era') and (not hint or platform_key(c['platform'])==platform_key(hint))]
+                if not hint and scope:viable=[c for c in viable if platform_key(c['platform'])==platform_key(scope)]
+                substantive=p['kind']=='editorial' and g['role']=='featured' and substantive_kind(e['kind'])
+                kind=e['kind'] if substantive else 'Cover mention' if p['kind']=='cover' else 'Contents reference' if p['kind']=='contents' else 'Game directory reference' if e['kind']=='Game directory reference' else 'Brief Mention'
+                chosen=viable[0] if substantive and len(viable)==1 else None
+                ev=dict(digital_page=n,printed_title=title,content_kind=kind,confidence='section_inferred_review' if chosen else 'unresolved',source_status='unverified_direct_visual_observation',coverage_status='unverified',evidence=dict(collection='direct_visual_comprehension',article_heading=e['heading'],article_platform_hint=hint,context_compatible_catalog_ids=[c['id'] for c in viable],quotes=[dict(quote=g['evidence'],source='model transcription of original image')],printed_start=e['printed_start'],model_role=g['role']),source_ref=dict(file='visual-comprehension.json',record_index=len(evidence_records)),catalog_candidates=candidates,viable_catalog_candidates=viable)
+                evidence_records.append(dict(digital_page=n,heading=e['heading'],kind=kind,**g))
+                if chosen:
+                    gid=chosen['id'];game=games.setdefault(gid,dict(game_id=gid,title=chosen['title'],platform=chosen['platform'],review_status='pending_review',evidence=[],magazine_role='featured'));game['evidence'].append(ev)
+                else:
+                    ev['resolution_reason']='Reference only; inspect destination article' if not substantive else 'No compatible catalog identity' if not viable else 'Multiple catalog identities';ev['related_review_game_ids']=[];unresolved.append(ev)
+                if row is not None:row['game_mentions'].append(dict(title=title,game_id=None,candidates=[dict(id=c['id'],title=c['title'],platform=c['platform']) for c in viable]))
+                # Preserve source-derived titles even if not present in LaunchBox.
+                # They remain reviewable metadata proposals, not approved tags.
+                if p['kind'] in ('contents','editorial') and g['role'] in ('featured','mentioned') and e['kind']!='Game directory reference':
+                    (features if g['role']=='featured' else mentions).setdefault(key,title)
+                    if hint:platforms.add(hint)
+    for game in games.values():
+        nums=sorted({e['digital_page'] for e in game['evidence']});game.update(digital_pages=nums,primary_digital_page=nums[0],coverage_pages=nums,coverage_review_pages=[],reference_pages=[],content_kinds=sorted({e['content_kind'] for e in game['evidence']}),confidence='section_inferred_review')
+    for row in contents:
+        for mention in row['game_mentions']:
+            matched=[g for g in games.values() if any(region_key(e['printed_title'])==region_key(mention['title']) for e in g['evidence']) and any(c['id']==g['game_id'] for c in mention['candidates'])]
+            if len(matched)==1:mention['game_id']=matched[0]['game_id'];row['related_review_game_ids'].append(matched[0]['game_id'])
+    plan=dict(mode='direct_visual_comprehension',opening_pages=[n for n in inspected if n<=24],contents_pages=result['toc_pages'],mapped_starts=sorted({r['digital_start']['digital'] for r in contents if r['digital_start']['digital'] is not None}),selected_pages=inspected,deferred_pages=remaining,ranges=[],total_pages=total,exhaustive_page_search=not remaining,note='Bounded direct-image inspection; uninspected images are not evidence of absence.')
+    ordered=sorted(games.values(),key=lambda g:(g['title'].casefold(),g['platform']))
+    summary=dict(distinct_game_review_rows=len(ordered),unresolved_evidence=len(unresolved),section_inferred_review=len(ordered),platform_supported_review=0,probable_review=0,navigation_leads=len(contents))
+    report=dict(revision='unified-magazine-review-v1',document_key=document_key,source_fingerprint=fp,label=label,issue_year=year,total_pages=total,engine_revision=REV,complete_index_discovery=not remaining,complete_planned_discovery=True,validated_index_pages=total,reading_plan=plan,searched_pages=inspected,front_matter=dict(status='recognized' if contents else 'not_recovered',method='direct_visual_comprehension',contents_pages=result['toc_pages']),visual_comprehension=result,visual_publication=publication,visual_status='direct_image_model',visual_resolution_status='unverified',issue_platform_scope=scope,issue_platform_evidence=[],publication_platform_hint=None,games=ordered,unresolved_evidence=unresolved,navigation_leads=[],printed_contents=contents,structural_contents=contents,suppressed_evidence=[],overview_discovery=dict(featuredGames=sorted(features.values(),key=str.casefold),mentionedGames=sorted((v for k,v in mentions.items() if k not in features),key=str.casefold),featuredPlatforms=sorted(platforms),primarySystem=scope or None,sectionsAndDepartments=list(dict.fromkeys(r['parent_heading'] or r['heading'] for r in contents if r['parent_heading'] or r['department_heading'])),coverageTierPolicy='direct-visual-proposals-v1',hasMappedContents=False),summary=summary,analysis_seconds=round(time.monotonic()-started,2),note='Experimental visual model review; all metadata and game relationships require explicit approval. Partial image inspection is not exhaustive discovery.')
+    result['records']=evidence_records;checkpoint(result)
+    save(out/'printed-contents.json',dict(source_fingerprint=fp,records=contents));save(out/'reading-plan.json',dict(source_fingerprint=fp,**plan));save(out/'magazine-review.json',report)
+    print('Magazine review:',json.dumps(summary),flush=True)
+    return report
+
+
 def discovery_main(options=None):
     ap=argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--root',type=Path,default=DATA/'document-index/v8.0-phase1')
@@ -1547,6 +1666,14 @@ def discovery_main(options=None):
     save(out/'magazine-evidence.json',{'revision':REV,'source_fingerprint':manifest['fingerprint'],'total_pages':len(pages),'source_pages':pages})
     plan=None
     year=a.issue_year if a.issue_year is not None else issue_year(label)
+    if options is not None and options.visual and options.source and not options.reuse_report:
+        from visual_comprehension import configuration
+        config=configuration()
+        if config:
+            key=options.document_key or (a.select if a.select and re.fullmatch(r'[0-9a-f]{64}/[0-9a-f]{64}',a.select) else None)
+            if not key or key.split('/')[-1]!=manifest['fingerprint']:raise ValueError('Direct visual review requires a matching document key')
+            direct_visual_review(options,out,pages,manifest,label,year,a.catalog,config,key)
+            return out
     if options is not None and not options.reuse_report:
         deadline=min(deadline,options.deadline-4)
         plan=front_matter_discovery(options,out,pages,manifest['fingerprint'],label,year)
@@ -4229,6 +4356,7 @@ def entry():
     sys.argv=[sys.argv[0],*rest]
     out=discovery_main(a)
     if out is None: return 0
+    if (out/'visual-comprehension.json').exists() and (out/'magazine-review.json').exists(): return 0
     key=a.document_key or next((rest[i+1] for i,v in enumerate(rest[:-1]) if v=='--select' and re.fullmatch(r'[0-9a-f]{64}/[0-9a-f]{64}',rest[i+1])),None)
     report=read(out/'content-candidates.json')
     profiles=read(out/'profile-leads.json')
