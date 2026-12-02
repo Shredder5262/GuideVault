@@ -86,3 +86,5 @@ cache/
 
 # Local source packaging script
 /Package-GuideVault-Source.ps1
+
+/scripts/
