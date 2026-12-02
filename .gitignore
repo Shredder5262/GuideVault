@@ -83,3 +83,6 @@ cache/
 /build-errors.txt
 /SOURCE-REVIEW-MANIFEST.json
 /REVIEW-PACKAGE-README.txt
+
+# Local source packaging script
+/Package-GuideVault-Source.ps1
