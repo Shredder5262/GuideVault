@@ -979,13 +979,21 @@ function getDefaultReadingProfilePreset() {
   return getReadingProfilePreset(profiles.defaultPresetId || 'default');
 }
 
+function readingProfileGroupCandidates(item) {
+  const candidates = [];
+  const add = (type, label) => {
+    label = String(label || '').trim();
+    if (!label || !/[a-z0-9]/i.test(label)) return;
+    const key = `${type}:${normalizeReadingProfileKeyPart(label)}`;
+    if (!candidates.some(candidate => candidate.key === key)) candidates.push({ type, label, key });
+  };
+  if (item?.kind === 'Magazine') add('series', item.series);
+  [item?.category, item?.system, item?.primarySystem, item?.platformFocus, item?.libraryName, item?.kind, 'Unsorted'].forEach(value => add('category', value));
+  return candidates;
+}
 function readingProfileGroupInfo(item) {
-  const series = String(item?.series || '').trim();
-  if (String(item?.kind || '') === 'Magazine' && series) {
-    return { type: 'series', label: series, key: `series:${normalizeReadingProfileKeyPart(series)}` };
-  }
-  const category = categoryOf(item);
-  return { type: 'category', label: category, key: `category:${normalizeReadingProfileKeyPart(category)}` };
+  const candidates = readingProfileGroupCandidates(item);
+  return candidates[0] || { type: 'category', label: 'Unsorted', key: 'category:unsorted' };
 }
 
 function readingProfileEntryKey(item) {
@@ -1053,10 +1061,10 @@ function resolveReadingProfileForItem(item) {
     return { profile: entryProfile, profileId: entryProfileId, source: 'Entry profile', key: entryKey, group };
   }
 
-  const groupProfileId = group?.key ? profiles.groupAssignments?.[group.key] : '';
-  const groupProfile = groupProfileId ? profiles.presets?.[groupProfileId] : null;
-  if (groupProfile) {
-    return { profile: groupProfile, profileId: groupProfileId, source: group.type === 'series' ? 'Series profile' : 'Category profile', key: group.key, group };
+  for (const candidate of readingProfileGroupCandidates(item)) {
+    const groupProfileId = profiles.groupAssignments?.[candidate.key];
+    const groupProfile = profiles.presets?.[groupProfileId];
+    if (groupProfile) return { profile: groupProfile, profileId: groupProfileId, source: candidate.type === 'series' ? 'Series profile' : 'Category profile', key: candidate.key, group: candidate };
   }
 
   const defaultProfileId = profiles.defaultPresetId || 'default';
@@ -1511,6 +1519,19 @@ function renderDetailReadingProfilePanel(item) {
   if ($('detailEntryProfileSelect')) $('detailEntryProfileSelect').innerHTML = profilePresetOptionsHtml(entryProfileId, { includeClear: true, clearLabel: 'Inherit from series/category/default', showSettings: true });
   if ($('detailEntryProfileSelect')) $('detailEntryProfileSelect').value = entryProfileId;
   updateDetailReadingProfileEffectivePreview(item);
+  const admin = currentUserIsAdmin();
+  ['detailGroupProfileSelect','detailEntryProfileSelect','detailSaveGroupProfile','detailClearGroupProfile','detailSaveEntryProfile','detailClearEntryProfile'].forEach(id => { if ($(id)) $(id).disabled = !admin; });
+  if (state.activeTab === 'reading-profile') refreshDetailReadingProfileServerSummary(item);
+}
+
+let detailReadingProfileResolveGeneration = 0;
+async function refreshDetailReadingProfileServerSummary(item) {
+  const host = $('detailReadingProfileServerSummary'); if (!host || !item) return;
+  const generation = ++detailReadingProfileResolveGeneration;
+  host.textContent = 'Checking saved server profile…';
+  const resolved = await fetchResolvedReadingProfileForItem(item);
+  if (generation !== detailReadingProfileResolveGeneration || itemIdOf(state.selected) !== itemIdOf(item)) return;
+  host.textContent = resolved ? `Server uses: ${resolved.source} — ${readingProfilePresetSummary(resolved.profile)}${resolved.key ? ' (' + resolved.key + ')' : ''}.` : 'Server profile could not be verified. The browser preview may differ.';
 }
 
 function updateDetailReadingProfileEffectivePreview(item = state.selected) {
@@ -1519,8 +1540,8 @@ function updateDetailReadingProfileEffectivePreview(item = state.selected) {
   const profiles = state.readingProfiles || loadReadingProfiles();
   const group = readingProfileGroupInfo(item);
   const entryKey = readingProfileEntryKey(item);
-  const storedGroupProfileId = group?.key ? profiles.groupAssignments?.[group.key] : '';
-  const storedEntryProfileId = entryKey ? profiles.entryAssignments?.[entryKey] : '';
+  const storedGroupProfileId = (group?.key ? profiles.groupAssignments?.[group.key] : '') || '';
+  const storedEntryProfileId = (entryKey ? profiles.entryAssignments?.[entryKey] : '') || '';
   const groupProfileId = $('detailGroupProfileSelect') ? $('detailGroupProfileSelect').value : storedGroupProfileId;
   const entryProfileId = $('detailEntryProfileSelect') ? $('detailEntryProfileSelect').value : storedEntryProfileId;
 
@@ -1530,9 +1551,15 @@ function updateDetailReadingProfileEffectivePreview(item = state.selected) {
   } else if (groupProfileId && profiles.presets?.[groupProfileId]) {
     resolved = { profile: profiles.presets[groupProfileId], profileId: groupProfileId, source: group?.type === 'series' ? 'Series profile' : 'Category profile', key: group?.key || '', group };
   } else {
+    const fallback = readingProfileGroupCandidates(item).find(candidate => candidate.key !== group?.key && profiles.presets?.[profiles.groupAssignments?.[candidate.key]]);
+    if (fallback) {
+      const id = profiles.groupAssignments[fallback.key];
+      resolved = { profile: profiles.presets[id], profileId: id, source: fallback.type === 'series' ? 'Series profile' : 'Category profile', key: fallback.key, group: fallback };
+    } else {
     const defaultProfileId = profiles.defaultPresetId || 'default';
     const defaultProfile = profiles.presets?.[defaultProfileId] || profiles.presets?.default || defaultReadingProfilePreset();
     resolved = { profile: defaultProfile, profileId: defaultProfile.id || defaultProfileId, source: 'Default profile', key: '', group };
+    }
   }
 
   const maskedText = resolved.source === 'Entry profile' && groupProfileId
@@ -1545,12 +1572,12 @@ function updateDetailReadingProfileEffectivePreview(item = state.selected) {
     ? `Inherited from the global default preset.`
     : resolved.source === 'Entry profile'
       ? `Applied directly to this entry.`
-      : `Inherited from ${group?.type === 'series' ? 'series' : 'category'} \u201C${group?.label || 'Unsorted'}\u201D.`;
-  summary.textContent = `${resolved.source}: ${readingProfilePresetSummary(resolved.profile)}. ${inheritedFrom}${maskedText}${unsavedText}`;
+      : `Inherited from ${resolved.group?.type === 'series' ? 'series' : 'category'} \u201C${resolved.group?.label || 'Unsorted'}\u201D.`;
+  summary.textContent = `${unsavedText ? 'Unsaved preview' : 'Browser preview'} — ${resolved.source}: ${readingProfilePresetSummary(resolved.profile)}. ${inheritedFrom}${maskedText}${unsavedText}`;
 }
 
 async function saveDetailReadingProfileAssignment(scope) {
-  if (!state.selected) return;
+  if (!state.selected || !currentUserIsAdmin()) return;
   const profiles = loadReadingProfiles();
   const item = state.selected;
   const group = readingProfileGroupInfo(item);
@@ -1576,6 +1603,7 @@ async function saveDetailReadingProfileAssignment(scope) {
   setDetailReadingProfileStatus(`Saving ${scopeLabel.toLowerCase()} reading profile assignment...`, 'info');
   try {
     await saveReadingProfilesImmediately(profiles);
+    if (itemIdOf(state.selected) !== itemIdOf(item)) return;
     renderDetailReadingProfilePanel(item);
     setDetailReadingProfileStatus(`${scopeLabel} reading profile assignment saved: ${savedPreset}.`, 'success');
   } catch (err) {
@@ -2835,6 +2863,7 @@ function setAccountEditMode(editing, clearStatus = true) {
 }
 async function handleLoginSubmit(e) {
   e?.preventDefault?.();
+  if (state.auth.loginSubmitting) return;
   const form = getProfileFormValues('login');
   const configured = !!state.auth.serverAuth?.configured;
   const invitation = state.auth.pendingInvite;
@@ -2855,6 +2884,8 @@ async function handleLoginSubmit(e) {
     : (configured
       ? { identity: form.identity, password: form.password }
       : { username: form.username, email: form.email, password: form.password });
+  state.auth.loginSubmitting = true;
+  if ($('loginAction')) $('loginAction').disabled = true;
   try {
     setLoginStatus(invitation ? 'Activating account...' : (configured ? 'Signing in...' : 'Creating secure server login...'), 'info');
     const response = await fetch(endpoint, {
@@ -2891,6 +2922,9 @@ async function handleLoginSubmit(e) {
     showAuthenticatedApp();
   } catch (err) {
     setLoginStatus(err?.message || 'Unable to sign in.', 'error');
+  } finally {
+    state.auth.loginSubmitting = false;
+    if ($('loginAction')) $('loginAction').disabled = false;
   }
 }
 async function saveAccountLoginFromSettings() {
@@ -8144,6 +8178,10 @@ function activateTab(tab) {
   document.querySelectorAll('.tab-panel').forEach(p => p.classList.toggle('hidden', p.id !== `${state.activeTab}Panel`));
   if (state.activeTab === 'library-data') { updateMetadataFileMaintenance(); }
   if (state.activeTab === 'reviews' && state.selected) loadPublicReviewsForItem(state.selected, true);
+  if (state.activeTab === 'reading-profile' && state.selected) {
+    const item = state.selected;
+    renderDetailReadingProfilePanel(item);
+  }
 }
 
 function setupHomebarIconFallbacks() {
@@ -12735,7 +12773,7 @@ const METADATA_LOCKABLE_FIELDS = {
   editAssociatedPlatforms: 'associatedPlatforms',
   editPlatformMatchTitle: 'platformMatchTitle',
   editGameTitle: 'gameTitle',
-  editManualType: 'manualType',
+  editDocumentType: 'manualType',
   editIsbn: 'isbn',
   editGuideType: 'guideType',
   editEditionType: 'edition',
@@ -13097,6 +13135,7 @@ const METADATA_FIELD_HELP = {
     Magazine: 'Issue-level display title. Use the Magazine Title field for the publication name; use this only when the issue needs a distinct entry title.'
   },
   editKind: 'Content type. This controls which metadata fields are shown and how the item is grouped.',
+  editDocumentType: 'Document type. Reference cards, maps, controls cards and operations manuals are kept in the Manuals library.',
   editMetadataStatus: 'Workflow state for this item. Use Reviewed when you have checked the metadata; use Manual Only when scraper results should no longer matter; use Failed Lookup when external lookup did not find a usable match.',
   editCategory: {
     default: 'Preferred platform used as the primary platform/category for this item. Strategy guides with multiple associated platforms display as Multi-Platform.',
@@ -13136,7 +13175,7 @@ const METADATA_FIELD_HELP = {
   },
   editPublicationDateGuide: 'Publication date for a strategy guide or book. Manuals normally do not use this field.',
   editPageCount: 'User-entered page count for the item. Use the real page count when known; archive page counts may be unreliable.',
-  editPublisher: 'Publisher of the physical item. For manuals this may be the game publisher when printed or known.',
+  editPublisher: { default: 'Publisher of this physical publication.', Manual: 'Publisher of the manual itself, as credited on the document. This may be different from the game publisher.' },
   editWriter: {
     default: 'Author or writer credit for a book, guide, or item when available.',
     Magazine: 'Editor or editor-in-chief credit for the magazine issue when known.'
@@ -13253,9 +13292,11 @@ function updateTypedMetadataFieldVisibility(kind = $('editKind')?.value || '') {
   }
   const categoryLabel = $('editCategoryLabel');
   if (categoryLabel?.firstChild) {
-    categoryLabel.firstChild.nodeValue = 'Preferred Platform';
+    categoryLabel.firstChild.nodeValue = isManual ? 'Platform' : 'Preferred Platform';
   }
   categoryLabel?.classList.toggle('hidden', isMagazine);
+  if ($('editPublisherLabel')?.firstChild) $('editPublisherLabel').firstChild.nodeValue = isManual ? 'Manual Publisher' : 'Publisher';
+  if ($('editGameTitleLabel')?.firstChild) $('editGameTitleLabel').firstChild.nodeValue = isManual ? 'Associated Game' : 'Game Title';
   const regionLabel = $('editRegionLabel');
   if (regionLabel?.firstChild) regionLabel.firstChild.nodeValue = isMagazine ? 'Country of publication' : 'Region';
   const writerLabel = $('editWriterLabel');
@@ -19853,7 +19894,7 @@ function detailHeaderTitleForItem(item) {
   if (item?.kind === 'Magazine') {
     return magazineTitleForItem(item);
   }
-  return displayTitle(item);
+  return item?.kind === 'Manual' ? (item.manualTitle || item.title || displayTitle(item)) : displayTitle(item);
 }
 
 function detailTagListHtml(value) {
@@ -19986,19 +20027,17 @@ function manualOverviewHtml(item) {
     <div class="manual-hero-overview">
       <div class="manual-hero-copy">
         <div class="manual-hero-kicker">Manual</div>
-        <h2>${escapeHtml(gameTitle || manualTitle || 'Game Manual')}</h2>
+        <h2>${escapeHtml(manualTitle || gameTitle || 'Game Manual')}</h2>
         <p>${escapeHtml(item.summary || descriptionFor(item))}</p>
-        <div class="manual-hero-tags">${identityTags.map(v => `<span class="overview-chip">${escapeHtml(v)}</span>`).join('')}</div>
       </div>
       ${esrbHtml}
     </div>
     <div class="manual-overview-board">
       <section class="overview-card manual-identity-card">
         <div class="manual-field-grid">
-          ${magazineOverviewField('Game Title', gameTitle, 'wide')}
-          ${magazineOverviewField('Manual Type', manualType)}
+          ${magazineOverviewField('Type', manualType)}
           ${magazineOverviewField('System', systemLabel)}
-          ${magazineOverviewField('Publisher', item.publisher)}
+          ${magazineOverviewField('Manual Publisher', item.publisher)}
           ${magazineOverviewField('Year', item.year)}
           ${magazineOverviewField('Region', item.region)}
           ${magazineOverviewField('Language', item.languageTag)}
@@ -20051,7 +20090,6 @@ function strategyOverviewHtml(item) {
         <div class="strategy-hero-kicker">Strategy Guide</div>
         <h2>${escapeHtml(guideTitle || gameTitle || 'Strategy Guide')}</h2>
         <p>${escapeHtml(item.summary || descriptionFor(item))}</p>
-        <div class="strategy-hero-tags">${identityTags.map(v => `<span class="overview-chip">${escapeHtml(v)}</span>`).join('')}</div>
       </div>
       ${esrbHtml}
     </div>
@@ -20870,7 +20908,7 @@ function renderDetails(item) {
   renderDetailLaunchBoxLinks(item, null, true);
   loadDetailLaunchBoxLinks(item);
   loadPublicReviewsForItem(item);
-  $('editTitle').value = item.title || '';
+  $('editTitle').value = (item.kind === 'Manual' ? item.manualTitle || item.title : item.title) || '';
   $('editKind').value = item.kind || 'Manual';
   if ($('editMetadataStatus')) $('editMetadataStatus').value = metadataStatusOf(item);
   $('editCategory').value = item.kind === 'Magazine' ? '' : (preferredPlatformOf(item) || categoryOf(item) || '');
@@ -20929,12 +20967,14 @@ function renderDetails(item) {
   setMaybeValue('editCharactersCovered', (isStrategyGuide || isManual) ? itemList(item.charactersCovered).replace(/^\u2014$/, '') : '');
   setMaybeValue('editLocationsCovered', isStrategyGuide ? itemList(item.locationsCovered).replace(/^\u2014$/, '') : '');
   setMaybeValue('editManualType', isManual ? (item.manualType || 'Instruction Manual') : '');
+  syncDocumentTypeEditor(item);
   setMaybeValue('editIncludedSections', isManual ? itemList(item.includedSections).replace(/^\u2014$/, '') : '');
   setMaybeValue('editControlScheme', isManual ? item.controlScheme : '');
   setMaybeValue('editItemsCovered', isManual ? itemList(item.itemsCovered).replace(/^\u2014$/, '') : '');
   setMaybeValue('editWarrantySupport', isManual ? item.warrantySupport : '');
   $('editTags').value = (item.tags || []).join(', ');
   $('notesText').value = item.notes || '';
+  setDetailReadingProfileStatus('');
   renderDetailReadingProfilePanel(item);
   updateMetadataExportButtonLabel(item.kind || '');
   ensureOpenLibraryMetadataUi();
@@ -21024,7 +21064,7 @@ async function saveSelectedMetadata(extra = {}, options = {}) {
       manualTitle: $('editTitle')?.value || '',
       manualType: $('editManualType')?.value || 'Instruction Manual',
       gameTitle: $('editGameTitle')?.value || $('editSeries')?.value || $('editTitle')?.value || '',
-      publicationDate: '',
+      publicationDate: state.selected?.publicationDate || '',
       region: $('editRegion')?.value || '',
       franchise: $('editFranchise')?.value || $('editSeries')?.value || '',
       developer: $('editDeveloper')?.value || '',
@@ -25908,7 +25948,7 @@ function bindGuidevaultTopbarAction(id, handler) {
 function bindGuidevaultTopbarActions() {
   bindGuidevaultTopbarAction('userMenuBtn', e => { e.preventDefault(); e.stopPropagation(); toggleUserMenu(); });
   bindGuidevaultTopbarAction('userMenuProfile', e => { e.preventDefault(); e.stopPropagation(); setUserMenuOpen(false); showUserProfilePage(); });
-  bindGuidevaultTopbarAction('userMenuScanLibrary', async e => { e.preventDefault(); e.stopPropagation(); setUserMenuOpen(false); if (!currentUserIsAdmin()) return; setTaskPanelVisible(true); try { await rescanLibrary(); } catch (err) { showGuidevaultMessageToast(`Library scan failed: ${err?.message || err}`, 'error'); } });
+  bindGuidevaultTopbarAction('userMenuScanLibrary', async e => { e.preventDefault(); e.stopPropagation(); setUserMenuOpen(false); if (!currentUserIsAdmin()) return; try { await rescanLibrary(); } catch (err) { showGuidevaultMessageToast(`Library scan failed: ${err?.message || err}`, 'error'); } });
   bindGuidevaultTopbarAction('userMenuHelp', e => { e.preventDefault(); setUserMenuOpen(false); showSettingsScreen('keybinds'); });
   bindGuidevaultTopbarAction('userMenuLogout', e => { e.preventDefault(); setUserMenuOpen(false); logoutGuidevault(); });
   bindGuidevaultTopbarAction('settingsBtn', e => { e.preventDefault(); e.stopPropagation(); showSettingsScreen('account'); });
@@ -26275,7 +26315,14 @@ document.addEventListener('keydown', e => {
   }
 }, true);
 document.addEventListener('keydown', handleReaderKeydown, true);
-if ($('loginForm')) $('loginForm').addEventListener('submit', handleLoginSubmit);
+if ($('loginForm')) {
+  $('loginForm').addEventListener('submit', handleLoginSubmit);
+  $('loginForm').addEventListener('keydown', e => {
+    if (e.key !== 'Enter' || e.isComposing || e.repeat || !e.target.matches('input:not([disabled])')) return;
+    e.preventDefault(); e.stopPropagation();
+    if (!state.auth.loginSubmitting) $('loginForm').requestSubmit($('loginAction'));
+  }, true);
+}
 if ($('accountEditLogin')) $('accountEditLogin').addEventListener('click', e => { e.preventDefault(); setAccountEditMode(true); });
 if ($('accountSaveLogin')) $('accountSaveLogin').addEventListener('click', e => { e.preventDefault(); saveAccountLoginFromSettings(); });
 if ($('accountCancelEdit')) $('accountCancelEdit').addEventListener('click', e => { e.preventDefault(); cancelAccountEdit(); });
@@ -26372,6 +26419,23 @@ document.addEventListener('click', e => {
   if (!$('taskMonitorPanel').contains(e.target) && !$('taskMonitorBtn').contains(e.target)) setTaskPanelVisible(false);
 });
 if ($('librarySettingsBtn')) $('librarySettingsBtn').addEventListener('click', () => $('libraryDialog').showModal());
+function syncDocumentTypeEditor(item) {
+  const select = $('editDocumentType'); if (!select) return;
+  select.querySelectorAll('[data-legacy-subtype]').forEach(option => option.remove());
+  const subtype = String(item.manualType || '').trim();
+  const value = item.kind === 'Manual' ? (/^(manual|instruction manual)$/i.test(subtype) || !subtype ? 'Manual' : subtype) : item.kind;
+  if (![...select.options].some(option => option.value === value)) {
+    const option = new Option(value, value); option.dataset.legacySubtype = 'true'; select.add(option);
+  }
+  select.value = value;
+}
+if ($('editDocumentType')) $('editDocumentType').addEventListener('change', e => {
+  const value = e.target.value;
+  const kind = ['Strategy Guide', 'Magazine'].includes(value) ? value : 'Manual';
+  $('editKind').value = kind;
+  $('editManualType').value = kind === 'Manual' ? (value === 'Manual' ? 'Instruction Manual' : value) : '';
+  $('editKind').dispatchEvent(new Event('change', { bubbles: true }));
+});
 if ($('editKind')) $('editKind').addEventListener('change', e => {
   updateTypedMetadataFieldVisibility(e.target.value);
   syncPreferredPlatformEditorState();
@@ -27462,7 +27526,7 @@ function serverFilesUpdateTemplateBreakdown() {
   if (target) target.innerHTML = `
     <div><span>Folders</span><code>${escapeHtml(breakdown.folders)}</code></div>
     <div><span>File name</span><code>${escapeHtml(breakdown.fileName)}</code></div>
-    <p>Original file extension is preserved automatically.</p>`;
+`;
 }
 
 function serverFilesSyncTemplateEditor(kind = serverFilesCurrentTemplateKind()) {
@@ -27473,6 +27537,11 @@ function serverFilesSyncTemplateEditor(kind = serverFilesCurrentTemplateKind()) 
   });
   document.querySelectorAll('[data-server-files-token-kind]').forEach(group => {
     group.classList.toggle('hidden', group.dataset.serverFilesTokenKind !== normalizedKind);
+  });
+  const publisherToken = document.querySelector('[data-server-files-token="{Publisher}"]');
+  if (publisherToken) publisherToken.textContent = normalizedKind === 'manual' ? 'Manual Publisher' : 'Publisher';
+  document.querySelectorAll('[data-rule-kinds]').forEach(button => {
+    button.classList.toggle('hidden', !button.dataset.ruleKinds.split(',').includes(normalizedKind));
   });
   const selectedCount = serverFilesSelectedItemsFromState().filter(item => {
     if (normalizedKind === 'manual') return item.kind === 'Manual';
@@ -27573,21 +27642,31 @@ function serverFilesApplySelectedTemplatesToInputs(presetsState) {
   if ($('serverFilesApplyPreview')) $('serverFilesApplyPreview').disabled = true;
 }
 
+const GV_SINGLE_RULES_KEY = 'guidevault.fileOrganization.singleRules.v1';
+function loadSingleOrganizationRules() {
+  try { const raw = JSON.parse(localStorage.getItem(GV_SINGLE_RULES_KEY) || 'null'); if (raw?.templates) return raw; } catch {}
+  const legacy = loadServerFilesTemplatePresets();
+  const templates = {};
+  serverFilesTemplateKindOrder().forEach(kind => {
+    const def = serverFilesTemplateKindDefinitions()[kind];
+    templates[kind] = legacy.presets?.[kind]?.[legacy.selectedIds?.[kind]]?.template || def.defaultTemplate;
+  });
+  return { selectedKind: legacy.selectedKind || 'manual', templates };
+}
+function persistSingleOrganizationRules() {
+  try { localStorage.setItem(GV_SINGLE_RULES_KEY, JSON.stringify({ selectedKind: serverFilesCurrentTemplateKind(), templates: serverFilesTemplatesPayload() })); } catch {}
+}
 function hydrateServerFilesTemplatePresets(forceApply = false) {
-  const select = $('serverFilesTemplatePresetSelect');
-  if (!select) return;
-  const firstHydrate = !select.dataset.hydrated;
-  const presetsState = loadServerFilesTemplatePresets();
-  const activeKind = serverFilesNormalizeTemplateKind(presetsState.selectedKind || 'manual');
-  const kindSelect = $('serverFilesTemplateKindSelect');
-  if (kindSelect) kindSelect.value = activeKind;
-  const files = serverFilesEnsureState();
-  files.templateKind = activeKind;
-  files.templateTargetId = serverFilesTemplateKindDefinitions()[activeKind].inputId;
-  renderServerFilesTemplatePresetOptions();
-  if (forceApply || firstHydrate) serverFilesApplySelectedTemplatesToInputs(presetsState);
-  select.dataset.hydrated = 'true';
-  serverFilesSyncTemplateEditor(activeKind);
+  const select = $('serverFilesTemplateKindSelect'); if (!select) return;
+  if (forceApply || !select.dataset.singleRulesHydrated) {
+    const rules = loadSingleOrganizationRules();
+    serverFilesSetTemplateInputs(rules.templates);
+    select.value = serverFilesNormalizeTemplateKind(rules.selectedKind);
+    select.dataset.singleRulesHydrated = 'true';
+    serverFilesSetActiveTemplateKind(select.value);
+    persistSingleOrganizationRules();
+  }
+  serverFilesSyncTemplateEditor(serverFilesCurrentTemplateKind());
 }
 
 function serverFilesApplySelectedTemplatePreset() {
@@ -27603,7 +27682,7 @@ function serverFilesApplySelectedTemplatePreset() {
   if ($('serverFilesTemplatePresetName')) $('serverFilesTemplatePresetName').value = preset.name || '';
   const input = serverFilesTemplateInputForKind(kind);
   if (input) input.value = String(preset.template || '');
-  serverFilesInvalidatePreview('Naming rule changed. Build a new rename plan before applying changes.');
+  serverFilesInvalidatePreview();
   serverFilesUpdateTemplateBreakdown();
   serverFilesSyncTemplatePresetActions();
   serverFilesSetStatus('serverFilesOrganizeStatus', `Loaded ${serverFilesTemplateKindDefinitions()[kind].singularLabel.toLowerCase()} template: ${preset.name}.`, 'success');
@@ -27699,7 +27778,8 @@ function serverFilesInsertTemplateToken(token = '') {
   input.focus();
   try { input.setSelectionRange(nextPos, nextPos); } catch {}
   serverFilesTrackTemplateTarget(input);
-  serverFilesInvalidatePreview('Naming rule changed. Build a new rename plan before applying changes.');
+  persistSingleOrganizationRules();
+  serverFilesInvalidatePreview();
   serverFilesUpdateTemplateBreakdown();
 }
 
@@ -28122,7 +28202,8 @@ if ($('serverFilesConvertKind')) $('serverFilesConvertKind').addEventListener('c
   files.renderLimit = metadataManagerDefaultRenderLimit();
   renderServerFilesWorkspace();
 });
-if ($('serverFilesTemplateKindSelect')) $('serverFilesTemplateKindSelect').addEventListener('change', e => serverFilesSetActiveTemplateKind(e.currentTarget.value, { focusInput: true }));
+if ($('serverFilesTemplateKindSelect')) $('serverFilesTemplateKindSelect').addEventListener('change', e => { serverFilesSetActiveTemplateKind(e.currentTarget.value, { focusInput: true }); persistSingleOrganizationRules(); });
+if ($('serverFilesResetKindRule')) $('serverFilesResetKindRule').addEventListener('click', () => { const kind = serverFilesCurrentTemplateKind(); const input = serverFilesTemplateInputForKind(kind); if (input) { input.value = serverFilesTemplateKindDefinitions()[kind].defaultTemplate; persistSingleOrganizationRules(); serverFilesInvalidatePreview(); serverFilesUpdateTemplateBreakdown(); } });
 if ($('serverFilesTemplatePresetSelect')) $('serverFilesTemplatePresetSelect').addEventListener('change', serverFilesApplySelectedTemplatePreset);
 if ($('serverFilesSaveTemplatePreset')) $('serverFilesSaveTemplatePreset').addEventListener('click', e => { e.preventDefault(); serverFilesSaveTemplatePreset(); });
 if ($('serverFilesUpdateTemplatePreset')) $('serverFilesUpdateTemplatePreset').addEventListener('click', e => { e.preventDefault(); serverFilesUpdateTemplatePreset(); });
@@ -28144,7 +28225,8 @@ document.querySelectorAll('.server-files-template-input').forEach(input => {
   input.addEventListener('focus', () => serverFilesTrackTemplateTarget(input));
   input.addEventListener('click', () => serverFilesTrackTemplateTarget(input));
   input.addEventListener('input', () => {
-    serverFilesInvalidatePreview('Naming rule changed. Build a new rename plan before applying changes.');
+    persistSingleOrganizationRules();
+    serverFilesInvalidatePreview();
     serverFilesUpdateTemplateBreakdown();
   });
 });

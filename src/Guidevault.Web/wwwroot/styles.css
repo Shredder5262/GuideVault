@@ -23093,3 +23093,11 @@ body.colorscape-active.detail-page-mode #detailMagazineScanHost input[type=check
 #settingsFilesPanel.gv-library-file-workspace .organize-files-card .server-files-template-preset-row,#settingsFilesPanel.gv-library-file-workspace .organize-files-card .server-files-template-grid{border-radius:10px;}
 #settingsFilesPanel.gv-library-file-workspace .organize-files-card .server-files-template-preset-actions button{min-height:34px;font-size:.79rem;}
 @media(max-width:800px){#settingsFilesPanel.gv-library-file-workspace .server-files-filter-bar{grid-template-columns:1fr;}#settingsFilesPanel.gv-library-file-workspace .gv-convert-count{margin-left:0;}}
+
+/* Minor polish: one naming rule per document kind, and verified reading profile. */
+#editKind[hidden], #editManualType[type=hidden], #tagList[hidden], #serverFilesPreviewTable:empty, [data-rule-kinds].hidden { display:none !important; }
+.organize-files-card .server-files-template-preset-row { grid-template-columns:minmax(160px, 1fr) auto; align-items:end; }
+#detailReadingProfileServerSummary { border-top:1px solid rgba(142,160,182,.24); padding-top:12px; margin-top:12px; line-height:1.5; }
+#reading-profilePanel .detail-reading-profile-card.effective { border-radius:12px; }
+#reading-profilePanel .detail-reading-profile-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
+@media(max-width:700px){ .organize-files-card .server-files-template-preset-row, #reading-profilePanel .detail-reading-profile-grid { grid-template-columns:1fr; } }

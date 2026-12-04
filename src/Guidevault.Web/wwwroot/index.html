@@ -6,7 +6,7 @@
   <title>Guidevault</title>
   <link rel="icon" type="image/x-icon" href="/assets/favicon.ico?v=0.9.228" />
   <link rel="shortcut icon" type="image/x-icon" href="/assets/favicon.ico?v=0.9.228" />
-  <link rel="stylesheet" href="/styles.css?v=1.3.2-controlled-v1&amp;rev=launchbox-magazine-1&amp;bulk=publication-actions-v1&amp;mm=workspace-v1&amp;mmimport=v1&amp;magscan=v4.2&amp;magscantab=v1&amp;magoverview=v1&amp;magdetailpolish=v1&amp;formatui=v1&amp;libraryfileui=v1" />
+  <link rel="stylesheet" href="/styles.css?v=1.3.2-controlled-v1&amp;rev=launchbox-magazine-1&amp;bulk=publication-actions-v1&amp;mm=workspace-v1&amp;mmimport=v1&amp;magscan=v4.2&amp;magscantab=v1&amp;magoverview=v1&amp;magdetailpolish=v1&amp;formatui=v1&amp;libraryfileui=v2-minor-polish" />
 <style id="gv-magazine-scan-workspace-v1">
 #detailMagazineScanHost .gv-scan-workspace{display:grid;gap:12px;min-width:0;padding:0}
 #detailMagazineScanHost .gv-scan-card{border:1px solid var(--border,rgba(139,157,205,.25));border-radius:12px;padding:16px;background:var(--panel,rgba(128,145,190,.055));min-width:0}
@@ -317,8 +317,7 @@ body.colorscape-active #detailMagazineScanHost .gv-verify-evidence{background:rg
               <section id="overviewPanel" class="tab-panel">
                 <p id="description"></p>
                 <div id="meta" class="detail-meta-list"></div>
-                <h3>Tags</h3>
-                <div id="tagList" class="tags"></div>
+                <div id="tagList" class="tags hidden" hidden></div>
                 <img id="detailEsrbIcon" class="detail-esrb-icon hidden" alt="ESRB rating" />
               </section>
               <section id="reviewsPanel" class="tab-panel hidden">
@@ -329,7 +328,7 @@ body.colorscape-active #detailMagazineScanHost .gv-verify-evidence{background:rg
               <section id="metadataPanel" class="tab-panel hidden">
                 <div class="edit-grid">
                   <label id="editTitleLabel">Title<input id="editTitle" /></label>
-                  <label>Type<select id="editKind"><option>Manual</option><option>Strategy Guide</option><option>Magazine</option></select></label>
+                  <label id="editDocumentTypeLabel">Type<select id="editDocumentType"><option value="Manual">Manual</option><option>Reference Card</option><option>Map</option><option>Controls Card</option><option>Operations Manual</option><option>Strategy Guide</option><option>Magazine</option></select><select id="editKind" hidden aria-hidden="true" tabindex="-1"><option>Manual</option><option>Strategy Guide</option><option>Magazine</option></select></label>
                   <label id="editMetadataStatusLabel">Metadata Status<select id="editMetadataStatus">
                     <option value="Unreviewed">Unreviewed</option>
                     <option value="Needs Review">Needs Review</option>
@@ -343,7 +342,7 @@ body.colorscape-active #detailMagazineScanHost .gv-verify-evidence{background:rg
                   <label id="editAssociatedPlatformsLabel">Associated Platforms<input id="editAssociatedPlatforms" placeholder="PlayStation 2, Nintendo GameCube" /></label>
                   <label id="editPlatformMatchLabel" class="metadata-legacy-match-field hidden">Detected Match<input id="editPlatformMatchTitle" placeholder="Detected game/title match" /></label>
                   <label id="editGameTitleLabel" class="strategy-metadata-field manual-metadata-field hidden">Game Title<input id="editGameTitle" /></label>
-                  <label id="editManualTypeLabel" class="manual-metadata-field hidden">Manual Type<input id="editManualType" placeholder="Instruction Booklet, Reference Card, Operations Manual" /></label>
+                  <input id="editManualType" type="hidden" />
                   <label id="editIsbnLabel" class="strategy-metadata-field hidden">ISBN<input id="editIsbn" placeholder="ISBN-10 or ISBN-13" /></label>
                   <label id="editGuideTypeLabel" class="strategy-metadata-field hidden">Guide Type
                     <div class="meta-multi-select" data-multi-select="editGuideType">
@@ -393,7 +392,7 @@ body.colorscape-active #detailMagazineScanHost .gv-verify-evidence{background:rg
                   <label id="editBarcodeUpcIssnLabel" class="magazine-metadata-field hidden">Barcode / UPC<input id="editBarcodeUpcIssn" placeholder="Retail barcode when known" /></label>
                   <label id="editIssnLabel" class="magazine-metadata-field hidden">ISSN<input id="editIssn" placeholder="1234-5678" /></label>
                   <label id="editPublicationDateLabel" class="magazine-metadata-field hidden">Publication Date<input id="editPublicationDate" placeholder="March 15, 1998 / March 1998 / 1998" /></label>
-                  <label>Publisher<input id="editPublisher" /></label>
+                  <label id="editPublisherLabel">Publisher<input id="editPublisher" /></label>
                   <label id="editRegionLabel" class="magazine-metadata-field strategy-metadata-field manual-metadata-field hidden">Region<input id="editRegion" placeholder="US, UK, Japan, Europe" /></label>
                   <label id="editLanguageLabel" class="magazine-metadata-field strategy-metadata-field manual-metadata-field hidden">Language<input id="editLanguageTag" placeholder="English, en-US, Japanese" /></label>
                   <label id="editPlatformFocusLabel" class="magazine-metadata-field hidden">Platform / Audience Focus<input id="editPlatformFocus" placeholder="Nintendo, Sega, PlayStation, PC, Multi-platform" /></label>
@@ -450,8 +449,8 @@ body.colorscape-active #detailMagazineScanHost .gv-verify-evidence{background:rg
               <section id="reading-profilePanel" class="tab-panel hidden">
                 <article class="detail-reading-profile-card effective">
                   <div>
-                    <h3>Effective Reading Profile</h3>
-                    <p id="detailReadingProfileEffectiveSummary" class="sub">Open an entry to see which reading profile will be used.</p>
+                    <h3>Saved Reading Profile</h3>
+                    <p id="detailReadingProfileEffectiveSummary" class="sub">Open an entry to see which reading profile will be used.</p><p id="detailReadingProfileServerSummary" class="sub" aria-live="polite"></p>
                   </div>
                   <button id="detailReadingProfileManagePresets" class="ghost" type="button">Manage Presets</button>
                 </article>
@@ -459,26 +458,26 @@ body.colorscape-active #detailMagazineScanHost .gv-verify-evidence{background:rg
                   <article class="detail-reading-profile-card">
                     <div class="reading-profile-card-header">
                       <div>
-                        <h3>This Series / Category</h3>
+                        <h3>Platform / Publication Default</h3>
                         <p id="detailReadingProfileGroupLabel" class="sub">Category: &#x2014;</p>
                       </div>
                     </div>
-                    <p class="sub">Assign a profile here when every item in this series or category should read the same way. An individual entry assignment overrides this profile.</p>
+                    <p class="sub">Applies to items in this platform or magazine series unless an entry override takes precedence.</p>
                     <label for="detailGroupProfileSelect">Assigned profile</label>
                     <select id="detailGroupProfileSelect"></select>
                     <div class="settings-actions inline-actions">
-                      <button id="detailSaveGroupProfile" class="primary" type="button">Save Series / Category</button>
-                      <button id="detailClearGroupProfile" class="ghost" type="button">Reset to Default</button>
+                      <button id="detailSaveGroupProfile" class="primary" type="button">Save Group Profile</button>
+                      <button id="detailClearGroupProfile" class="ghost" type="button">Remove Group Override</button>
                     </div>
                   </article>
                   <article class="detail-reading-profile-card">
                     <div class="reading-profile-card-header">
                       <div>
-                        <h3>This Entry</h3>
+                        <h3>Individual Document Override</h3>
                         <p class="sub">Assign a profile only for this one manual, guide, or magazine issue.</p>
                       </div>
                     </div>
-                    <p class="sub">The entry profile always takes precedence for this item, overriding the series/category profile above.</p>
+                    <p class="sub">Leave inherited unless this document needs different reader settings.</p>
                     <label for="detailEntryProfileSelect">Assigned profile</label>
                     <select id="detailEntryProfileSelect"></select>
                     <div class="settings-actions inline-actions">
@@ -1606,8 +1605,8 @@ body.colorscape-active #detailMagazineScanHost .gv-verify-evidence{background:rg
               <div class="gv-convert-only gv-convert-actionbar">
                 <div id="serverFilesFormatSummary" class="gv-convert-format-summary" aria-live="polite"></div>
                 <div class="gv-convert-actions">
-                  <button id="serverFilesConvertCbz" class="ghost" type="button" disabled>Convert to CBZ</button>
-                  <button id="serverFilesConvertPdf" class="primary" type="button" disabled>Convert to PDF</button>
+                  <button id="serverFilesConvertCbz" class="primary" type="button" disabled>Convert to CBZ</button>
+                  <button id="serverFilesConvertPdf" class="ghost" type="button" disabled>Convert to PDF</button>
                 </div>
               </div>
             </article>
@@ -1617,7 +1616,7 @@ body.colorscape-active #detailMagazineScanHost .gv-verify-evidence{background:rg
                 <div class="file-metadata-card-heading">
                   <h3>File Naming &amp; Organization</h3>
                 </div>
-                <div class="server-files-section-label"><span>Naming Rule</span><em id="serverFilesRuleScopeSummary">Editing the rule used for selected manuals.</em></div>
+                <div class="server-files-section-label"><span>Naming Rule</span></div>
                 <div class="server-files-template-preset-row" aria-label="Saved file organization templates">
                   <label for="serverFilesTemplateKindSelect">Content Type
                     <select id="serverFilesTemplateKindSelect">
@@ -1626,16 +1625,8 @@ body.colorscape-active #detailMagazineScanHost .gv-verify-evidence{background:rg
                       <option value="magazine">Magazines</option>
                     </select>
                   </label>
-                  <label for="serverFilesTemplatePresetSelect">Saved Template
-                    <select id="serverFilesTemplatePresetSelect"></select>
-                  </label>
-                  <label for="serverFilesTemplatePresetName">Template Name
-                    <input id="serverFilesTemplatePresetName" type="text" placeholder="My manual layout" />
-                  </label>
-                  <div class="settings-actions inline-actions server-files-template-preset-actions">
-                    <button id="serverFilesSaveTemplatePreset" class="primary" type="button">Save as New</button>
-                    <button id="serverFilesUpdateTemplatePreset" class="ghost" type="button">Update Saved</button>
-                    <button id="serverFilesDeleteTemplatePreset" class="ghost" type="button">Delete Custom</button>
+                  <div class="settings-actions inline-actions">
+                    <button id="serverFilesResetKindRule" class="ghost" type="button">Reset This Rule</button>
                   </div>
                 </div>
                 <div class="server-files-template-grid">
@@ -1657,21 +1648,21 @@ body.colorscape-active #detailMagazineScanHost .gv-verify-evidence{background:rg
                     </span>
                     <b aria-hidden="true">&#x25BE;</b>
                   </summary>
-                  <div class="server-files-token-help">Insert fields into the pattern. / creates folders; the file extension is preserved.</div>
+                  <div class="server-files-token-help">Insert fields into the pattern. / creates folders.</div>
                   <div class="server-files-token-groups">
                     <section class="server-files-token-group" aria-label="Common template fields">
                       <h4>Common</h4>
                       <div class="server-files-token-bank">
                         <button type="button" data-server-files-token="{ContentType}" title="Insert {ContentType}">Content Type</button>
-                        <button type="button" data-server-files-token="{Title}" title="Insert {Title}">Item Title</button>
-                        <button type="button" data-server-files-token="{GameTitle}" title="Insert {GameTitle}">Game Title</button>
-                        <button type="button" data-server-files-token="{Platform}" title="Insert {Platform}">Platform</button>
-                        <button type="button" data-server-files-token="{PreferredPlatform}" title="Insert {PreferredPlatform}">Preferred Platform</button>
+                        <button type="button" data-server-files-token="{Title}" data-rule-kinds="none" title="Insert {Title}">Item Title</button>
+                        <button type="button" data-server-files-token="{GameTitle}" data-rule-kinds="manual,strategyGuide" title="Insert {GameTitle}">Game Title</button>
+                        <button type="button" data-server-files-token="{Platform}" data-rule-kinds="manual,strategyGuide" title="Insert {Platform}">Platform</button>
+                        <button type="button" data-server-files-token="{PreferredPlatform}" data-rule-kinds="none" title="Insert {PreferredPlatform}">Preferred Platform</button>
                         <button type="button" data-server-files-token="{Publisher}" title="Insert {Publisher}">Publisher</button>
-                        <button type="button" data-server-files-token="{Writer}" title="Insert {Writer}">Writer / Author</button>
+                        <button type="button" data-server-files-token="{Writer}" data-rule-kinds="strategyGuide,magazine" title="Insert {Writer}">Writer / Author</button>
                         <button type="button" data-server-files-token="{Year}" title="Insert {Year}">Year</button>
-                        <button type="button" data-server-files-token="{Month}" title="Insert {Month}">Month</button>
-                        <button type="button" data-server-files-token="{PublicationDate}" title="Insert {PublicationDate}">Publication Date</button>
+                        <button type="button" data-server-files-token="{Month}" data-rule-kinds="magazine" title="Insert {Month}">Month</button>
+                        <button type="button" data-server-files-token="{PublicationDate}" data-rule-kinds="strategyGuide,magazine" title="Insert {PublicationDate}">Publication Date</button>
                         <button type="button" data-server-files-token="{Region}" title="Insert {Region}">Region</button>
                         <button type="button" data-server-files-token="{Language}" title="Insert {Language}">Language</button>
                         <button type="button" data-server-files-token="/" title="Insert folder separator">Folder /</button>
@@ -1682,7 +1673,7 @@ body.colorscape-active #detailMagazineScanHost .gv-verify-evidence{background:rg
                       <h4>Manuals</h4>
                       <div class="server-files-token-bank">
                         <button type="button" data-server-files-token="{ManualTitle}" title="Insert {ManualTitle}">Manual Title</button>
-                        <button type="button" data-server-files-token="{ManualType}" title="Insert {ManualType}">Manual Type</button>
+                        <button type="button" data-server-files-token="{ManualType}" title="Insert {ManualType}">Type</button>
                       </div>
                     </section>
                     <section class="server-files-token-group hidden" data-server-files-token-kind="strategyGuide" aria-label="Strategy guide template fields">
@@ -1717,7 +1708,6 @@ body.colorscape-active #detailMagazineScanHost .gv-verify-evidence{background:rg
                   </div>
                 </details>
                 <div class="gv-organize-actionbar">
-                  <span class="gv-writeback-note">Review the rename plan before moving files.</span>
                   <div class="settings-actions inline-actions server-files-actions">
                     <button id="serverFilesPreviewSelected" class="primary" type="button" disabled>Build Rename Plan</button>
                     <button id="serverFilesApplyPreview" class="danger" type="button" disabled>Apply Ready Changes</button>
@@ -3783,6 +3773,6 @@ body.colorscape-active #detailMagazineScanHost .gv-verify-evidence{background:rg
   </dialog>
 
 
-  <script src="/app.js?v=1.3.2-controlled-v1&amp;rev=launchbox-magazine-1&amp;bulk=publication-actions-v1&amp;mm=workspace-v1&amp;mmsections=v1&amp;mmfields=v1&amp;mmimport=v1&amp;magscan=v7.2.2&amp;documentindex=v8-phase4.6&amp;cleanup=library-ui-v1&amp;scanworkspace=v1.2&amp;magscantab=v1&amp;magapply=v1&amp;scanmode=v1&amp;magverify=v1&amp;magapplyfix=v2&amp;magoverview=v1&amp;magdetailpolish=v1&amp;formatui=v1&amp;libraryfileui=v1&amp;contentintelligence=v11&amp;retireci=v1"></script>
+  <script src="/app.js?v=1.3.2-controlled-v1&amp;rev=launchbox-magazine-1&amp;bulk=publication-actions-v1&amp;mm=workspace-v1&amp;mmsections=v1&amp;mmfields=v1&amp;mmimport=v1&amp;magscan=v7.2.2&amp;documentindex=v8-phase4.6&amp;cleanup=library-ui-v1&amp;scanworkspace=v1.2&amp;magscantab=v1&amp;magapply=v1&amp;scanmode=v1&amp;magverify=v1&amp;magapplyfix=v2&amp;magoverview=v1&amp;magdetailpolish=v1&amp;formatui=v1&amp;libraryfileui=v2-minor-polish&amp;contentintelligence=v11&amp;retireci=v1"></script>
 </body>
 </html>
