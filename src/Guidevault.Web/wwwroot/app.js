@@ -15,8 +15,8 @@ const state = {
   libraryLoadedOnce: false,
   libraryIsPartial: false,
   librarySummary: null,
-  libraryFullLoadPromise: null,
-  deferredFullLibraryItems: null,
+  libraryRequestId: 0,
+  libraryRequestController: null,
   libraryBackgroundLoad: { running: false, loaded: 0, total: 0 },
   virtualGrid: null,
   auth: { profile: null, authenticated: false, editing: false, appStarted: false, serverUsers: [], serverUsersLoaded: false, serverUsersLoadFailed: false, serverAuth: null, pendingInvite: null, pendingInviteError: '', inviteToken: '' },
@@ -116,17 +116,13 @@ const GUIDEVAULT_PROFILE_REVIEWS_KEY = 'guidevault.profileReviews.v1';
 const GUIDEVAULT_CATEGORY_STRUCTURE_KEY = 'guidevault.categoryStructure.v1';
 const GUIDEVAULT_COVER_SIZE_KEY = 'guidevault.libraryCoverSize.v1';
 const GUIDEVAULT_FAVORITES_KEY = 'guidevault.favorites.v1';
-const GUIDEVAULT_LIBRARY_CACHE_KEY = 'guidevault.libraryCache.v1';
+const GUIDEVAULT_LIBRARY_CACHE_DB = 'guidevault.completeLibrary.v1';
+const GUIDEVAULT_LIBRARY_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const GUIDEVAULT_GRID_INITIAL_RENDER = 96;
 const GUIDEVAULT_GRID_CHUNK_SIZE = 96;
 const GUIDEVAULT_GRID_VIRTUAL_THRESHOLD = 5000;
 const GUIDEVAULT_GRID_VIRTUAL_BUFFER_ROWS = 5;
 const GUIDEVAULT_GRID_VIRTUAL_MAX_CARDS = 180;
-const GUIDEVAULT_LIBRARY_STARTUP_CACHE_LIMIT = 240;
-const GUIDEVAULT_LIBRARY_CACHE_MAX_BYTES = 1500000;
-const GUIDEVAULT_LIBRARY_FULL_RENDER_DELAY_MS = 900;
-const GUIDEVAULT_LIBRARY_CHUNK_SIZE = 220;
-const GUIDEVAULT_LIBRARY_CHUNK_YIELD_MS = 30;
 const GUIDEVAULT_STARTUP_STATUS_HIDE_MS = 2400;
 const GUIDEVAULT_LIBRARY_SEARCH_DEBOUNCE_MS = 180;
 const GUIDEVAULT_SORT_COLLATOR = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
@@ -1926,8 +1922,13 @@ function resetAuthenticatedUserRuntimeState() {
   state.libraryLoadedOnce = false;
   state.libraryIsPartial = false;
   state.librarySummary = null;
-  state.libraryFullLoadPromise = null;
-  state.deferredFullLibraryItems = null;
+  state.libraryRequestId += 1;
+  state.libraryRequestController?.abort();
+  state.libraryRequestController = null;
+  state.libraryLastRenderedFingerprint = null;
+  state.libraryRenderToken = (Number(state.libraryRenderToken || 0) + 1) % 1000000;
+  state.virtualGrid = null;
+  refreshLibraryDerivedState();
   state.libraryBackgroundLoad = { running: false, loaded: 0, total: 0 };
   state.auth.appStarted = false;
   state.reader.item = null;
@@ -2843,7 +2844,6 @@ function showAuthenticatedApp() {
   handleGuidevaultStartupDeepLink();
   if (!state.auth.appStarted) {
     state.auth.appStarted = true;
-    renderCachedLibraryImmediately();
     loadLibrary();
     if (currentUserIsAdmin()) startStableUpdatePolling();
   } else {
@@ -8309,24 +8309,17 @@ async function loadSettings() {
 }
 
 
-function normalizeLibraryPayload(data) {
-  return Array.isArray(data) ? data : (Array.isArray(data?.items) ? data.items : []);
-}
-
-function normalizeLibrarySummary(data) {
-  if (!data || Array.isArray(data)) return null;
-  const counts = data.counts || {};
-  const total = Number(data.totalCount ?? data.total ?? counts.all ?? 0) || 0;
-  return {
-    totalCount: total,
-    counts: {
-      Manual: Number(counts.manual ?? counts.Manual ?? 0) || 0,
-      'Strategy Guide': Number(counts.strategyGuide ?? counts.StrategyGuide ?? counts['Strategy Guide'] ?? 0) || 0,
-      Magazine: Number(counts.magazine ?? counts.Magazine ?? 0) || 0
-    },
-    message: String(data.message || ''),
-    generatedAt: String(data.generatedAt || '')
-  };
+// /api/library is the complete, permission-filtered snapshot. Never accept a
+// paginated or malformed response as an authoritative library.
+function validateCompleteLibrarySnapshot(data) {
+  if (!Array.isArray(data)) throw new Error('Expected a complete library array.');
+  const ids = new Set();
+  for (const item of data) {
+    const id = String(item?.id || item?.Id || '').trim();
+    if (!id || ids.has(id)) throw new Error('Invalid or duplicate library item ID.');
+    ids.add(id);
+  }
+  return data;
 }
 
 function isUnfilteredAllContentView() {
@@ -8345,48 +8338,7 @@ function scheduleGuidevaultIdleWork(fn) {
   return window.setTimeout(fn, 60);
 }
 
-function guidevaultYieldToUi(timeout = GUIDEVAULT_LIBRARY_CHUNK_YIELD_MS) {
-  return new Promise(resolve => {
-    if (typeof requestIdleCallback === 'function') {
-      requestIdleCallback(() => resolve(), { timeout: Math.max(20, timeout) });
-    } else {
-      window.setTimeout(resolve, Math.max(0, timeout));
-    }
-  });
-}
 
-function libraryItemRenderFingerprint(item) {
-  if (!item) return '';
-  return [
-    item.id || item.Id || '',
-    item.modified || item.Modified || '',
-    item.sizeBytes || item.SizeBytes || '',
-    item.title || item.name || '',
-    item.kind || '',
-    item.category || item.system || '',
-    item.metadataStatus || '',
-    item.publisher || '',
-    item.year || '',
-    item.languageTag || '',
-    item.region || '',
-    item.pageCount || item.metadataPageCount || ''
-  ].map(value => String(value ?? '').trim()).join('\u00A6');
-}
-
-function libraryPayloadFingerprint(items = []) {
-  const list = Array.isArray(items) ? items : [];
-  const length = list.length;
-  if (!length) return '0';
-
-  // Large libraries were previously fingerprinted by walking every item and
-  // building one huge string. That made first load and full-index refreshes feel
-  // frozen. Sample stable positions instead; server-generated timestamps/counts
-  // are included by callers when available.
-  const sampleIndexes = [0, 1, 2, Math.floor(length / 2), length - 3, length - 2, length - 1]
-    .filter(index => index >= 0 && index < length);
-  const uniqueIndexes = [...new Set(sampleIndexes)];
-  return `${length}::${uniqueIndexes.map(index => libraryItemRenderFingerprint(list[index])).join('\u00A7')}`;
-}
 
 function takeBestLibraryItems(source, limit, compare, predicate = null) {
   const best = [];
@@ -8407,65 +8359,65 @@ function takeBestLibraryItems(source, limit, compare, predicate = null) {
   return best.sort(compare);
 }
 
-function startupCacheItemsForLibrary(items = state.items) {
-  const source = Array.isArray(items) ? items : [];
-  if (source.length <= GUIDEVAULT_LIBRARY_STARTUP_CACHE_LIMIT) return source.slice();
-
-  const selected = new Map();
-  const add = candidates => {
-    for (const item of candidates || []) {
-      const id = itemIdOf(item);
-      if (!id || selected.has(id)) continue;
-      selected.set(id, item);
-      if (selected.size >= GUIDEVAULT_LIBRARY_STARTUP_CACHE_LIMIT) return true;
-    }
-    return false;
-  };
-  const byRecent = (a, b) => (libraryItemComputed(b).recent - libraryItemComputed(a).recent) || compareTextForSort(displayTitle(a), displayTitle(b));
-  const byTitle = (a, b) => compareTextForSort(displayTitle(a), displayTitle(b));
-  const byIssue = (a, b) => compareItemsByIssueThenTitle(a, b);
-  add(takeBestLibraryItems(source, 72, byRecent));
-  add(takeBestLibraryItems(source, 56, byTitle, i => i.kind === 'Manual'));
-  add(takeBestLibraryItems(source, 56, byTitle, i => i.kind === 'Strategy Guide'));
-  add(takeBestLibraryItems(source, 56, byIssue, i => i.kind === 'Magazine'));
-  add(source);
-  return [...selected.values()].slice(0, GUIDEVAULT_LIBRARY_STARTUP_CACHE_LIMIT);
+// Only a currently authenticated, unrestricted administrator may display a
+// persistent snapshot before the live library response. Restricted users must
+// always wait for server-side filtering (permissions can change between visits).
+function completeLibraryCacheIdentity() {
+  const user = authenticatedServerUser();
+  return state.auth.authenticated && user?.isAdmin === true
+    ? String(user.userId || user.email || '').trim().toLowerCase() : '';
 }
 
-function saveLibraryClientCache(items = state.items) {
-  try {
-    const startupItems = startupCacheItemsForLibrary(items);
-    localStorage.setItem(guidevaultUserStorageKey(GUIDEVAULT_LIBRARY_CACHE_KEY), JSON.stringify({
-      version: GUIDEVAULT_APP_VERSION,
-      savedAt: new Date().toISOString(),
-      isStartupSubset: true,
-      totalCount: Array.isArray(items) ? items.length : startupItems.length,
-      items: startupItems
-    }));
-  } catch (err) {
-    console.debug('Guidevault library browser cache was not saved.', err);
-  }
+function openCompleteLibraryCache() {
+  return new Promise((resolve, reject) => {
+    if (typeof indexedDB === 'undefined') return reject(new Error('IndexedDB unavailable'));
+    const request = indexedDB.open(GUIDEVAULT_LIBRARY_CACHE_DB, 1);
+    request.onupgradeneeded = () => {
+      if (!request.result.objectStoreNames.contains('snapshots')) request.result.createObjectStore('snapshots');
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+    request.onblocked = () => reject(new Error('Library cache is blocked'));
+  });
 }
 
-function loadLibraryClientCache() {
+async function withCompleteLibraryCache(mode, action) {
+  const db = await openCompleteLibraryCache();
   try {
-    const storageKey = guidevaultUserStorageKey(GUIDEVAULT_LIBRARY_CACHE_KEY);
-    const raw = localStorage.getItem(storageKey)
-      || (currentUserIsAdmin() ? localStorage.getItem(GUIDEVAULT_LIBRARY_CACHE_KEY) : '');
-    if (!raw) return [];
-    if (raw.length > GUIDEVAULT_LIBRARY_CACHE_MAX_BYTES) {
-      // Older builds saved the complete library index in synchronous localStorage.
-      // Drop oversized caches instead of parsing a multi-MB JSON blob on login.
-      localStorage.removeItem(storageKey);
-      return [];
-    }
-    const data = JSON.parse(raw);
-    const list = Array.isArray(data?.items) ? data.items : [];
-    return list.slice(0, GUIDEVAULT_LIBRARY_STARTUP_CACHE_LIMIT);
-  } catch (err) {
-    console.debug('Guidevault library browser cache was not readable.', err);
-    return [];
-  }
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction('snapshots', mode);
+      const request = action(tx.objectStore('snapshots'));
+      tx.oncomplete = () => resolve(request.result);
+      tx.onabort = tx.onerror = () => reject(tx.error || request.error || new Error('Library cache transaction failed'));
+    });
+  } finally { db.close(); }
+}
+
+async function readCompleteLibraryCache(identity) {
+  if (!identity) return null;
+  try {
+    const data = await withCompleteLibraryCache('readonly', store => store.get(identity));
+    if (data?.complete !== true || !Number.isFinite(data.savedAt)
+      || Date.now() - data.savedAt > GUIDEVAULT_LIBRARY_CACHE_TTL_MS
+      || typeof data.payload !== 'string') return null;
+    const items = validateCompleteLibrarySnapshot(JSON.parse(data.payload));
+    if (data.totalCount !== items.length) return null;
+    return { items, payload: data.payload };
+  } catch (err) { console.debug('Complete library cache unavailable.', err); return null; }
+}
+
+async function writeCompleteLibraryCache(identity, payload, totalCount) {
+  if (!identity) return;
+  try {
+    await withCompleteLibraryCache('readwrite', store => store.put({
+      complete: true, savedAt: Date.now(), totalCount, payload
+    }, identity));
+  } catch (err) { console.debug('Complete library cache was not saved.', err); }
+}
+
+async function deleteCompleteLibraryCache(identity) {
+  if (!identity) return;
+  try { await withCompleteLibraryCache('readwrite', store => store.delete(identity)); } catch {}
 }
 
 function getGuidevaultStartupDeepLink() {
@@ -8575,232 +8527,129 @@ function handleGuidevaultStartupDeepLink() {
   return true;
 }
 
-function renderCachedLibraryImmediately() {
-  if (Array.isArray(state.items) && state.items.length) return false;
-  const cached = loadLibraryClientCache();
-  if (!cached.length) return false;
-  state.items = cached;
+function installCompleteLibrarySnapshot(items) {
+  const selectedId = state.selected?.id || state.selected?.Id || '';
+  state.items = items;
+  state.libraryIsPartial = false;
+  state.librarySummary = { totalCount: items.length, counts: null, message: '' };
   applyClientMetadataOverridesToLibrary();
   refreshLibraryDerivedState();
   state.libraryLoadedOnce = true;
-  state.libraryLastRenderedFingerprint = libraryPayloadFingerprint(state.items);
+  if (selectedId) {
+    state.selected = state.items.find(i => String(i.id || i.Id || '') === String(selectedId)) || null;
+  }
   applyFilters();
-  scheduleCategoryPreviewCoverPrewarm('', { immediate: true, includeSecondary: true });
   handleGuidevaultStartupDeepLink();
-  setStatus('Loaded cached library. Refreshing latest library state in the background...');
-  return true;
+  if (!$('settingsReadingProfilesPanel')?.classList.contains('hidden')) renderReadingProfileSettings();
 }
 
-function shouldDeferFullLibraryRender() {
-  const libraryVisible = $('libraryView') && !$('libraryView').classList.contains('hidden');
-  return libraryVisible
-    && state.viewMode === 'all'
-    && state.filter === 'All Content'
-    && isUnfilteredAllContentView()
-    && !getGuidevaultStartupDeepLink()?.id
-    && !state.selected
-    && ($('detailView')?.classList.contains('hidden') ?? true)
-    && ($('readerView')?.classList.contains('hidden') ?? true);
-}
-
-function activateDeferredFullLibrary() {
-  const pending = state.deferredFullLibraryItems;
-  if (!Array.isArray(pending) || !pending.length) return false;
-  const selectedId = state.selected?.id || state.selected?.Id || '';
-  state.deferredFullLibraryItems = null;
-  state.items = pending;
-  state.libraryIsPartial = false;
-  state.librarySummary = { totalCount: pending.length, counts: null, message: '' };
-  applyClientMetadataOverridesToLibrary();
-  refreshLibraryDerivedState();
-  if (selectedId) state.selected = state.items.find(i => String(i.id || i.Id || '') === String(selectedId)) || null;
-  state.libraryLastRenderedFingerprint = libraryPayloadFingerprint(state.items) + `::partial=false::activated=${Date.now()}`;
-  return true;
-}
-
-async function loadLibrary(options = {}) {
-  const preferFastStartup = options.preferFastStartup !== false;
+async function loadLibrary() {
+  const requestId = ++state.libraryRequestId;
+  state.libraryRequestController?.abort();
+  const controller = new AbortController();
+  state.libraryRequestController = controller;
+  const user = authenticatedServerUser();
+  const userIdentity = String(user?.userId || user?.email || '');
+  const cacheIdentity = completeLibraryCacheIdentity();
+  const current = () => state.auth.authenticated && state.libraryRequestId === requestId
+    && String(authenticatedServerUser()?.userId || authenticatedServerUser()?.email || '') === userIdentity;
+  let networkSettled = false;
+  let shownCachedPayload = null;
+  state.libraryBackgroundLoad = { running: true, loaded: 0, total: 0 };
+  if (!state.libraryLoadedOnce) renderLibraryWaitingState();
+  setLibraryLoadStatus(state.libraryLoadedOnce ? 'Refreshing library index...' : 'Loading complete library index...');
+  // Start the complete snapshot request immediately, in parallel with optional
+  // settings/icons and IndexedDB. No preview request, idle delay or chunk merge.
+  const network = fetch('/api/library', { cache: 'no-store', credentials: 'same-origin', signal: controller.signal });
+  const icons = Object.keys(state.iconMap || {}).length ? Promise.resolve() : loadPlatformIcons();
+  loadSettings().catch(err => console.warn('Settings load failed', err));
+  const cacheRead = !state.libraryLoadedOnce && cacheIdentity ? readCompleteLibraryCache(cacheIdentity) : Promise.resolve(null);
+  if (!state.libraryLoadedOnce && cacheIdentity) {
+    cacheRead.then(async cached => {
+      await icons;
+      if (!current() || networkSettled || state.libraryLoadedOnce || !cached?.items.length) return;
+      installCompleteLibrarySnapshot(cached.items);
+      shownCachedPayload = cached.payload;
+      setLibraryLoadStatus('Showing last complete cached library. Checking for updates...');
+    }).catch(err => console.debug('Cached library render failed.', err));
+  }
   try {
-    const iconPromise = Object.keys(state.iconMap || {}).length ? Promise.resolve() : loadPlatformIcons();
-    const settingsPromise = loadSettings().catch(err => { console.warn('Settings load failed', err); });
-    const url = preferFastStartup
-      ? `/api/library/initial?limit=240&_=${Date.now()}`
-      : `/api/library?_=${Date.now()}`;
-    const libraryPromise = fetch(url, { cache: 'no-store' });
-    await Promise.all([iconPromise, settingsPromise]);
-    const res = await libraryPromise;
-    if (!res.ok) throw new Error(await res.text());
-    const data = await res.json();
-    const nextItems = normalizeLibraryPayload(data);
-    const summary = normalizeLibrarySummary(data);
-    const isPartial = !!data?.isPartial;
-
-    state.deferredFullLibraryItems = null;
-    state.items = nextItems;
-    state.librarySummary = summary;
-    state.libraryIsPartial = isPartial;
-    applyClientMetadataOverridesToLibrary();
-    refreshLibraryDerivedState();
-    state.libraryLoadedOnce = true;
-    if (!isPartial) saveLibraryClientCache(state.items);
-    if (state.selected) state.selected = state.items.find(i => i.id === state.selected.id) || null;
-    const nextFingerprint = libraryPayloadFingerprint(state.items) + `::partial=${isPartial}::generated=${summary?.generatedAt || data?.generatedAt || ''}`;
-    const canSkipRender = state.libraryLastRenderedFingerprint && state.libraryLastRenderedFingerprint === nextFingerprint;
-    if (!canSkipRender) {
-      state.libraryLastRenderedFingerprint = nextFingerprint;
-      applyFilters();
-      scheduleCategoryPreviewCoverPrewarm('', { immediate: true, includeSecondary: true });
-    } else {
-      updateSettingsInsights();
-      setStatus(isPartial ? (summary?.message || 'Fast library startup loaded. Full library is loading in the background...') : 'Library is up to date.');
+    const res = await network;
+    if (!current()) return false;
+    if (!res.ok) {
+      if (res.status === 401 || res.status === 403) {
+        networkSettled = true;
+        state.items = []; state.filtered = []; state.selected = null;
+        state.libraryLoadedOnce = false; state.librarySummary = null;
+        refreshLibraryDerivedState();
+        renderLibraryWaitingState();
+        void deleteCompleteLibraryCache(cacheIdentity);
+      }
+      throw new Error(`Library request failed (HTTP ${res.status}).`);
     }
-    handleGuidevaultStartupDeepLink();
-    if (!$('settingsReadingProfilesPanel')?.classList.contains('hidden')) renderReadingProfileSettings();
-
-    if (isPartial && preferFastStartup) {
-      setStatus(summary?.message || 'Fast library startup loaded. Full library is loading in the background...');
-      scheduleGuidevaultIdleWork(() => {
-        window.setTimeout(() => loadFullLibraryInBackground(), GUIDEVAULT_LIBRARY_FULL_RENDER_DELAY_MS);
-      });
-    }
+    const payload = await res.text();
+    const items = validateCompleteLibrarySnapshot(JSON.parse(payload));
+    await icons;
+    if (!current()) return false;
+    networkSettled = true;
+    // An identical complete snapshot needs no second render or cover reload.
+    if (!state.libraryLoadedOnce || shownCachedPayload !== payload) installCompleteLibrarySnapshot(items);
+    state.libraryBackgroundLoad = { running: false, loaded: items.length, total: items.length };
+    setLibraryLoadStatus('Full library loaded.');
+    // Save only successful, complete server responses, never filtered lists or
+    // client-side metadata overrides. Cache errors cannot block browsing.
+    if (cacheIdentity) void writeCompleteLibraryCache(cacheIdentity, payload, items.length);
+    return true;
   } catch (err) {
-    console.error(err);
-    const hadItems = Array.isArray(state.items) && state.items.length > 0;
-    if (!hadItems) {
-      state.items = [];
-      state.filtered = [];
-      state.libraryIsPartial = false;
-      state.librarySummary = null;
-      render();
+    if (!current() || controller.signal.aborted) return false;
+    networkSettled = true;
+    console.warn('Complete library load failed.', err);
+    if (!state.libraryLoadedOnce) renderLibraryWaitingState('Unable to load library. Refresh the page to retry.');
+    setLibraryLoadStatus(state.libraryLoadedOnce
+      ? 'Library refresh failed. Last complete library kept; refresh to retry.'
+      : 'Library failed to load. Refresh the page to retry.');
+    return false;
+  } finally {
+    if (current()) {
+      state.libraryRequestController = null;
+      state.libraryBackgroundLoad.running = false;
     }
-    setStatus('Library failed to load. Check the terminal for scan errors; existing results were kept if available.');
-    console.warn('Library failed to load. Check the terminal for scan errors.');
   }
 }
 
-function itemIdOfForMerge(item) {
-  return String(item?.id || item?.Id || '').trim();
-}
-
-async function fetchLibraryChunk(offset = 0, limit = GUIDEVAULT_LIBRARY_CHUNK_SIZE) {
-  const params = new URLSearchParams({
-    offset: String(Math.max(0, Number(offset || 0))),
-    limit: String(Math.max(60, Number(limit || GUIDEVAULT_LIBRARY_CHUNK_SIZE))),
-    _: String(Date.now())
+function renderLibraryWaitingState(message = 'Loading complete library index...') {
+  state.libraryRenderToken = (Number(state.libraryRenderToken || 0) + 1) % 1000000;
+  clearVirtualGridIfHost('grid');
+  ['grid', 'recentGrid', 'homeShelves', 'homeCollections', 'alphaRail', 'categories'].forEach(id => {
+    const host = $(id);
+    if (!host) return;
+    cancelCoverLoadsForRoot(host);
+    host.replaceChildren();
   });
-  const res = await fetch(`/api/library/chunk?${params.toString()}`, { cache: 'no-store' });
-  if (!res.ok) throw new Error(await res.text());
-  const data = await res.json();
-  return {
-    data,
-    items: normalizeLibraryPayload(data),
-    summary: normalizeLibrarySummary(data),
-    total: Number(data?.totalCount ?? data?.total ?? 0) || 0,
-    offset: Number(data?.offset ?? offset) || 0,
-    nextOffset: Number(data?.nextOffset ?? (Number(offset || 0) + (Array.isArray(data?.items) ? data.items.length : 0))) || 0,
-    hasMore: !!data?.hasMore
-  };
+  const host = $('grid');
+  if (host) {
+    const note = document.createElement('div');
+    note.className = 'empty-message';
+    note.textContent = message;
+    host.appendChild(note);
+  }
+  ['countAll','countManuals','countGuides','countMags','countFavs','countCollections',
+    'manualSummary','guideSummary','magSummary','itemCount'].forEach(id => {
+    if ($(id)) $(id).textContent = '—';
+  });
+  if ($('pageTitle')) $('pageTitle').textContent = pageTitleForView();
+  if ($('gridTitle')) $('gridTitle').textContent = pageTitleForView();
 }
 
-async function loadFullLibraryInBackground() {
-  if (state.libraryFullLoadPromise) return state.libraryFullLoadPromise;
-  state.libraryFullLoadPromise = (async () => {
-    const initialItems = Array.isArray(state.items) ? state.items.slice() : [];
-    const mergedItemsById = new Map();
-    initialItems.forEach(item => {
-      const id = itemIdOfForMerge(item);
-      if (id) mergedItemsById.set(id, item);
-    });
-    let offset = 0;
-    let loaded = 0;
-    let total = Number(state.librarySummary?.totalCount || 0) || 0;
-    let counts = state.librarySummary?.counts || null;
-    let generatedAt = '';
-    state.libraryBackgroundLoad = { running: true, loaded: 0, total };
+function setLibraryLoadStatus(message) { setStatus(message, true); }
 
-    try {
-      while (true) {
-        await guidevaultYieldToUi();
-        const chunk = await fetchLibraryChunk(offset, GUIDEVAULT_LIBRARY_CHUNK_SIZE);
-        if (chunk.summary?.counts && Object.values(chunk.summary.counts).some(v => Number(v || 0) > 0)) counts = chunk.summary.counts;
-        if (chunk.summary?.generatedAt) generatedAt = chunk.summary.generatedAt;
-        if (chunk.total) total = chunk.total;
-        chunk.items.forEach(item => {
-          const id = itemIdOfForMerge(item);
-          if (id) mergedItemsById.set(id, item);
-        });
-        loaded = Math.max(chunk.nextOffset, loaded + chunk.items.length);
-        state.libraryBackgroundLoad = { running: chunk.hasMore, loaded: Math.min(loaded, total || loaded), total: total || loaded };
-        if (total) {
-          state.librarySummary = {
-            ...(state.librarySummary || {}),
-            totalCount: total,
-            counts: counts || state.librarySummary?.counts || null,
-            generatedAt: generatedAt || state.librarySummary?.generatedAt || ''
-          };
-          state.libraryIsPartial = chunk.hasMore || mergedItemsById.size < total;
-          setStatus(chunk.hasMore
-            ? `Loading library index in the background... ${Math.min(loaded, total).toLocaleString()} of ${total.toLocaleString()} items.`
-            : `Library index downloaded. Preparing ${total.toLocaleString()} items...`);
-        }
-        if (!chunk.hasMore || !chunk.items.length) break;
-        offset = chunk.nextOffset;
-      }
-
-      await guidevaultYieldToUi(80);
-      const currentSelectedId = state.selected?.id || state.selected?.Id || '';
-      state.deferredFullLibraryItems = null;
-      state.items = applyClientMetadataOverridesToLibrary([...mergedItemsById.values()]);
-      state.libraryIsPartial = false;
-      state.librarySummary = {
-        totalCount: state.items.length,
-        counts: counts || state.librarySummary?.counts || null,
-        message: '',
-        generatedAt: generatedAt || new Date().toISOString()
-      };
-      refreshLibraryDerivedState();
-      saveLibraryClientCache(state.items);
-      if (currentSelectedId) state.selected = state.items.find(i => itemIdOfForMerge(i) === String(currentSelectedId)) || null;
-      state.libraryLastRenderedFingerprint = libraryPayloadFingerprint(state.items) + `::partial=false::chunked=${state.librarySummary.generatedAt}`;
-
-      await guidevaultYieldToUi(80);
-      applyFilters();
-      scheduleCategoryPreviewCoverPrewarm('', { immediate: true, includeSecondary: true });
-      handleGuidevaultStartupDeepLink();
-      if (!$('settingsReadingProfilesPanel')?.classList.contains('hidden')) renderReadingProfileSettings();
-      setStatus('Full library loaded.');
-    } catch (err) {
-      console.warn('Full library background load failed.', err);
-      setStatus('Fast library startup loaded, but the full background refresh failed. Existing results were kept.');
-    } finally {
-      state.libraryBackgroundLoad = { running: false, loaded: state.libraryBackgroundLoad?.loaded || 0, total: state.libraryBackgroundLoad?.total || 0 };
-      state.libraryFullLoadPromise = null;
-    }
-  })();
-  return state.libraryFullLoadPromise;
-}
-
-async function refreshStartupStatusOnce() {
-  try {
-    const res = await fetch(`/api/startup/status?_=${Date.now()}`, { cache: 'no-store' });
-    if (!res.ok) return;
-    const data = await res.json();
-    const running = Array.isArray(data?.runningTasks) ? data.runningTasks[0] : null;
-    if (running?.message) {
-      setStatus(running.message);
-    } else if (Number(data?.itemCount || 0) > 0) {
-      setStatus(`Preparing library from ${Number(data.itemCount).toLocaleString()} indexed item(s)...`);
-    }
-  } catch {}
-}
-
-function setStatus(message = '') {
+function setStatus(message = '', showLibraryStatus = false) {
   const text = String(message || '');
   if ($('libraryDialogStatus')) $('libraryDialogStatus').textContent = text;
   if ($('settingsLibraryStatus')) $('settingsLibraryStatus').textContent = text;
 
   const startupStatus = $('libraryStartupStatus');
-  if (!startupStatus) return;
+  if (!startupStatus || !showLibraryStatus) return;
   window.clearTimeout(guidevaultStartupStatusHideTimer);
   startupStatus.textContent = text;
   startupStatus.dataset.tone = /fail|error/i.test(text) ? 'error' : /loaded|ready|up to date/i.test(text) ? 'success' : 'info';
@@ -9478,7 +9327,6 @@ function applyFilters() {
     render();
     return;
   }
-  activateDeferredFullLibrary();
   const q = ($('search')?.value || '').trim().toLowerCase();
   state.filtered = state.items.filter(item => {
     const matchesFilter = state.filter === 'All Content' || (state.filter === 'Favorites' ? isFavoriteItem(item) : item.kind === state.filter);
@@ -10264,6 +10112,10 @@ function jumpToAlpha(key) {
 }
 
 function render() {
+  if (!state.libraryLoadedOnce && state.viewMode !== 'dossiers') {
+    renderLibraryWaitingState(state.libraryBackgroundLoad.running ? 'Loading complete library index...' : 'Library index unavailable. Refresh to retry.');
+    return;
+  }
   $('countAll').textContent = state.items.length;
   $('countManuals').textContent = count('Manual');
   $('countGuides').textContent = count('Strategy Guide');
@@ -10797,7 +10649,7 @@ function scheduleRenderCategories() {
 
 function renderCategories() {
   const host = $('categories');
-  if (!host) return;
+  if (!host || !state.libraryLoadedOnce) return;
   wireCategorySidebar(host);
   const structure = loadCategoryStructure();
   const cacheKey = categoryRenderCacheKey(structure);
@@ -25332,8 +25184,8 @@ async function pollTasks(forceReloadLibrary = false) {
         kind: 'library-refresh'
       });
       installGlobalDetailDelegate();
-      await loadLibrary();
-      updateLibraryTask(refreshTaskId, 'Library view refreshed.', 100, 'completed', 'Library refresh');
+      const refreshed = await loadLibrary();
+      updateLibraryTask(refreshTaskId, refreshed ? 'Library view refreshed.' : 'Library refresh did not complete.', 100, refreshed ? 'completed' : 'failed', 'Library refresh');
     }
     if (active && !state.taskPollTimer) {
       state.taskPollTimer = window.setInterval(() => pollTasks(false), 1200);
