@@ -23101,3 +23101,14 @@ body.colorscape-active.detail-page-mode #detailMagazineScanHost input[type=check
 #reading-profilePanel .detail-reading-profile-card.effective { border-radius:12px; }
 #reading-profilePanel .detail-reading-profile-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
 @media(max-width:700px){ .organize-files-card .server-files-template-preset-row, #reading-profilePanel .detail-reading-profile-grid { grid-template-columns:1fr; } }
+
+/* Resolved organization example, directly below each existing pattern. */
+.server-files-template-breakdown .server-files-template-example {
+  display: block;
+  color: #93a8c3;
+  font-size: .76rem;
+  font-weight: 400;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}

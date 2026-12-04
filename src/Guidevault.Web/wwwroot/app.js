@@ -8541,6 +8541,7 @@ function installCompleteLibrarySnapshot(items) {
   applyFilters();
   handleGuidevaultStartupDeepLink();
   if (!$('settingsReadingProfilesPanel')?.classList.contains('hidden')) renderReadingProfileSettings();
+  if (serverFilesExampleWorkspaceVisible()) renderServerFilesWorkspace();
 }
 
 async function loadLibrary() {
@@ -27370,15 +27371,100 @@ function serverFilesTemplateBreakdown(template = '') {
   };
 }
 
+function serverFilesExampleWorkspaceVisible() {
+  return state.settingsActiveTab === 'files-organize' &&
+    !!$('settingsView') && !$('settingsView').classList.contains('hidden') &&
+    !!$('settingsFilesPanel') && !$('settingsFilesPanel').classList.contains('hidden');
+}
+
+function serverFilesExampleItem(kind) {
+  const expected = { manual: 'Manual', strategyGuide: 'Strategy Guide', magazine: 'Magazine' }[kind];
+  const selected = new Set(serverFilesCurrentSelectedIds());
+  const matching = serverFilesMatchingItems().filter(item => item.kind === expected && metadataManagerItemId(item));
+  // Prefer checked rows, then an available row of the same content type.
+  return matching.find(item => selected.has(metadataManagerItemId(item))) || matching[0] || null;
+}
+
+function serverFilesExampleMarkup(value) {
+  return value ? `<small class="server-files-template-example">${escapeHtml(value)}</small>` : '';
+}
+
+function serverFilesRenderTemplateExample(breakdown, example = {}) {
+  const target = $('serverFilesTemplateBreakdown');
+  if (!target) return;
+  const message = example.message || '';
+  target.innerHTML = `
+    <div><span>Folders</span><code>${escapeHtml(breakdown.folders)}</code>${serverFilesExampleMarkup(example.folders || message)}</div>
+    <div><span>File name</span><code>${escapeHtml(breakdown.fileName)}</code>${serverFilesExampleMarkup(example.fileName || message)}</div>`;
+}
+
 function serverFilesUpdateTemplateBreakdown() {
   const kind = serverFilesCurrentTemplateKind();
   const input = serverFilesTemplateInputForKind(kind);
-  const breakdown = serverFilesTemplateBreakdown(input?.value || '');
-  const target = $('serverFilesTemplateBreakdown');
-  if (target) target.innerHTML = `
-    <div><span>Folders</span><code>${escapeHtml(breakdown.folders)}</code></div>
-    <div><span>File name</span><code>${escapeHtml(breakdown.fileName)}</code></div>
-`;
+  const template = String(input?.value || '');
+  const breakdown = serverFilesTemplateBreakdown(template);
+  const files = serverFilesEnsureState();
+  const previous = files.templateExample;
+  const clearPrevious = () => {
+    if (previous?.timer) clearTimeout(previous.timer);
+    previous?.controller?.abort();
+    files.templateExample = null;
+  };
+  if (!serverFilesExampleWorkspaceVisible() || !template.trim()) {
+    clearPrevious();
+    serverFilesRenderTemplateExample(breakdown);
+    return;
+  }
+  const item = serverFilesExampleItem(kind);
+  if (!item) {
+    clearPrevious();
+    serverFilesRenderTemplateExample(breakdown, { message: 'No matching item available' });
+    return;
+  }
+  const id = metadataManagerItemId(item);
+  const identity = String(authenticatedServerUser()?.userId || authenticatedServerUser()?.email || '');
+  if (previous?.kind === kind && previous.template === template && previous.item === item && previous.identity === identity) {
+    serverFilesRenderTemplateExample(breakdown, previous.result);
+    return;
+  }
+  clearPrevious();
+  const request = { kind, template, item, identity, result: { message: 'Loading example…' }, controller: new AbortController() };
+  files.templateExample = request;
+  serverFilesRenderTemplateExample(breakdown, request.result);
+  const current = () => state.serverFiles === files && files.templateExample === request && state.auth.authenticated &&
+    String(authenticatedServerUser()?.userId || authenticatedServerUser()?.email || '') === identity;
+  const templates = serverFilesTemplatesPayload();
+  request.timer = setTimeout(async () => {
+    request.timer = null;
+    if (!current() || !serverFilesExampleWorkspaceVisible()) {
+      if (files.templateExample === request) files.templateExample = null;
+      return;
+    }
+    try {
+      // Use the existing read-only rename planner, never the apply endpoint.
+      const res = await fetch('/api/items/files/organize/preview', {
+        method: 'POST', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ids: [id], templates }),
+        signal: request.controller.signal
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      const row = data?.results?.find(row => String(row.id) === String(id) && row.kind === item.kind);
+      if (!row || !row.proposedPath || !row.relativePath || !['Ready', 'Unchanged', 'Conflict'].includes(row.status)) throw new Error('No resolved example');
+      const resolved = serverFilesTemplateBreakdown(row.relativePath);
+      if (!current()) return;
+      request.result = resolved;
+    } catch (err) {
+      if (!current() || err?.name === 'AbortError') return;
+      request.result = { message: 'Example unavailable' };
+      // Allow a later workspace render to retry a failed request.
+      files.templateExample = null;
+    }
+    if (serverFilesExampleWorkspaceVisible() && serverFilesCurrentTemplateKind() === kind && String(serverFilesTemplateInputForKind(kind)?.value || '') === template) {
+      serverFilesRenderTemplateExample(breakdown, request.result);
+    }
+  }, 300);
 }
 
 function serverFilesSyncTemplateEditor(kind = serverFilesCurrentTemplateKind()) {
