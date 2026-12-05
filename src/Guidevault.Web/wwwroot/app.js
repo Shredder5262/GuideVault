@@ -28344,12 +28344,21 @@ async function launchBoxControlledApi(url, options = {}) {
 }
 function launchBoxControlledMessage(id, text, ok = false) {
   const el = $(id);
-  if (el) { el.textContent = text || ''; el.style.color = ok ? 'var(--success, #53c388)' : ''; }
+  if (!el) return;
+  el.textContent = text || '';
+  el.style.color = ok ? 'var(--success, #53c388)' : '';
+  el.classList.toggle('is-empty', !text);
+  el.classList.toggle('is-success', !!(text && ok));
+}
+function renderLaunchBoxCatalogPlaceholder() {
+  const host = $('launchBoxCatalogPreview');
+  if (!host) return;
+  host.innerHTML = `<div class="launchbox-catalog-placeholder"><strong>No platform preview yet.</strong><span>Test the connection, choose a platform XML, then preview the import to review counts, additions, removals, and warnings here.</span></div>`;
 }
 function invalidateLaunchBoxXmlPreview() {
   launchBoxXmlPreview = null;
   if ($('launchBoxImportCatalog')) $('launchBoxImportCatalog').disabled = true;
-  if ($('launchBoxCatalogPreview')) $('launchBoxCatalogPreview').innerHTML = '';
+  renderLaunchBoxCatalogPlaceholder();
 }
 async function loadLaunchBoxSource() {
   try {

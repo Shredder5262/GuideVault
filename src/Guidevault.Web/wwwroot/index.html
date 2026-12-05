@@ -1851,26 +1851,61 @@ body.colorscape-active #detailMagazineScanHost .gv-verify-evidence{background:rg
                 <span class="integration-accordion-chevron" aria-hidden="true">&#x203A;</span></summary>
                 <div class="integration-accordion-body">
                 <div class="integration-chip-row"><span>Read-only XML</span><span>Path-independent IDs</span><span>Per-platform import</span><span>Dry-run review</span></div>
-                <div class="launchbox-controlled-source">
-                  <label for="launchBoxSourceRoot">LaunchBox root path (visible inside the GuideVault server/container)</label>
-                  <input id="launchBoxSourceRoot" type="text" spellcheck="false" placeholder="" />
-                  <span class="field-help">Remote LaunchBox on another computer? Mount its SMB share read-only as /launchbox in Docker, then enter /launchbox here. Do not enter the remote Windows D:\ path.</span>
-                  <div class="settings-actions inline-actions integrations-actions launchbox-actions">
-                    <button id="launchBoxSaveSource" class="primary" type="button">Save Path</button>
-                    <button id="launchBoxTestSource" class="ghost" type="button">Test Connection</button>
-                    <button id="launchBoxRefreshCoverage" class="ghost" type="button">Refresh Coverage</button>
-                  </div>
-                  <label for="launchBoxCatalogPlatform">Platform XML to synchronize</label>
-                  <select id="launchBoxCatalogPlatform"><option value="">Test connection to list platforms</option></select>
-                  <div class="settings-actions inline-actions integrations-actions launchbox-actions">
-                    <button id="launchBoxPreviewCatalog" class="ghost" type="button">Preview Platform Import</button>
-                    <button id="launchBoxImportCatalog" class="primary" type="button" disabled>Import Previewed Platform</button>
-                  </div>
-                  <p class="sub account-status" id="launchBoxSourceStatus" aria-live="polite"></p>
-                  <div id="launchBoxCatalogPreview" class="launchbox-catalog-preview"></div>
+                <div class="launchbox-controlled-source launchbox-connector-layout">
+                  <section class="launchbox-connector-card launchbox-connector-source-card">
+                    <div class="launchbox-connector-card-head">
+                      <div>
+                        <div class="settings-page-kicker">SOURCE PATH</div>
+                        <h3>LaunchBox Root</h3>
+                        <p class="sub">Enter the LaunchBox root path as seen by the GuideVault server or container.</p>
+                      </div>
+                    </div>
+                    <label for="launchBoxSourceRoot">LaunchBox root path (visible inside the GuideVault server/container)</label>
+                    <div class="launchbox-path-input-wrap">
+                      <span class="launchbox-path-prefix" aria-hidden="true">PATH</span>
+                      <input id="launchBoxSourceRoot" class="launchbox-styled-input" type="text" spellcheck="false" placeholder="/launchbox" />
+                    </div>
+                    <span class="field-help">Remote LaunchBox on another computer? Mount its SMB share read-only as <strong>/launchbox</strong> in Docker, then enter <strong>/launchbox</strong> here. Do not enter a Windows path like <strong>D:\LaunchBox</strong>.</span>
+                    <div class="settings-actions inline-actions integrations-actions launchbox-actions">
+                      <button id="launchBoxSaveSource" class="primary" type="button">Save Path</button>
+                      <button id="launchBoxTestSource" class="ghost" type="button">Test Connection</button>
+                      <button id="launchBoxRefreshCoverage" class="ghost" type="button">Refresh Coverage</button>
+                    </div>
+                  </section>
+                  <section class="launchbox-connector-card launchbox-connector-import-card">
+                    <div class="launchbox-connector-card-head">
+                      <div>
+                        <div class="settings-page-kicker">PLATFORM IMPORT</div>
+                        <h3>Import One Platform XML</h3>
+                        <p class="sub">Review one platform at a time before importing it into the GuideVault catalog.</p>
+                      </div>
+                    </div>
+                    <label for="launchBoxCatalogPlatform">Platform XML to synchronize</label>
+                    <select id="launchBoxCatalogPlatform" class="launchbox-styled-select"><option value="">Test connection to list platforms</option></select>
+                    <div class="settings-actions inline-actions integrations-actions launchbox-actions">
+                      <button id="launchBoxPreviewCatalog" class="ghost" type="button">Preview Platform Import</button>
+                      <button id="launchBoxImportCatalog" class="primary" type="button" disabled>Import Previewed Platform</button>
+                    </div>
+                  </section>
+                  <section class="launchbox-connector-status-panel">
+                    <div class="launchbox-connector-status-head">
+                      <div>
+                        <div class="settings-page-kicker">STATUS</div>
+                        <h3>Connector Feedback</h3>
+                        <p class="sub">Connection results, preview details, and import warnings appear here.</p>
+                      </div>
+                    </div>
+                    <p class="sub account-status launchbox-connector-status-line" id="launchBoxSourceStatus" aria-live="polite"></p>
+                    <p id="launchBoxCoverageStatus" class="sub account-status launchbox-connector-status-line" aria-live="polite"></p>
+                    <div id="launchBoxJobSummary" class="server-files-writeback-callout launchbox-job-summary hidden"></div>
+                    <div id="launchBoxCatalogPreview" class="launchbox-catalog-preview">
+                      <div class="launchbox-catalog-placeholder">
+                        <strong>No platform preview yet.</strong>
+                        <span>Test the connection, choose a platform XML, then preview the import to review counts, additions, removals, and warnings here.</span>
+                      </div>
+                    </div>
+                  </section>
                 </div>
-                <p id="launchBoxCoverageStatus" class="sub account-status" aria-live="polite"></p>
-                <div id="launchBoxJobSummary" class="server-files-writeback-callout launchbox-job-summary hidden"></div>
                 <details id="launchBoxPlatformCoverageDetails" class="launchbox-platform-panel launchbox-platform-details">
                   <summary>
                     <span><strong>Platform Coverage</strong><em>Platforms from the latest sync. Select a platform to review missing matches in Library Tools.</em></span>
