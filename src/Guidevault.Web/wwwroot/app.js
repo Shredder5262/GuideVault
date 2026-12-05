@@ -12448,6 +12448,31 @@ function fileExtensionOf(item) {
 }
 
 
+// GUIDEVAULT_METADATA_CACHE_FIX_V1
+// A detail GET is authoritative. Never let a previous browser edit mask it.
+const gvPendingDetailMetadataWrites = new Map();
+async function refreshOpenedDetailMetadata(openedItem) {
+  const id = itemIdOf(openedItem);
+  if (!id || gvPendingDetailMetadataWrites.has(id)) return;
+  const before = readClientMetadataOverrides()[id];
+  const user = authenticatedServerUser();
+  const identity = String(user?.userId || user?.email || '');
+  const live = await fetchGuidevaultItemById(id);
+  // Do not change the view after navigation, account changes, another save,
+  // or while the user is editing metadata/notes in a different tab.
+  if (!live || itemIdOf(live) !== id || state.selected !== openedItem ||
+      !document.body.classList.contains('detail-page-mode') || state.activeTab !== 'overview' ||
+      !state.auth.authenticated || String(authenticatedServerUser()?.userId || authenticatedServerUser()?.email || '') !== identity ||
+      gvPendingDetailMetadataWrites.has(id) ||
+      JSON.stringify(readClientMetadataOverrides()[id]) !== JSON.stringify(before)) return;
+  clearClientMetadataOverride(id);
+  replaceItemInState(live);
+  state.filtered = (state.filtered || []).map(item => itemIdOf(item) === id ? live : item);
+  state._countCache = null;
+  clearLibrarySearchCaches();
+  renderDetails(live);
+}
+
 function showDetailScreen(item) {
   if (!item) return;
   const effectiveItem = applyClientMetadataOverride(item);
@@ -12465,6 +12490,7 @@ function showDetailScreen(item) {
   showAppView('detailView');
   activateTab('overview');
   renderDetails(effectiveItem);
+  void refreshOpenedDetailMetadata(effectiveItem).catch(err => console.warn('Detail metadata refresh failed:', err));
   const main = document.querySelector('.main');
   if (main) main.scrollTop = 0;
 }
@@ -17420,10 +17446,27 @@ async function metadataManagerPersistBulk(entries) {
 
     let data = null;
     try { data = await res.json(); } catch { data = {}; }
-    saved += Number(data?.saved || chunk.length) || chunk.length;
+    // The bulk endpoint acknowledges every submitted row on success. Do not
+    // discard overrides or pretend a malformed/partial acknowledgement saved all rows.
+    if (!Number.isInteger(data?.saved) || data.saved !== chunk.length) {
+      throw new Error('Unexpected bulk save acknowledgement; reload metadata before retrying.');
+    }
+    saved += data.saved;
     cacheUpdated += Number(data?.cacheUpdated || 0) || 0;
     missingCount += Number(data?.missingCount || 0) || 0;
     if (Array.isArray(data?.missingIds)) missingIds.push(...data.missingIds);
+    const overrides = readClientMetadataOverrides();
+    let removedOverride = false;
+    for (const row of chunk) {
+      if (Object.prototype.hasOwnProperty.call(overrides, row.id)) {
+        delete overrides[row.id];
+        removedOverride = true;
+      }
+    }
+    if (removedOverride) writeClientMetadataOverrides(overrides);
+    // Invalidate the old IndexedDB snapshot after each acknowledged chunk,
+    // including when a later chunk fails. Do not clear unrelated browser data.
+    await deleteCompleteLibraryCache(completeLibraryCacheIdentity());
     savedRows.push(...chunk);
     await metadataManagerYieldToBrowser();
   }
@@ -21113,6 +21156,8 @@ async function saveSelectedMetadata(extra = {}, options = {}) {
       }, 900);
     }
 
+    const pendingDetailWrite = Symbol('detail metadata save');
+    gvPendingDetailMetadataWrites.set(selectedId, pendingDetailWrite);
     fetch(`/api/items/${encodeURIComponent(selectedId)}/metadata`, {
       method: 'PUT',
       headers: {'Content-Type':'application/json'},
@@ -21144,6 +21189,11 @@ async function saveSelectedMetadata(extra = {}, options = {}) {
         console.error('Metadata background save failed', err);
         if (saveButton) saveButton.textContent = 'Save Failed';
         alert(`Unable to save metadata: ${err?.message || err}`);
+      })
+      .finally(() => {
+        if (gvPendingDetailMetadataWrites.get(selectedId) === pendingDetailWrite) {
+          gvPendingDetailMetadataWrites.delete(selectedId);
+        }
       });
 
     return optimistic;
