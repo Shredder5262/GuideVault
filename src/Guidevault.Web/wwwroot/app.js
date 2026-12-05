@@ -17028,7 +17028,7 @@ function renderMetadataManager() {
           const currentStatus = normalizeMetadataStatus(rowDirty.metadataStatus ?? metadataStatusOf(item));
           return `<select class="metadata-manager-input metadata-status-select" data-id="${escapeForAttribute(id)}" data-field="metadataStatus">${metadataStatusOptionsHtml(currentStatus)}</select>`;
         }
-        if (column.key === 'kind') return `<span class="metadata-kind-pill metadata-kind-preview-trigger" data-metadata-preview-id="${escapeForAttribute(metadataManagerItemId(item))}" title="Click and hold to preview cover">${escapeHtml(item.kind || '\u2014')}</span>`;
+        if (column.key === 'kind') return `<span class="metadata-kind-pill metadata-kind-preview-trigger" data-metadata-preview-id="${escapeForAttribute(metadataManagerItemId(item))}" title="Click and hold to preview cover">${libraryToolsKindHtml(item.kind)}</span>`;
         if (column.key === 'metadataSource') return `<span class="metadata-source-text">${escapeHtml(item.metadataSource || '\u2014')}</span>`;
         if (column.key === 'category' && item.kind === 'Magazine') return '<span class="sub">—</span>';
         if (column.key === 'category' && preferredPlatformReadOnly) return `<input class="metadata-manager-input ${METADATA_MANAGER_WIDE_COLUMNS.has('category') ? 'wide' : ''} readonly" data-id="${escapeForAttribute(id)}" data-field="category" value="${escapeForAttribute(MULTI_PLATFORM_LABEL)}" readonly aria-readonly="true" title="Preferred Platform is read-only when Associated Platforms contains multiple systems." />`;
@@ -27024,6 +27024,11 @@ function serverFilesRefreshSummary() {
   if (summary) summary.textContent = serverFilesSelectedSummaryText();
 }
 
+function libraryToolsKindHtml(kind) {
+  const label = kind === 'Manual' ? 'Game Manual' : String(kind || '—');
+  return escapeHtml(label).replace(/\s+/g, '<br>');
+}
+
 function serverFilesRowsHtml(items = []) {
   const selected = new Set(serverFilesCurrentSelectedIds());
   if (!items.length) return '<tr><td colspan="8" class="metadata-manager-empty">No files match the current target file filter.</td></tr>';
@@ -27038,7 +27043,7 @@ function serverFilesRowsHtml(items = []) {
     const metadataStatus = metadataStatusOf(item) || '';
     return `<tr>
       <td><input class="server-files-row-check" type="checkbox" data-server-file-id="${escapeForAttribute(id)}" ${selected.has(id) ? 'checked' : ''} /></td>
-      <td><span class="metadata-kind-pill metadata-kind-preview-trigger" data-metadata-preview-id="${escapeForAttribute(id)}" title="Click and hold to preview cover">${escapeHtml(item.kind || '')}</span></td>
+      <td><span class="metadata-kind-pill metadata-kind-preview-trigger" data-metadata-preview-id="${escapeForAttribute(id)}" title="Click and hold to preview cover">${libraryToolsKindHtml(item.kind)}</span></td>
       <td><strong>${escapeHtml(name)}</strong><br><small>${escapeHtml(metadataStatus || '\u2014')}</small></td>
       <td>${escapeHtml(category || '\u2014')}</td>
       <td class="server-files-format-column ${showFormat ? '' : 'hidden'}"><span class="server-files-format-pill">${escapeHtml(fileFormat)}</span></td>
@@ -27809,7 +27814,7 @@ function serverFilesPreviewRowsHtml(rows = [], options = {}) {
     const currentName = row.fileName || serverFilesBaseName(currentPath);
     const proposedName = serverFilesBaseName(proposedPath);
     return `<tr class="server-files-row-${escapeForAttribute(String(row.status || '').toLowerCase().replace(/[^a-z0-9]+/g, '-'))}">
-      <td>${escapeHtml(row.kind || '')}</td>
+      <td class="library-tools-kind-cell">${libraryToolsKindHtml(row.kind)}</td>
       <td>${escapeHtml(row.title || row.fileName || '')}</td>
       <td>${serverFilesPreviewPathBlockHtml('Current file', currentName, currentPath)}</td>
       <td>${serverFilesPreviewPathBlockHtml('Proposed file', proposedName, proposedPath)}</td>
@@ -27922,7 +27927,7 @@ function serverFilesWriteBackRowsHtml(rows = []) {
   if (!rows.length) return '<p class="sub">No write-back results yet.</p>';
   return `<table><thead><tr><th>Type</th><th>Title</th><th>File</th><th>Status</th><th>Message</th></tr></thead><tbody>${rows.map(row => `
     <tr class="server-files-row-${row.success ? 'ready' : 'conflict'}">
-      <td>${escapeHtml(row.kind || '')}</td>
+      <td class="library-tools-kind-cell">${libraryToolsKindHtml(row.kind)}</td>
       <td>${escapeHtml(row.title || '')}</td>
       <td>${escapeHtml(row.writtenArchiveFileName || row.fileName || '')}</td>
       <td>${escapeHtml(row.success ? 'Written' : 'Failed')}</td>
@@ -27956,7 +27961,7 @@ function renderServerFilesFormatTools() {
   const items = serverFilesSelectedItemsFromState();
   summary.innerHTML = serverFilesFormatSummaryHtml(items);
   const hasSelection = items.length > 0 && !serverFilesEnsureState().conversionBusy;
-  ['serverFilesConvertCbz','serverFilesConvertPdf'].forEach(id => { if ($(id)) $(id).disabled = !hasSelection; });
+  ['serverFilesConvertCbz','serverFilesConvertPdf','serverFilesCleanupOriginals'].forEach(id => { if ($(id)) $(id).disabled = !hasSelection; });
 }
 
 function serverFilesFormatBytes(bytes) {
@@ -27973,12 +27978,12 @@ function serverFilesConvertRowsHtml(rows = []) {
   if (!rows.length) return '<p class="sub">No conversion results yet.</p>';
   return `<table class="server-files-conversion-table"><colgroup><col class="convert-col-type"><col class="convert-col-title"><col class="convert-col-from"><col class="convert-col-to"><col class="convert-col-size"><col class="convert-col-status"></colgroup><thead><tr><th>Type</th><th>Title</th><th>Source</th><th>Output</th><th>Size</th><th>Status</th></tr></thead><tbody>${rows.map(row => `
     <tr class="server-files-row-${row.success ? 'ready' : 'conflict'}">
-      <td><span class="conversion-type-pill">${escapeHtml(row.kind || '')}</span></td>
+      <td><span class="conversion-type-pill">${libraryToolsKindHtml(row.kind)}</span></td>
       <td><strong class="conversion-title">${escapeHtml(row.title || '')}</strong></td>
       <td><b>${escapeHtml(row.sourceFormat || '')}</b><small>${escapeHtml(row.sourceFileName || row.fileName || '')}</small></td>
       <td><b>${escapeHtml(row.targetFormat || '')}</b><small>${escapeHtml(row.outputFileName || '\u2014')}</small></td>
       <td><span class="conversion-size-text">${serverFilesFormatBytes(row.sourceBytes)} &rarr; ${serverFilesFormatBytes(row.outputBytes)}</span></td>
-      <td><b>${escapeHtml(row.success ? 'Created' : 'Failed')}</b>${row.message ? `<small>${escapeHtml(row.message)}</small>` : ''}</td>
+      <td><b>${escapeHtml(row.originalDeleted ? 'Converted / cleaned up' : row.createdPackage && row.cleanupRequested ? 'Created / original kept' : row.success ? 'Created' : 'Failed')}</b>${row.message ? `<small>${escapeHtml(row.message)}</small>` : ''}</td>
     </tr>`).join('')}</tbody></table>`;
 }
 
@@ -28002,6 +28007,10 @@ async function serverFilesPollConversionJob(taskId) {
     }
     if (resultsHost) resultsHost.innerHTML = serverFilesConvertRowsHtml(data?.results || []);
     serverFilesSetStatus(statusHost, data?.message || 'Conversion finished.', data?.failed ? 'error' : 'success');
+    if ((data?.results || []).some(row => row.originalDeleted)) {
+      await loadLibrary();
+      renderServerFilesWorkspace();
+    }
     renderServerFilesFormatTools();
     return data;
   }
@@ -28018,15 +28027,19 @@ async function serverFilesConvertSelected(targetFormat = 'cbz') {
   }
   const labels = { cbz: 'CBZ', pdf: 'PDF' };
   const actionLabel = labels[targetFormat] || targetFormat.toUpperCase();
+  const cleanupOriginalFiles = $('serverFilesCleanupOriginals')?.checked === true;
   const confirmed = await showAppConfirm({
-    title: `Create ${actionLabel} copies?`,
-    message: `GuideVault will create ${actionLabel} copy files beside ${ids.length} selected source file(s). The original files will not be deleted or replaced.`,
-    okText: `Create ${actionLabel}`,
+    title: cleanupOriginalFiles ? `Convert to ${actionLabel} and delete originals?` : `Create ${actionLabel} copies?`,
+    message: cleanupOriginalFiles
+      ? `GuideVault will permanently delete each original only after a successful, verified conversion to ${actionLabel}. Failed conversions or cleanup failures retain the original. Image-based conversions may lose searchable text, bookmarks, embedded files or other non-page content. Continue with ${ids.length} selected file(s)?`
+      : `GuideVault will create ${actionLabel} copy files beside ${ids.length} selected source file(s). The original files will not be deleted or replaced.`,
+    okText: cleanupOriginalFiles ? `Convert and cleanup` : `Create ${actionLabel}`,
+    danger: cleanupOriginalFiles,
     cancelText: 'Cancel'
   });
   if (!confirmed || files.conversionBusy) return;
   files.conversionBusy = true;
-  const buttons = ['serverFilesConvertCbz','serverFilesConvertPdf'].map(id => $(id)).filter(Boolean);
+  const buttons = ['serverFilesConvertCbz','serverFilesConvertPdf','serverFilesCleanupOriginals'].map(id => $(id)).filter(Boolean);
   buttons.forEach(btn => { btn.disabled = true; });
   serverFilesSetStatus('serverFilesConvertStatus', `Starting ${actionLabel} conversion task for ${ids.length} selected item(s)...`, '');
   if ($('serverFilesConvertResults')) $('serverFilesConvertResults').innerHTML = `<div class="server-files-preview-loading"><strong>Starting conversion task...</strong><span>Progress will appear in the Tasks notification panel. Results will display here when the task completes.</span></div>`;
@@ -28034,7 +28047,7 @@ async function serverFilesConvertSelected(targetFormat = 'cbz') {
     const res = await fetch('/api/items/files/convert', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ids, targetFormat })
+      body: JSON.stringify({ ids, targetFormat, cleanupOriginalFiles })
     });
     let data = null;
     try { data = await res.json(); } catch {}
@@ -28052,6 +28065,7 @@ async function serverFilesConvertSelected(targetFormat = 'cbz') {
     serverFilesSetStatus('serverFilesConvertStatus', err?.message || 'Conversion failed.', 'error');
   } finally {
     files.conversionBusy = false;
+    if ($('serverFilesCleanupOriginals')) $('serverFilesCleanupOriginals').checked = false;
     renderServerFilesFormatTools();
   }
 }

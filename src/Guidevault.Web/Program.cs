@@ -3682,6 +3682,9 @@ app.MapPost("/api/items/files/convert", (JsonElement payload) =>
         if (targetFormat is not ("cbz" or "pdf"))
             return Results.BadRequest(new { error = $"Unsupported conversion target: {targetFormat}." });
 
+        var cleanupOriginalFiles = payload.ValueKind == JsonValueKind.Object
+            && payload.TryGetProperty("cleanupOriginalFiles", out var cleanupValue)
+            && cleanupValue.ValueKind == JsonValueKind.True;
         var targetLabel = targetFormat.ToUpperInvariant();
         var task = taskMonitor.Start("file-conversion", "File conversion", $"Queued {targetLabel} conversion for {ids.Count} file(s).");
         fileConversionJobs.Start(task.Id, ids.Count, targetLabel);
@@ -3697,11 +3700,8 @@ app.MapPost("/api/items/files/convert", (JsonElement payload) =>
                 taskMonitor.Update(task.Id, $"Preparing {targetLabel} conversion for {ids.Count} file(s)...", 2);
                 fileConversionJobs.Update(task.Id, "running", $"Preparing {targetLabel} conversion...", ids.Count, converted, failed, results);
 
-                // Format conversion is copy-first: it reads the indexed source and writes
-                // a new sibling file without modifying the source archive. Keep the global
-                // library-write exclusion in place, but allow cover/page preview reads to
-                // continue while this task runs so the details view does not lose its cover.
-                if (!GuidevaultLibraryIoGate.TryBeginArchiveWrite(out var archiveWriteLease, out var busyMessage, allowConcurrentArchiveReads: true) || archiveWriteLease is null)
+                // Cleanup requires exclusive archive access. Ordinary copies retain concurrent reads.
+                if (!GuidevaultLibraryIoGate.TryBeginArchiveWrite(out var archiveWriteLease, out var busyMessage, allowConcurrentArchiveReads: !cleanupOriginalFiles) || archiveWriteLease is null)
                 {
                     taskMonitor.Fail(task.Id, busyMessage);
                     fileConversionJobs.Update(task.Id, "failed", busyMessage, ids.Count, converted, ids.Count, results);
@@ -3738,15 +3738,85 @@ app.MapPost("/api/items/files/convert", (JsonElement payload) =>
 
                         var exportDocument = GuidevaultNativeMetadata.BuildExport(updated, new ItemMetadataUpdate(), launchBoxData: launchBoxSnapshot);
                         var exportJson = JsonSerializer.Serialize(exportDocument, GuidevaultNativeMetadata.JsonOptions);
+                        var sourceStamp = cleanupOriginalFiles ? ArchiveReader.GetArchiveVersionStamp(updated.Path) : string.Empty;
                         var result = await ArchiveReader.ConvertArchiveAsync(updated.Path, updated.Kind, exportJson, targetFormat);
-                        if (result.Success) converted++; else failed++;
+                        var originalDeleted = false;
+                        var cleanupError = string.Empty;
+                        if (cleanupOriginalFiles && result.Success)
+                        {
+                            var identityChanged = false;
+                            var cacheChanged = false;
+                            try
+                            {
+                                var sourcePath = Path.GetFullPath(updated.Path);
+                                var destinationPath = Path.GetFullPath(result.OutputPath);
+                                if (snapshot.Values.Any(other => other.Id != updated.Id &&
+                                    (string.Equals(other.Path, sourcePath, StringComparison.OrdinalIgnoreCase) ||
+                                     string.Equals(other.Path, destinationPath, StringComparison.OrdinalIgnoreCase))))
+                                    throw new InvalidOperationException("Another indexed item references the source or destination.");
+                                var (pageCount, validatedOutputStamp) = await ArchiveReader.ValidateConversionForCleanupAsync(result, sourceStamp);
+                                var info = new FileInfo(destinationPath);
+                                var replacement = updated with
+                                {
+                                    Path = destinationPath,
+                                    RelativePath = BuildRelativeLibraryPath(destinationPath, cache.LibraryPaths, updated.RelativePath),
+                                    FileName = info.Name,
+                                    Format = result.TargetFormat,
+                                    ContentType = result.TargetFormat == "PDF" ? "application/pdf" : "application/octet-stream",
+                                    SizeBytes = info.Length,
+                                    Modified = info.LastWriteTimeUtc,
+                                    PageCount = pageCount,
+                                    HasReadablePages = true,
+                                    ValidationStatus = "ok",
+                                    ValidationMessage = string.Empty
+                                };
+                                // Persist the original identity and metadata before deleting the source.
+                                // If persistence fails, the original remains. The converted copy is retained.
+                                metadataStore.MergeOverride(updated.Id, CreateMetadataSnapshotForMove(updated));
+                                identityChanged = true;
+                                fileIdentityStore.RememberRename(sourcePath, destinationPath, updated.Id, requirePersistence: true);
+                                cacheChanged = true;
+                                cache.ReplaceCachedItem(replacement, persist: true, requirePersistence: true);
+                                if (ArchiveReader.GetArchiveVersionStamp(sourcePath) != sourceStamp ||
+                                    ArchiveReader.GetArchiveVersionStamp(destinationPath) != validatedOutputStamp)
+                                    throw new IOException("Source or converted file changed before cleanup.");
+                                File.Delete(sourcePath);
+                                originalDeleted = true;
+                                ArchiveReader.ClearCacheForPath(sourcePath);
+                                ArchiveReader.ClearCacheForPath(destinationPath);
+                            }
+                            catch (Exception ex)
+                            {
+                                cleanupError = ex.Message;
+                                if (!originalDeleted)
+                                {
+                                    void AttemptRollback(Action restore)
+                                    {
+                                        try { restore(); }
+                                        catch (Exception rollbackEx)
+                                        {
+                                            cleanupError += $" Index rollback failed: {rollbackEx.Message}. Refresh the library before further changes.";
+                                            app.Logger.LogError(rollbackEx, "Conversion cleanup index rollback failed for {Id}.", updated.Id);
+                                        }
+                                    }
+                                    if (identityChanged) AttemptRollback(() => fileIdentityStore.RememberRename(result.OutputPath, updated.Path, updated.Id, requirePersistence: true));
+                                    if (cacheChanged) AttemptRollback(() => cache.ReplaceCachedItem(updated, persist: true, requirePersistence: true));
+                                }
+                                app.Logger.LogWarning(ex, "Conversion cleanup warning for {Id}.", updated.Id);
+                            }
+                        }
+                        var success = result.Success && (!cleanupOriginalFiles || originalDeleted);
+                        if (success) converted++; else failed++;
                         results.Add(new
                         {
                             id = updated.Id,
                             title = updated.Title,
                             kind = updated.Kind,
                             fileName = updated.FileName,
-                            success = result.Success,
+                            success,
+                            cleanupRequested = cleanupOriginalFiles,
+                            originalDeleted,
+                            cleanupError,
                             sourceFileName = result.SourceFileName,
                             sourceFormat = result.SourceFormat,
                             sourceBytes = result.SourceBytes,
@@ -3755,7 +3825,11 @@ app.MapPost("/api/items/files/convert", (JsonElement payload) =>
                             targetFormat = result.TargetFormat,
                             outputBytes = result.OutputBytes,
                             createdPackage = result.CreatedPackage,
-                            message = result.Message
+                            message = originalDeleted
+                                ? $"Created {result.OutputFileName}; validated page counts and deleted the original. Library identity preserved."
+                                : cleanupOriginalFiles && result.Success
+                                    ? $"Created {result.OutputFileName}; original retained. Cleanup failed: {cleanupError}"
+                                    : result.Message
                         });
 
                         var progress = 5 + (int)Math.Round((itemNumber / Math.Max(1d, ids.Count)) * 90d);
@@ -15379,7 +15453,7 @@ public sealed class FileIdentityStore
         }
     }
 
-    public void RememberRename(string oldPath, string newPath, string itemId)
+    public void RememberRename(string oldPath, string newPath, string itemId, bool requirePersistence = false)
     {
         if (string.IsNullOrWhiteSpace(itemId) || string.IsNullOrWhiteSpace(newPath)) return;
         var oldKey = NormalizePath(oldPath);
@@ -15390,7 +15464,7 @@ public sealed class FileIdentityStore
             if (!string.IsNullOrWhiteSpace(oldKey) && !string.Equals(oldKey, newKey, StringComparison.OrdinalIgnoreCase))
                 _records.Remove(oldKey);
             _records[newKey] = new FileIdentityRecord(itemId, newPath, oldPath, DateTimeOffset.UtcNow);
-            Persist();
+            Persist(requirePersistence);
         }
     }
 
@@ -15409,14 +15483,14 @@ public sealed class FileIdentityStore
         }
     }
 
-    private void Persist()
+    private void Persist(bool requirePersistence = false)
     {
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
             GuidevaultAtomicFile.WriteAllText(_path, JsonSerializer.Serialize(_records, _jsonOptions));
         }
-        catch
+        catch when (!requirePersistence)
         {
             // File identity mapping is best-effort. The active cache is still updated immediately.
         }
@@ -16274,16 +16348,24 @@ public sealed class LibraryCache
                 .ToDictionary(group => group.Key, group => group.First(), StringComparer.OrdinalIgnoreCase);
     }
 
-    public void ReplaceCachedItem(LibraryItem updated, bool persist = true)
+    public void ReplaceCachedItem(LibraryItem updated, bool persist = true, bool requirePersistence = false)
     {
-        if (_items is null || updated is null) return;
+        if (_items is null || updated is null)
+        {
+            if (requirePersistence) throw new InvalidOperationException("Library cache is unavailable.");
+            return;
+        }
         var list = _items.ToList();
         var index = list.FindIndex(i => string.Equals(i.Id, updated.Id, StringComparison.OrdinalIgnoreCase));
-        if (index < 0) return;
+        if (index < 0)
+        {
+            if (requirePersistence) throw new InvalidOperationException("Library item no longer exists in the cache.");
+            return;
+        }
         list[index] = updated;
         _items = list;
         RebuildItemIndex();
-        if (persist) SavePersistedCache(_items);
+        if (persist) SavePersistedCache(_items, requirePersistence);
     }
 
     public int ReplaceCachedItems(IEnumerable<LibraryItem> updatedItems, bool persist = true)
@@ -16540,14 +16622,14 @@ public sealed class LibraryCache
         }
     }
 
-    private void SavePersistedCache(IReadOnlyList<LibraryItem> items)
+    private void SavePersistedCache(IReadOnlyList<LibraryItem> items, bool requirePersistence = false)
     {
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(_cachePath)!);
             GuidevaultAtomicFile.WriteAllText(_cachePath, JsonSerializer.Serialize(items, CacheJsonOptions));
         }
-        catch
+        catch when (!requirePersistence)
         {
             // Disk cache is a startup optimization; never fail a scan because it could not persist.
         }
@@ -19459,7 +19541,7 @@ public static class ArchiveReader
                 }
 
                 if (ext == ".cbz") await RepackCbzAsync(archivePath, destination, metadataFileName, guidevaultJson);
-                else await CreateCbzFromReadableArchiveAsync(archivePath, destination, metadataFileName, guidevaultJson);
+                else await CreateCbzFromReadableArchiveAsync(archivePath, destination, metadataFileName, guidevaultJson, overwriteExisting: false);
                 ClearCacheForWrittenArchive(destination);
                 var cbzOutputBytes = new FileInfo(destination).Length;
                 return new ArchiveConversionResult(true, $"Created {Path.GetFileName(destination)} as a CBZ copy. The original file was not deleted.", archivePath, sourceFileName, sourceFormat, sourceBytes, destination, Path.GetFileName(destination), "CBZ", cbzOutputBytes, true);
@@ -19490,6 +19572,59 @@ public static class ArchiveReader
         {
             return new ArchiveConversionResult(false, $"Conversion failed: {ex.Message}", archivePath, sourceFileName, sourceFormat, sourceBytes, string.Empty, string.Empty, requested.ToUpperInvariant(), 0, false);
         }
+    }
+
+    public static async Task<(int PageCount, string OutputStamp)> ValidateConversionForCleanupAsync(ArchiveConversionResult result, string sourceStamp)
+    {
+        if (!result.Success || !result.CreatedPackage || string.IsNullOrWhiteSpace(result.OutputPath))
+            throw new InvalidDataException("No completed conversion output to validate.");
+        var source = Path.GetFullPath(result.SourcePath);
+        var output = Path.GetFullPath(result.OutputPath);
+        if (string.Equals(source, output, StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(Path.GetDirectoryName(source), Path.GetDirectoryName(output), StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(Path.GetExtension(source), Path.GetExtension(output), StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Cleanup requires a distinct sibling file in a different format.");
+        if (sourceStamp is "" or "0" or "missing" || GetArchiveVersionStamp(source) != sourceStamp)
+            throw new IOException("The original changed or could not be verified.");
+        var sourceAttributes = File.GetAttributes(source);
+        if ((sourceAttributes & (FileAttributes.ReadOnly | FileAttributes.ReparsePoint)) != 0 ||
+            (File.GetAttributes(output) & FileAttributes.ReparsePoint) != 0)
+            throw new IOException("Cleanup is not allowed for read-only originals or linked files.");
+        var outputInfo = new FileInfo(output);
+        if (!outputInfo.Exists || outputInfo.Length <= 0 || outputInfo.Length != result.OutputBytes ||
+            !string.Equals(Path.GetExtension(output), "." + result.TargetFormat, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Converted file is missing or does not match the conversion result.");
+        var outputStamp = GetArchiveVersionStamp(output);
+        async Task<int> CountPagesAsync(string path)
+        {
+            if (!Path.GetExtension(path).Equals(".pdf", StringComparison.OrdinalIgnoreCase))
+                return await GetImagePageCountAsync(path);
+            if (!CommandExists("pdfinfo")) throw new InvalidOperationException("pdfinfo is required to verify PDF page counts before cleanup.");
+            var probe = await RunProcessAsync("pdfinfo", [path], TimeSpan.FromMinutes(2));
+            var match = Regex.Match(probe.Output, @"(?im)^Pages:\s*(\d+)\s*$");
+            if (probe.ExitCode != 0 || !match.Success || !int.TryParse(match.Groups[1].Value, out var count) || count <= 0)
+                throw new InvalidDataException("Unable to verify PDF page count.");
+            return count;
+        }
+        var sourcePages = await CountPagesAsync(source);
+        var outputPages = await CountPagesAsync(output);
+        if (sourcePages <= 0 || sourcePages != outputPages)
+            throw new InvalidDataException($"Page count verification failed: original {sourcePages}, output {outputPages}.");
+        if (result.TargetFormat.Equals("CBZ", StringComparison.OrdinalIgnoreCase))
+        {
+            // Reopen and decode each image. Never delete the source after a partial or unreadable conversion.
+            for (var i = 0; i < outputPages; i++)
+            {
+                var page = await GetImagePageAsync(output, i);
+                if (page is null || page.Value.Bytes.Length == 0)
+                    throw new InvalidDataException($"Converted page {i + 1} is unreadable.");
+                await using var pageStream = new MemoryStream(page.Value.Bytes, writable: false);
+                using var image = await Image.LoadAsync<SixLabors.ImageSharp.PixelFormats.Rgba32>(pageStream);
+            }
+        }
+        if (GetArchiveVersionStamp(source) != sourceStamp || GetArchiveVersionStamp(output) != outputStamp)
+            throw new IOException("A file changed during conversion validation.");
+        return (outputPages, outputStamp);
     }
 
     private static async Task<int> CreateCbzFromPdfAsync(string sourcePath, string destinationPath, string metadataFileName, string guidevaultJson)
@@ -19525,7 +19660,7 @@ public static class ArchiveReader
                     await WriteZipTextEntryAsync(output, metadataFileName, guidevaultJson);
             }
 
-            if (File.Exists(destinationPath)) File.Delete(destinationPath);
+            // Do not overwrite a destination created by another process.
             File.Move(tempArchivePath, destinationPath);
             return rasterize.ImagePaths.Count;
         }
@@ -19678,7 +19813,7 @@ public static class ArchiveReader
                     await WriteZipTextEntryAsync(output, metadataFileName, guidevaultJson);
             }
 
-            if (File.Exists(destinationPath)) File.Delete(destinationPath);
+            // Do not overwrite a destination created by another process.
             File.Move(tempPath, destinationPath);
         }
         finally
@@ -19705,7 +19840,7 @@ public static class ArchiveReader
 
             if (pages.Count == 0) throw new InvalidDataException("No readable image pages could be converted to PDF.");
             await WriteSimpleImagePdfAsync(tempPath, pages);
-            if (File.Exists(destinationPath)) File.Delete(destinationPath);
+            // Do not overwrite a destination created by another process.
             File.Move(tempPath, destinationPath);
         }
         finally
@@ -19980,7 +20115,7 @@ public static class ArchiveReader
         }
     }
 
-    private static async Task CreateCbzFromReadableArchiveAsync(string sourcePath, string destinationPath, string metadataFileName, string json)
+    private static async Task CreateCbzFromReadableArchiveAsync(string sourcePath, string destinationPath, string metadataFileName, string json, bool overwriteExisting = true)
     {
         var directory = Path.GetDirectoryName(destinationPath) ?? Directory.GetCurrentDirectory();
         Directory.CreateDirectory(directory);
@@ -20010,7 +20145,7 @@ public static class ArchiveReader
                 await WriteZipTextEntryAsync(output, metadataFileName, json);
             }
 
-            if (File.Exists(destinationPath)) File.Delete(destinationPath);
+            if (overwriteExisting && File.Exists(destinationPath)) File.Delete(destinationPath);
             File.Move(tempPath, destinationPath);
         }
         finally

@@ -6,7 +6,7 @@
   <title>Guidevault</title>
   <link rel="icon" type="image/x-icon" href="/assets/favicon.ico?v=0.9.228" />
   <link rel="shortcut icon" type="image/x-icon" href="/assets/favicon.ico?v=0.9.228" />
-  <link rel="stylesheet" href="/styles.css?v=hardware-manuals-v1" />
+  <link rel="stylesheet" href="/styles.css?v=hardware-tools-cleanup-v1" />
 <style id="gv-magazine-scan-workspace-v1">
 #detailMagazineScanHost .gv-scan-workspace{display:grid;gap:12px;min-width:0;padding:0}
 #detailMagazineScanHost .gv-scan-card{border:1px solid var(--border,rgba(139,157,205,.25));border-radius:12px;padding:16px;background:var(--panel,rgba(128,145,190,.055));min-width:0}
@@ -1610,6 +1610,7 @@ body.colorscape-active #detailMagazineScanHost .gv-verify-evidence{background:rg
               <div class="gv-convert-only gv-convert-actionbar">
                 <div id="serverFilesFormatSummary" class="gv-convert-format-summary" aria-live="polite"></div>
                 <div class="gv-convert-actions">
+                  <label class="gv-convert-cleanup" title="Permanently delete the original only after conversion and validation succeed."><input id="serverFilesCleanupOriginals" type="checkbox" autocomplete="off" disabled> Cleanup original files</label>
                   <button id="serverFilesConvertCbz" class="primary" type="button" disabled>Convert to CBZ</button>
                   <button id="serverFilesConvertPdf" class="ghost" type="button" disabled>Convert to PDF</button>
                 </div>
@@ -3784,6 +3785,6 @@ body.colorscape-active #detailMagazineScanHost .gv-verify-evidence{background:rg
   </dialog>
 
 
-  <script src="/app.js?v=hardware-manuals-v1"></script>
+  <script src="/app.js?v=hardware-tools-cleanup-v1"></script>
 </body>
 </html>

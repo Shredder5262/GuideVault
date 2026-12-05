@@ -23116,3 +23116,23 @@ body.colorscape-active.detail-page-mode #detailMagazineScanHost input[type=check
 /* Hardware manual sections within the existing library grid. */
 .hardware-section-heading { grid-column: 1 / -1; margin: 16px 0 0; padding: 0 0 8px; border-bottom: 1px solid var(--line); font-size: 17px; }
 .hardware-section-heading small { font-size: 12px; opacity: .7; margin-left: 8px; }
+
+
+/* Library tools: explicit line returns in the Type column, without expanding table width. */
+.metadata-manager-table .metadata-kind-pill,
+.server-files-select-table .metadata-kind-pill,
+.server-files-conversion-table .conversion-type-pill {
+  display:inline-block;
+  max-width:100%;
+  box-sizing:border-box;
+  white-space:normal;
+  line-height:1.25;
+  text-align:center;
+  overflow-wrap:anywhere;
+  border-radius:8px;
+}
+.library-tools-kind-cell {white-space:normal;line-height:1.25;}
+#settingsFilesPanel .gv-convert-actions {align-items:center;}
+#settingsFilesPanel .gv-convert-cleanup {display:inline-flex;align-items:center;gap:7px;margin:0 6px 0 0;font-size:.84rem;color:#dfe9f8;cursor:pointer;white-space:normal;}
+#settingsFilesPanel .gv-convert-cleanup input {accent-color:#58a6ff;width:16px;height:16px;margin:0;flex:0 0 auto;}
+#settingsFilesPanel .gv-convert-cleanup:has(input:disabled) {opacity:.5;cursor:not-allowed;}
