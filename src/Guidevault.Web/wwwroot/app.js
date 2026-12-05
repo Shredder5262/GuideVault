@@ -42,7 +42,7 @@ const state = {
   statistics: { activeTab: 'stats', range: 'all' },
   profilePage: { activeTab: 'overview', range: 'all' },
   itemReviews: { cache: {}, loading: {} },
-  preferences: { useColorscape: false, colorscapeDetailPane: true, colorscapeManualMenus: false, colorscapeStrategyMenus: false, colorscapeMagazineMenus: false, colorscapeDossiers: false },
+  preferences: { useColorscape: false, colorscapeDetailPane: true, colorscapeManualMenus: false, colorscapeHardwareMenus: false, colorscapeStrategyMenus: false, colorscapeMagazineMenus: false, colorscapeDossiers: false },
   colorscape: { itemId: '', token: 0, menuToken: 0, dossierToken: 0, cache: {}, persistentLoaded: false, cacheSaveTimer: 0, imageSampleQueue: [], imageSampleQueued: false },
   coverResults: { cache: {}, loaded: false, saveTimer: 0, serverPrewarmToken: 0, browserPrewarmQueued: false },
   systemInfo: null,
@@ -275,6 +275,9 @@ const IGDB_PLATFORM_NAME_OVERRIDES = new Map([
   ['pc', 'Windows'],
   ['dos', 'MS-DOS'],
   ['ms dos', 'MS-DOS'],
+  ['microsoft ms dos', 'MS-DOS'],
+  ['microsoft msdos', 'MS-DOS'],
+  ['microsoft dos', 'MS-DOS'],
   ['msdos', 'MS-DOS'],
   ['pc dos', 'MS-DOS'],
   ['ibm pc dos', 'MS-DOS'],
@@ -2946,6 +2949,10 @@ async function saveAccountLoginFromSettings() {
     renderAccountProfile();
     syncTopUserMenu();
     setAccountEditMode(false, false);
+    usersSettingsRuntime().loaded = false;
+    usersSettingsRuntime().renderedHash = '';
+    if (state.usersSettings?.users) state.usersSettings.users = state.usersSettings.users.map(user => String(user.id || '') === String(data?.user?.userId || '') ? { ...user, username: data.user.username, email: data.user.email } : user);
+    scheduleUsersSettingsLoad(false, 0);
     setAccountStatus('Server login profile saved.', 'success');
   } catch (err) {
     setAccountStatus(err?.message || 'Unable to save the login profile.', 'error');
@@ -3007,7 +3014,7 @@ function defaultGuidevaultPreferences() {
   return {
     useColorscape: false,
     colorscapeDetailPane: true,
-    colorscapeManualMenus: false,
+    colorscapeManualMenus: false, colorscapeHardwareMenus: false,
     colorscapeStrategyMenus: false,
     colorscapeMagazineMenus: false,
     colorscapeDossiers: false
@@ -3029,6 +3036,7 @@ function normalizeGuidevaultPreferences(value = {}) {
     useColorscape: preferenceBool(value.useColorscape, defaults.useColorscape),
     colorscapeDetailPane: preferenceBool(value.colorscapeDetailPane, defaults.colorscapeDetailPane),
     colorscapeManualMenus: preferenceBool(value.colorscapeManualMenus, defaults.colorscapeManualMenus),
+    colorscapeHardwareMenus: preferenceBool(value.colorscapeHardwareMenus, defaults.colorscapeHardwareMenus),
     colorscapeStrategyMenus: preferenceBool(value.colorscapeStrategyMenus, defaults.colorscapeStrategyMenus),
     colorscapeMagazineMenus: preferenceBool(value.colorscapeMagazineMenus, defaults.colorscapeMagazineMenus),
     colorscapeDossiers: preferenceBool(value.colorscapeDossiers, defaults.colorscapeDossiers)
@@ -3065,6 +3073,7 @@ function renderPreferencesSettings() {
   [
     ['preferenceColorscapeDetailPane', 'colorscapeDetailPane'],
     ['preferenceColorscapeManualMenus', 'colorscapeManualMenus'],
+    ['preferenceColorscapeHardwareMenus', 'colorscapeHardwareMenus'],
     ['preferenceColorscapeStrategyMenus', 'colorscapeStrategyMenus'],
     ['preferenceColorscapeMagazineMenus', 'colorscapeMagazineMenus'],
     ['preferenceColorscapeDossiers', 'colorscapeDossiers']
@@ -3085,7 +3094,8 @@ function colorscapePreferenceLabel(key) {
   return ({
     useColorscape: 'Colorscape',
     colorscapeDetailPane: 'Details pane Colorscape',
-    colorscapeManualMenus: 'Manual menu container Colorscape',
+    colorscapeManualMenus: 'Game manual menu container Colorscape',
+    colorscapeHardwareMenus: 'Hardware manual menu container Colorscape',
     colorscapeStrategyMenus: 'Strategy guide menu container Colorscape',
     colorscapeMagazineMenus: 'Magazine menu container Colorscape',
     colorscapeDossiers: 'Game dossier container Colorscape'
@@ -3362,6 +3372,7 @@ async function applyColorscapeToDetail(item) {
 function colorscapeMenuPreferenceKeyForKind(kind) {
   const normalized = String(kind || '').trim();
   if (normalized === 'Manual') return 'colorscapeManualMenus';
+  if (normalized === 'Hardware Manual') return 'colorscapeHardwareMenus';
   if (normalized === 'Strategy Guide') return 'colorscapeStrategyMenus';
   if (normalized === 'Magazine') return 'colorscapeMagazineMenus';
   return '';
@@ -4222,12 +4233,12 @@ function renderOpdsSettings() {
 
 
 
-function setLaunchBoxCoverageStatus(message = '', tone = '') {
+function setLaunchBoxCoverageStatus(message = '', tone = '', suppressToast = false) {
   ['launchBoxCoverageStatus', 'launchBoxMatchReviewStatus'].forEach(id => {
     const el = $(id);
     if (el) { el.textContent = message || ''; el.dataset.tone = tone || ''; }
   });
-  if (message && tone === 'error') showGuidevaultMessageToast(message, 'error', { title: 'LaunchBox' });
+  if (!suppressToast && message && tone === 'error') showGuidevaultMessageToast(message, 'error', { title: 'LaunchBox' });
 }
 function launchBoxNumber(value) {
   const n = Number(value || 0);
@@ -4316,7 +4327,7 @@ function renderLaunchBoxPlatformCoverage(rows = []) {
       <td><span class="launchbox-coverage-pill ${Number(row.coveragePercent || 0) <= 0 ? 'empty' : ''}">${launchBoxPercent(row.coveragePercent)}</span></td>
     </tr>`).join('')}</tbody></table>`;
 }
-async function loadLaunchBoxCoverage(showStatus = false) {
+async function loadLaunchBoxCoverage(showStatus = false, suppressToast = false) {
   if (showStatus) setLaunchBoxCoverageStatus('Loading LaunchBox coverage...', 'info');
   try {
     const res = await fetch('/api/integrations/launchbox/status', { cache: 'no-store' });
@@ -4326,12 +4337,12 @@ async function loadLaunchBoxCoverage(showStatus = false) {
     renderLaunchBoxCoverage();
     refreshLaunchBoxCurrentPlatformCounts();
     if (showStatus) setLaunchBoxCoverageStatus('LaunchBox coverage loaded.', 'success');
-    await loadLaunchBoxReview(false);
+    await loadLaunchBoxReview(false, suppressToast);
   } catch (err) {
     console.error('Unable to load LaunchBox coverage', err);
     state.launchBox.status = { connectedSinceBoot: false };
     renderLaunchBoxConnectionIndicators();
-    setLaunchBoxCoverageStatus(`Unable to load LaunchBox coverage: ${err?.message || err}`, 'error');
+    setLaunchBoxCoverageStatus(`Unable to load LaunchBox coverage: ${err?.message || err}`, 'error', suppressToast);
   }
 }
 async function startLaunchBoxRematch() {
@@ -4358,7 +4369,7 @@ async function cancelLaunchBoxSync() {
     setLaunchBoxCoverageStatus(`Unable to cancel sync: ${err?.message || err}`, 'error');
   }
 }
-async function loadLaunchBoxReview(showStatus = false) {
+async function loadLaunchBoxReview(showStatus = false, suppressToast = false) {
   const status = $('launchBoxReviewStatus')?.value || state.launchBox.reviewStatus || 'needs-review';
   const q = $('launchBoxReviewSearch')?.value || state.launchBox.reviewSearch || '';
   state.launchBox.reviewStatus = status;
@@ -4376,7 +4387,7 @@ async function loadLaunchBoxReview(showStatus = false) {
     if (showStatus) setLaunchBoxCoverageStatus(`Loaded ${launchBoxNumber(data?.items?.length || 0)} of ${launchBoxNumber(data?.total || 0)} review row(s).`, 'success');
   } catch (err) {
     console.error('Unable to load LaunchBox review', err);
-    setLaunchBoxCoverageStatus(`Unable to load review rows: ${err?.message || err}`, 'error');
+    setLaunchBoxCoverageStatus(`Unable to load review rows: ${err?.message || err}`, 'error', suppressToast);
   }
 }
 function launchBoxManualMatchState() {
@@ -5177,9 +5188,16 @@ async function saveServerSettings(source = 'general') {
   }
 }
 
+function setConnectorTestStatus(id, provider, message, tone) {
+  const el = $(id);
+  if (el) { el.textContent = message || ''; el.dataset.tone = tone || ''; el.style.color = ''; el.classList.remove('is-empty', 'is-success'); }
+  if (tone === 'success' || tone === 'error') {
+    showGuidevaultMessageToast(tone === 'success' ? 'Connection successful' : 'Connection failed', tone, { title: provider });
+  }
+}
 async function testHomeAssistantConnection() {
   const payload = collectServerSettings();
-  setIntegrationsSettingsStatus('Saving and testing Home Assistant connection...', 'info');
+  setConnectorTestStatus('homeAssistantConnectionStatus', 'Home Assistant', 'Testing connection…', 'info');
   try {
     const saveRes = await fetch('/api/server/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
     if (!saveRes.ok) throw new Error(`Save failed: ${saveRes.status}`);
@@ -5189,11 +5207,11 @@ async function testHomeAssistantConnection() {
     let data = null;
     try { data = await res.json(); } catch {}
     if (!res.ok) throw new Error(data?.message || data?.error || `Test failed: ${res.status}`);
-    setIntegrationsSettingsStatus(data?.message || 'Home Assistant connection verified.', 'success');
+    setConnectorTestStatus('homeAssistantConnectionStatus', 'Home Assistant', data?.message || 'Connection successful.', 'success');
     scheduleHomeAssistantStatusPublish('connection_test', 'Guidevault connection test');
   } catch (err) {
     console.error('Home Assistant test failed', err);
-    setIntegrationsSettingsStatus(`Home Assistant test failed: ${err?.message || err}`, 'error');
+    setConnectorTestStatus('homeAssistantConnectionStatus', 'Home Assistant', `Connection failed: ${err?.message || err}`, 'error');
   }
 }
 
@@ -5516,15 +5534,16 @@ async function applyHomeAssistantCommand(command = {}) {
 
 async function testIgdbCredentials() {
   const payload = collectServerSettings();
-  const setIgdbStatus = $('integrationsSettingsStatus') ? setIntegrationsSettingsStatus : setServerSettingsStatus;
-  setIgdbStatus('Saving and testing IGDB credentials...', 'info');
+  const setIgdbStatus = (message, tone) => setConnectorTestStatus('integrationsSettingsStatus', 'IGDB', message, tone);
+  setIgdbStatus('Testing connection…', 'info');
   try {
     const saveRes = await fetch('/api/server/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
     if (!saveRes.ok) throw new Error(`Save failed: ${saveRes.status}`);
     state.serverSettings = normalizeServerSettings(await saveRes.json());
     renderServerSettings();
     const data = await metadataBatchFetchJson('/api/igdb/status');
-    setIgdbStatus(data?.message || 'IGDB credentials verified.', 'success');
+    if (data?.ok === false || data?.success === false) throw new Error(data?.message || data?.error || 'Credentials rejected.');
+    setIgdbStatus(data?.message || 'Connection successful.', 'success');
   } catch (err) {
     console.error('IGDB credential test failed', err);
     setIgdbStatus(`IGDB credential test failed: ${metadataBatchFriendlySourceError('igdb', err?.message || err)}`, 'error');
@@ -6028,6 +6047,14 @@ function systemEventIcon(category = '') {
   if (key.includes('api')) return '&#x1F5A7;';
   return '&#x25C8;';
 }
+let systemEventWindowObserver = null;
+function fitSystemEventWindow(host) {
+  const rows = [...host.querySelectorAll('.system-event-row')];
+  if (rows.length <= 10) { host.style.maxHeight = 'none'; return; }
+  if (!host.clientWidth || !rows[9].offsetHeight) return;
+  const height = rows[9].getBoundingClientRect().bottom - rows[0].getBoundingClientRect().top;
+  host.style.maxHeight = `${Math.ceil(height)}px`;
+}
 function renderSystemEvents() {
   const host = $('systemEventsList');
   if (!host) return;
@@ -6051,6 +6078,12 @@ function renderSystemEvents() {
       </div>
     </article>`;
   }).join('') : '<article class="settings-card"><p class="sub">No system events have been recorded yet.</p></article>';
+  systemEventWindowObserver?.disconnect();
+  if (typeof ResizeObserver === 'function') {
+    systemEventWindowObserver = new ResizeObserver(() => fitSystemEventWindow(host));
+    [...host.querySelectorAll('.system-event-row')].slice(0, 10).forEach(row => systemEventWindowObserver.observe(row));
+  }
+  requestAnimationFrame(() => fitSystemEventWindow(host));
 }
 function usersSettingsRuntime() {
   if (!state.usersSettingsRuntime) state.usersSettingsRuntime = { loaded: false, loading: false, requestId: 0, loadTimer: 0, renderedHash: '' };
@@ -6089,6 +6122,7 @@ function openUsersSettingsPanel() {
   const hasCachedData = runtime.loaded || !!((state.usersSettings?.users || []).length || (state.usersSettings?.libraries || []).length || (state.usersSettings?.permissions || []).length);
   if (hasCachedData) {
     renderUsersSettings({ allowSkip: true });
+    if (!runtime.loaded) scheduleUsersSettingsLoad(false, 0);
     return;
   }
   renderUsersLoadingState();
@@ -6130,7 +6164,7 @@ async function loadUsersSettings(showStatus = false) {
   }
 }
 function libraryNameForInvite(lib, index = 0) {
-  return String(lib?.name || lib?.Name || lib?.libraryPath || lib?.LibraryPath || lib?.path || lib?.Path || `Library ${index + 1}`).trim();
+  return String((typeof lib === 'string' ? lib : '') || lib?.name || lib?.Name || lib?.libraryPath || lib?.LibraryPath || lib?.path || lib?.Path || `Library ${index + 1}`).trim();
 }
 function renderUsersSettings(options = {}) {
   const data = state.usersSettings || { users: [], libraries: [], permissions: [] };
@@ -6139,7 +6173,7 @@ function renderUsersSettings(options = {}) {
   const libraries = data.libraries?.length ? data.libraries : (state.libraries || []);
   const permissions = data.permissions?.length ? data.permissions : ['Login', 'Bookmark', 'Download', 'Read Only'];
   const renderHash = JSON.stringify({
-    users: users.map(user => [user.email, user.displayName, user.role, user.status, user.ageRatingRestriction, user.libraries, user.permissions]),
+    users: users.map(user => [user.email, user.username, user.displayName, user.role, user.status, user.ageRatingRestriction, user.libraries, user.permissions]),
     libraries,
     permissions
   });
@@ -6163,12 +6197,12 @@ function renderUsersSettings(options = {}) {
   if (usersHost) {
     delete usersHost.dataset.loadingRendered;
     usersHost.innerHTML = users.map(user => {
-      const initials = String(user.displayName || user.email || 'GV').trim().split(/\s+/).slice(0,2).map(x => x[0] || '').join('').toUpperCase() || 'GV';
+      const initials = String(user.username || user.displayName || user.email || 'GV').trim().split(/\s+/).slice(0,2).map(x => x[0] || '').join('').toUpperCase() || 'GV';
       const userLibraries = (user.libraries || []).join(', ') || 'No library access';
       const userPermissions = (user.permissions || []).join(', ') || 'No permissions';
       return `<article class="settings-card user-card refined-user-card">
         <div class="user-avatar-badge">${escapeHtml(initials)}</div>
-        <div class="user-card-main"><h3>${escapeHtml(user.displayName || user.email || 'Invited user')}</h3><p class="sub">${escapeHtml(user.email || '')}</p><div class="user-chip-list left"><span>${escapeHtml(user.role || 'Reader')}</span><span>${escapeHtml(user.status || 'Invited')}</span><span>${escapeHtml(user.ageRatingRestriction || 'No Restriction')}</span></div></div>
+        <div class="user-card-main"><h3>${escapeHtml(user.username || user.displayName || user.email || 'Invited user')}</h3><p class="sub">${escapeHtml(user.email || '')}</p><div class="user-chip-list left"><span>${escapeHtml(user.role || 'Reader')}</span><span>${escapeHtml(user.status || 'Invited')}</span><span>${escapeHtml(user.ageRatingRestriction || 'No Restriction')}</span></div></div>
         <div class="user-access-summary"><strong>Libraries</strong><span>${escapeHtml(userLibraries)}</span><strong>Permissions</strong><span>${escapeHtml(userPermissions)}</span></div>
       </article>`;
     }).join('') || '<article class="settings-card"><p class="sub">No invited users yet.</p></article>';
@@ -26236,6 +26270,7 @@ if ($('preferenceUseColorscape')) $('preferenceUseColorscape').addEventListener(
 [
   ['preferenceColorscapeDetailPane', 'colorscapeDetailPane'],
   ['preferenceColorscapeManualMenus', 'colorscapeManualMenus'],
+    ['preferenceColorscapeHardwareMenus', 'colorscapeHardwareMenus'],
   ['preferenceColorscapeStrategyMenus', 'colorscapeStrategyMenus'],
   ['preferenceColorscapeMagazineMenus', 'colorscapeMagazineMenus'],
   ['preferenceColorscapeDossiers', 'colorscapeDossiers']
@@ -28347,6 +28382,7 @@ function launchBoxControlledMessage(id, text, ok = false) {
   if (!el) return;
   el.textContent = text || '';
   el.style.color = ok ? 'var(--success, #53c388)' : '';
+  el.dataset.tone = ok ? 'success' : '';
   el.classList.toggle('is-empty', !text);
   el.classList.toggle('is-success', !!(text && ok));
 }
@@ -28386,12 +28422,14 @@ async function testLaunchBoxSource(showStatus = true) {
     const select = $('launchBoxCatalogPlatform');
     if (select) select.innerHTML = '<option value="">Select platform XML</option>' +
       (result.platforms || []).map(p => `<option value="${escapeForAttribute(p)}">${escapeHtml(p)}</option>`).join('');
-    if (showStatus) launchBoxControlledMessage('launchBoxSourceStatus',
-      `Read-only connection verified: ${(result.platforms || []).length} platform XML files.`, true);
+    if (showStatus) setConnectorTestStatus('launchBoxSourceStatus', 'LaunchBox', `Read-only connection verified: ${(result.platforms || []).length} platform XML files.`, 'success');
     // GUIDEVAULT_LAUNCHBOX_DIRECT_SOURCE_BADGE_REFRESH_V1
     // The status badge is based on /status, not /source/test, so refresh it after a successful test.
-    await loadLaunchBoxCoverage(false);
-  } catch (err) { launchBoxControlledMessage('launchBoxSourceStatus', err.message); }
+    await loadLaunchBoxCoverage(false, true);
+  } catch (err) {
+    if (showStatus) setConnectorTestStatus('launchBoxSourceStatus', 'LaunchBox', `Connection failed: ${err?.message || err}`, 'error');
+    else launchBoxControlledMessage('launchBoxSourceStatus', err.message);
+  }
 }
 async function previewLaunchBoxCatalog() {
   invalidateLaunchBoxXmlPreview();
@@ -28409,7 +28447,7 @@ async function previewLaunchBoxCatalog() {
       `${Number(result.additions || 0).toLocaleString()} additions · ` +
       `${Number(result.removals || 0).toLocaleString()} removals` +
       (result.possibleChangedIds ? ` · <strong>${Number(result.possibleChangedIds)} possible changed IDs</strong>` : '') +
-      `</div><p class="sub">${escapeHtml(result.warning || '')}</p>`;
+      `</div>${result.warning && result.warning !== 'No document associations will be created. Check counts and changes before importing.' ? `<p class="sub">${escapeHtml(result.warning)}</p>` : ''}`;
     if ($('launchBoxImportCatalog')) $('launchBoxImportCatalog').disabled = !!result.possibleChangedIds;
     launchBoxControlledMessage('launchBoxSourceStatus', result.possibleChangedIds
       ? 'Possible game-ID changes detected. Import is blocked until investigated.'
@@ -29140,3 +29178,5 @@ async function runLaunchBoxStrategyScan(page = 1) {
     launchBoxControlledMessage('launchBoxControlledScanStatus',`${magazine ? 'Magazine' : 'Strategy guide'} review loaded. No decisions changed by scanning.`,true);
   }catch(err){if(requestId===launchBoxManualScanRequestId)launchBoxControlledMessage('launchBoxControlledScanStatus',err.message);}
 }
+
+// GUIDEVAULT_SETTINGS_POLISH_V1

@@ -659,11 +659,18 @@ body.colorscape-active #detailMagazineScanHost .gv-verify-evidence{background:rg
                   <div class="colorscape-menu-toggle-grid">
                     <div class="preference-toggle-row preference-toggle-row-child">
                       <div>
-                        <h3>Manuals</h3>
-                        <p class="sub">Tint manual platform tiles only.</p>
+                        <h3>Game Manuals</h3>
+                        <p class="sub">Tint game manual platform tiles only.</p>
                       </div>
                       <label class="gv-toggle" for="preferenceColorscapeManualMenus">
                         <input id="preferenceColorscapeManualMenus" type="checkbox" />
+                        <span class="gv-toggle-track"><span class="gv-toggle-thumb"></span></span>
+                      </label>
+                    </div>
+                    <div class="preference-toggle-row preference-toggle-row-child">
+                      <div><h3>Hardware Manuals</h3><p class="sub">Tint hardware manual platform tiles only.</p></div>
+                      <label class="gv-toggle" for="preferenceColorscapeHardwareMenus">
+                        <input id="preferenceColorscapeHardwareMenus" type="checkbox" />
                         <span class="gv-toggle-track"><span class="gv-toggle-thumb"></span></span>
                       </label>
                     </div>
@@ -787,7 +794,7 @@ body.colorscape-active #detailMagazineScanHost .gv-verify-evidence{background:rg
               <article class="settings-card reading-profile-card reading-profile-list-card">
                 <h3>Available Presets</h3>
                 <p class="sub">The default preset is used when an entry has no series/category or entry assignment.</p>
-                <div id="readingProfilePresetList" class="reading-profile-preset-list"></div>
+                <div id="readingProfilePresetList" class="reading-profile-preset-list" tabindex="0" role="region" aria-label="Available reading presets"></div>
               </article>
             </div>
             <article class="settings-card reading-profile-backgrounds-card">
@@ -813,10 +820,7 @@ body.colorscape-active #detailMagazineScanHost .gv-verify-evidence{background:rg
               <div id="readerBackgroundUploadedList" class="reader-background-uploaded-list" aria-live="polite"></div>
             </article>
 
-            <article class="settings-card reading-profile-effective-card">
-              <h3>Assignment Precedence</h3>
-              <p class="sub">Series/category assignment wins first. Entry assignment is used second. The global default preset is used last.</p>
-            </article>
+
           </section>
 
           <section id="settingsCustomizePanel" class="settings-section-panel hidden customize-panel">
@@ -1796,6 +1800,7 @@ body.colorscape-active #detailMagazineScanHost .gv-verify-evidence{background:rg
                   <button id="homeAssistantTestConnection" class="ghost blue-gradient-action" type="button">Test Home Assistant</button>
                   <button id="homeAssistantCopyCommandToken" class="ghost" type="button">Copy Command Token</button>
                 </div>
+                <p id="homeAssistantConnectionStatus" class="sub account-status connector-test-status" aria-live="polite"></p>
                 <details class="integration-endpoint-details">
                   <summary>Command endpoint and supported actions</summary>
                   <div class="integration-endpoint-copy"><strong>POST /api/home-assistant/command</strong><span>Use Authorization: Bearer &lt;GuideVault Command Token&gt;. Actions include open, open_manual, open_strategy_guide, open_magazine, next_page, previous_page, set_page, zoom_in, zoom_out, set_zoom, set_display_mode, close_reader, and toggle_overlay.</span></div>
@@ -1857,7 +1862,7 @@ body.colorscape-active #detailMagazineScanHost .gv-verify-evidence{background:rg
                       <div>
                         <div class="settings-page-kicker">SOURCE PATH</div>
                         <h3>LaunchBox Root</h3>
-                        <p class="sub">Enter the LaunchBox root path as seen by the GuideVault server or container.</p>
+                        
                       </div>
                     </div>
                     <label for="launchBoxSourceRoot">LaunchBox root path (visible inside the GuideVault server/container)</label>
@@ -1877,7 +1882,7 @@ body.colorscape-active #detailMagazineScanHost .gv-verify-evidence{background:rg
                       <div>
                         <div class="settings-page-kicker">PLATFORM IMPORT</div>
                         <h3>Import One Platform XML</h3>
-                        <p class="sub">Review one platform at a time before importing it into the GuideVault catalog.</p>
+                        
                       </div>
                     </div>
                     <label for="launchBoxCatalogPlatform">Platform XML to synchronize</label>
@@ -2252,7 +2257,7 @@ body.colorscape-active #detailMagazineScanHost .gv-verify-evidence{background:rg
               <div><span>Last Captured</span><strong id="systemEventsLast">&#x2014;</strong></div>
               <div><span>Source</span><strong>Server Event Log</strong></div>
             </div>
-            <div id="systemEventsList" class="system-events-list"></div>
+            <div id="systemEventsList" class="system-events-list" tabindex="0" role="region" aria-label="Recent system events"></div>
             <p id="systemEventsStatus" class="sub account-status" aria-live="polite"></p>
           </section>
 
@@ -3823,3 +3828,5 @@ body.colorscape-active #detailMagazineScanHost .gv-verify-evidence{background:rg
   <script src="/app.js?v=hardware-tools-cleanup-v1"></script>
 </body>
 </html>
+
+<!-- GUIDEVAULT_SETTINGS_POLISH_V1 -->

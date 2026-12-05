@@ -466,6 +466,7 @@ public static class GuidevaultLaunchBoxControlledManualScanner
             "master system" or "sega master system" => "sega master system",
             "xbox" or "microsoft xbox" => "microsoft xbox",
             "xbox 360" or "microsoft xbox 360" => "microsoft xbox 360",
+            "dos" or "ms dos" or "msdos" or "microsoft ms dos" or "microsoft msdos" or "microsoft dos" => "ms dos",
             "multi platform" or "multiplatform" or "mixed" or "unknown" or "unsorted" or "manuals" or "manual" or "nintendo" or "sega" or "sony" or "console" or "all platforms" => "",
             _ => text
         };
@@ -484,3 +485,5 @@ public static class GuidevaultLaunchBoxControlledManualScanner
         return Regex.Replace(text, @"\s+", " ").Trim();
     }
 }
+
+// GUIDEVAULT_SETTINGS_POLISH_V1

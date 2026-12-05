@@ -10491,6 +10491,12 @@ public static class GuidevaultLaunchBoxMatcher
         ["windows"] = "windows",
         ["dos"] = "dos",
         ["ms-dos"] = "dos",
+        ["ms dos"] = "dos",
+        ["msdos"] = "dos",
+        ["microsoft ms-dos"] = "dos",
+        ["microsoft ms dos"] = "dos",
+        ["microsoft msdos"] = "dos",
+        ["microsoft dos"] = "dos",
         ["arcade"] = "arcade",
         ["mame"] = "arcade",
         ["atari 2600"] = "atari 2600",
@@ -22197,6 +22203,7 @@ static class IgdbGameMetadataClient
             "pc" => "Windows",
             "dos" => "MS-DOS",
             "ms dos" => "MS-DOS",
+            "microsoft ms dos" or "microsoft msdos" or "microsoft dos" => "MS-DOS",
             "msdos" => "MS-DOS",
             "pc dos" => "MS-DOS",
             "ibm pc dos" => "MS-DOS",
@@ -22990,3 +22997,5 @@ static class GuidevaultBuildInfo
 {
     public const string Version = "1.3.2";
 }
+
+// GUIDEVAULT_SETTINGS_POLISH_V1
