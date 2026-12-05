@@ -1761,7 +1761,7 @@ body.colorscape-active #detailMagazineScanHost .gv-verify-evidence{background:rg
                 <summary class="integration-card-head integration-accordion-toggle">
                   <span class="integration-source-icon integration-source-icon-image"><img src="assets/integrations/open-library.png" alt="" /></span>
                   <div class="integration-accordion-title"><h2>Open Library</h2><p class="sub">Book-style metadata lookup for guides and ISBN-based records.</p></div>
-                <span class="integration-accordion-chevron" aria-hidden="true">&#x203A;</span></summary>
+                <span class="integration-accordion-chevron" aria-hidden="true"><svg class="integration-chevron-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" focusable="false"><path d="M8.5 5 L15.5 12 L8.5 19" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg></span></summary>
                 <div class="integration-accordion-body">
                   <p class="integration-readonly-note">Available by default. No API credentials or connection settings are required.</p>
                 <div class="integration-chip-row"><span>Enabled by default</span><span>No API key</span><span>Books / ISBNs</span></div>
@@ -1775,7 +1775,7 @@ body.colorscape-active #detailMagazineScanHost .gv-verify-evidence{background:rg
                   <div class="integration-accordion-title">
                     <h2>Home Assistant</h2><p class="sub">Reader state, sensors, events, and remote commands.</p>
                   </div>
-                <span class="integration-accordion-chevron" aria-hidden="true">&#x203A;</span></summary>
+                <span class="integration-accordion-chevron" aria-hidden="true"><svg class="integration-chevron-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" focusable="false"><path d="M8.5 5 L15.5 12 L8.5 19" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg></span></summary>
                 <div class="integration-accordion-body">
                 <div class="preference-toggle-row preference-toggle-row-master">
                   <div><strong>Enable Home Assistant Connector</strong><span>Turn on state publishing and command endpoints.</span></div>
@@ -1815,7 +1815,7 @@ body.colorscape-active #detailMagazineScanHost .gv-verify-evidence{background:rg
                     <h2>IGDB</h2>
                     <p class="sub">Expanded game metadata lookup using Twitch Developer app credentials.</p>
                   </div>
-                <span class="integration-accordion-chevron" aria-hidden="true">&#x203A;</span></summary>
+                <span class="integration-accordion-chevron" aria-hidden="true"><svg class="integration-chevron-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" focusable="false"><path d="M8.5 5 L15.5 12 L8.5 19" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg></span></summary>
                 <div class="integration-accordion-body">
                   <p class="field-help metadata-source-note">Guidevault uses server-to-server client credentials; the OAuth redirect URL is not used.</p>
                 <div class="server-settings-grid server-metadata-source-grid integrations-credential-grid">
@@ -1853,7 +1853,7 @@ body.colorscape-active #detailMagazineScanHost .gv-verify-evidence{background:rg
                     <h2>LaunchBox</h2><p class="sub">Read-only game catalog, platform imports, and literature coverage.</p>
                     <p class="sub launchbox-connection-line"><span id="launchBoxConnectionBadge" class="launchbox-connection-badge disconnected">Disconnected</span><span id="launchBoxConnectionText">No successful LaunchBox connection since this server boot.</span></p>
                   </div>
-                <span class="integration-accordion-chevron" aria-hidden="true">&#x203A;</span></summary>
+                <span class="integration-accordion-chevron" aria-hidden="true"><svg class="integration-chevron-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" focusable="false"><path d="M8.5 5 L15.5 12 L8.5 19" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg></span></summary>
                 <div class="integration-accordion-body">
                 <div class="integration-chip-row"><span>Read-only XML</span><span>Path-independent IDs</span><span>Per-platform import</span><span>Dry-run review</span></div>
                 <div class="launchbox-controlled-source launchbox-connector-layout">
@@ -2242,16 +2242,15 @@ body.colorscape-active #detailMagazineScanHost .gv-verify-evidence{background:rg
             </div>
             <article class="settings-card events-logging-card">
               <div class="events-logging-copy">
-                <h2>Logging Level</h2>
+                <label for="serverLoggingLevel" class="events-logging-label">Logging Level</label>
                 <p class="sub">Adjust how much detail GuideVault writes to the system event log.</p>
               </div>
-              <label for="serverLoggingLevel">Logging Level<select id="serverLoggingLevel">
+              <select id="serverLoggingLevel">
                 <option>Trace</option><option>Debug</option><option>Information</option><option>Warning</option><option>Error</option><option>Critical</option><option>None</option>
-              </select><span class="field-help">Information is a good normal default. Debug and Trace are useful for troubleshooting.</span></label>
+              </select>
               <button id="eventsSaveLoggingLevel" class="primary" type="button">Save Logging Level</button>
               <p id="eventsLoggingStatus" class="sub account-status" aria-live="polite"></p>
             </article>
-            <p class="sub events-page-intro">Review the last 100 Guidevault system events, including reader opens, metadata changes, connections, and server actions.</p>
             <div class="settings-card events-summary-card">
               <div><span>Recent Events</span><strong id="systemEventsCount">0</strong></div>
               <div><span>Last Captured</span><strong id="systemEventsLast">&#x2014;</strong></div>

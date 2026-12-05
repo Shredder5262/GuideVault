@@ -23328,3 +23328,95 @@ body.colorscape-active.detail-page-mode #detailMagazineScanHost input[type=check
 #settingsReadingProfilesPanel .reader-background-empty {grid-column:1/-1;}
 
 @media(max-width:900px){#settingsUsersPanel .users-layout-grid,#settingsUsersPanel .users-identity-grid,#settingsUsersPanel .refined-permission-grid{grid-template-columns:1fr!important;}#settingsUsersPanel .refined-user-card{grid-template-columns:48px minmax(0,1fr)!important;}#settingsUsersPanel .user-access-summary{grid-column:1/-1;}}
+
+/* GUIDEVAULT_INTEGRATION_EVENTS_POLISH_V1 */
+/* Center the actual icon within the button; rotate only the icon when open. */
+#settingsIntegrationsPanel details.integration-accordion > summary.integration-accordion-toggle {
+  align-items: center !important;
+}
+#settingsIntegrationsPanel details.integration-accordion > summary.integration-accordion-toggle > .integration-accordion-chevron,
+#settingsIntegrationsPanel details.integration-accordion[open] > summary.integration-accordion-toggle > .integration-accordion-chevron {
+  position: relative !important;
+  display: grid !important;
+  place-items: center !important;
+  align-self: center !important;
+  box-sizing: border-box !important;
+  width: 28px !important;
+  height: 28px !important;
+  flex: 0 0 28px !important;
+  padding: 0 !important;
+  margin: 0 0 0 auto !important;
+  transform: none !important;
+  line-height: 0 !important;
+  font-size: 0 !important;
+}
+#settingsIntegrationsPanel details.integration-accordion > summary.integration-accordion-toggle > .integration-accordion-chevron::before,
+#settingsIntegrationsPanel details.integration-accordion > summary.integration-accordion-toggle > .integration-accordion-chevron::after {
+  content: none !important;
+  display: none !important;
+}
+#settingsIntegrationsPanel .integration-accordion-chevron > .integration-chevron-icon {
+  display: block !important;
+  width: 15px !important;
+  height: 15px !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  transform: rotate(0deg);
+  transform-origin: center;
+  transition: transform .16s ease;
+}
+#settingsIntegrationsPanel details.integration-accordion[open] > summary .integration-chevron-icon {
+  transform: rotate(90deg);
+}
+@media (prefers-reduced-motion: reduce) {
+  #settingsIntegrationsPanel .integration-accordion-chevron > .integration-chevron-icon { transition: none; }
+}
+/* Compact logging toolbar, leaving the existing event list untouched. */
+#settingsEventsPanel .events-logging-card {
+  display: grid !important;
+  grid-template-columns: minmax(0, 1fr) minmax(150px, 260px) max-content !important;
+  align-items: center !important;
+  gap: 8px 14px !important;
+  padding: 12px 18px !important;
+  min-height: 0 !important;
+  height: auto !important;
+  margin: 10px 0 12px !important;
+  box-sizing: border-box;
+}
+#settingsEventsPanel .events-logging-copy { min-width: 0; }
+#settingsEventsPanel .events-logging-copy .events-logging-label {
+  display: block !important;
+  font-size: 17px !important;
+  line-height: 1.25 !important;
+  margin: 0 !important;
+  color: #eef6ff;
+}
+#settingsEventsPanel .events-logging-copy .sub {
+  margin: 3px 0 0 !important;
+  line-height: 1.35;
+}
+#settingsEventsPanel .events-logging-card > #serverLoggingLevel,
+#settingsEventsPanel .events-logging-card > #eventsSaveLoggingLevel {
+  align-self: center !important;
+  box-sizing: border-box !important;
+  min-height: 38px !important;
+  height: 38px !important;
+  margin: 0 !important;
+}
+#settingsEventsPanel .events-logging-card > #serverLoggingLevel { width: 100%; min-width: 0; }
+#settingsEventsPanel .events-logging-card > #eventsSaveLoggingLevel { white-space: nowrap; }
+#settingsEventsPanel .events-logging-card > #eventsLoggingStatus {
+  grid-column: 1 / -1;
+  min-height: 0 !important;
+  margin: 0 !important;
+  padding: 0 !important;
+}
+#settingsEventsPanel .events-logging-card > #eventsLoggingStatus:empty { display: none !important; }
+@media (max-width: 760px) {
+  #settingsEventsPanel .events-logging-card { grid-template-columns: minmax(0,1fr) max-content !important; }
+  #settingsEventsPanel .events-logging-copy { grid-column: 1 / -1; }
+}
+@media (max-width: 480px) {
+  #settingsEventsPanel .events-logging-card { grid-template-columns: minmax(0,1fr) !important; }
+  #settingsEventsPanel .events-logging-card > #eventsSaveLoggingLevel { width: 100%; }
+}
