@@ -3,7 +3,7 @@
 FROM mcr.microsoft.com/dotnet/sdk:8.0 AS build
 WORKDIR /src
 
-COPY . .
+COPY src/Guidevault.Web/ ./src/Guidevault.Web/
 RUN dotnet restore "src/Guidevault.Web/Guidevault.Web.csproj"
 RUN --mount=type=secret,id=sixlabors_license_b64,required=true \
     base64 -d /run/secrets/sixlabors_license_b64 > /tmp/sixlabors.lic && \

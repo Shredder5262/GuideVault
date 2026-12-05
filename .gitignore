@@ -92,3 +92,28 @@ cache/
 # Generated Python bytecode (including the local vision subsystem)
 **/__pycache__/
 *.py[cod]
+
+# Release privacy guards
+**/__pycache__/
+**/*.pyc
+**/*.pyo
+**/*.db
+**/*.db-shm
+**/*.db-wal
+**/*.sqlite*
+**/cache/
+**/.env
+**/.env.*
+**/data/
+**/guidevault-data/
+**/library/
+**/Update/
+**/update/
+**/.guidevault-patch-backups/
+**/publish-test/
+**/*.pfx
+**/*.key
+**/*.pem
+**/*.cbz
+**/*.cbr
+**/*.pdf

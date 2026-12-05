@@ -1,18 +1,6 @@
 name: Publish Docker image
 
 on:
-  workflow_dispatch:
-    inputs:
-      version:
-        description: "Docker version tag, for example 1.1.0"
-        required: true
-        type: string
-      publish_latest:
-        description: "Also publish the latest tag"
-        required: true
-        default: true
-        type: boolean
-
   push:
     tags:
       - "v*.*.*"
@@ -33,6 +21,17 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Verify release version
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          [[ "$GITHUB_REF" == refs/tags/v* ]]
+          [[ "$version" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]]
+          grep -Fq "const string GuidevaultVersion = \"$version\";" src/Guidevault.Web/Program.cs
+          grep -Fq "<Version>$version</Version>" src/Guidevault.Web/Guidevault.Web.csproj
+          grep -Fq "const GUIDEVAULT_APP_VERSION = '$version';" src/Guidevault.Web/wwwroot/app.js
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
@@ -50,12 +49,12 @@ jobs:
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             VERSION="${GITHUB_REF_NAME#v}"
           else
-            VERSION="${{ inputs.version }}"
+            exit 1
           fi
 
           TAGS="${IMAGE_NAME}:${VERSION},${IMAGE_NAME}:v${VERSION}"
 
-          if [[ "${{ github.event_name }}" == "push" || "${{ inputs.publish_latest }}" == "true" ]]; then
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             TAGS="${TAGS},${IMAGE_NAME}:latest"
           fi
 
