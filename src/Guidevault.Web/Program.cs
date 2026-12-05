@@ -18058,7 +18058,7 @@ public static class MetadataInferer
         AddIf("Android", @"\b(android)\b");
         AddIf("Apple Mac OS", @"\b(mac os|macos|os x)\b");
         AddIf("Linux", @"\b(linux)\b");
-        AddIf("MS-DOS", @"\b(ms[-\s]?dos|dos)\b");
+        AddIf("Microsoft MS-DOS", @"\b(ms[-\s]?dos|dos)\b");
         AddIf("Windows", @"\b(pc|windows|microsoft windows)\b");
 
         return matches.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
@@ -22201,12 +22201,12 @@ static class IgdbGameMetadataClient
             "microsoft windows" => "Windows",
             "windows pc" => "Windows",
             "pc" => "Windows",
-            "dos" => "MS-DOS",
-            "ms dos" => "MS-DOS",
-            "microsoft ms dos" or "microsoft msdos" or "microsoft dos" => "MS-DOS",
-            "msdos" => "MS-DOS",
-            "pc dos" => "MS-DOS",
-            "ibm pc dos" => "MS-DOS",
+            "dos" => "Microsoft MS-DOS",
+            "ms dos" => "Microsoft MS-DOS",
+            "microsoft ms dos" or "microsoft msdos" or "microsoft dos" => "Microsoft MS-DOS",
+            "msdos" => "Microsoft MS-DOS",
+            "pc dos" => "Microsoft MS-DOS",
+            "ibm pc dos" => "Microsoft MS-DOS",
             "playstation 5" => "Sony Playstation 5",
             "sony playstation 5" => "Sony Playstation 5",
             "ps5" => "Sony Playstation 5",

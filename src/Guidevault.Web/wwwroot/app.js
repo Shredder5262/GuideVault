@@ -273,14 +273,14 @@ const IGDB_PLATFORM_NAME_OVERRIDES = new Map([
   ['microsoft windows', 'Windows'],
   ['windows pc', 'Windows'],
   ['pc', 'Windows'],
-  ['dos', 'MS-DOS'],
-  ['ms dos', 'MS-DOS'],
-  ['microsoft ms dos', 'MS-DOS'],
-  ['microsoft msdos', 'MS-DOS'],
-  ['microsoft dos', 'MS-DOS'],
-  ['msdos', 'MS-DOS'],
-  ['pc dos', 'MS-DOS'],
-  ['ibm pc dos', 'MS-DOS'],
+  ['dos', 'Microsoft MS-DOS'],
+  ['ms dos', 'Microsoft MS-DOS'],
+  ['microsoft ms dos', 'Microsoft MS-DOS'],
+  ['microsoft msdos', 'Microsoft MS-DOS'],
+  ['microsoft dos', 'Microsoft MS-DOS'],
+  ['msdos', 'Microsoft MS-DOS'],
+  ['pc dos', 'Microsoft MS-DOS'],
+  ['ibm pc dos', 'Microsoft MS-DOS'],
   ['playstation 5', 'Sony Playstation 5'],
   ['sony playstation 5', 'Sony Playstation 5'],
   ['ps5', 'Sony Playstation 5'],
@@ -314,6 +314,20 @@ function platformNormalizationKey(value = '') {
     .trim()
     .replace(/\s+/g, ' ');
 }
+// Canonicalize DOS only here, without changing unrelated manually entered names.
+function canonicalDosPlatform(value) {
+  return IGDB_PLATFORM_NAME_OVERRIDES.get(platformNormalizationKey(value)) === 'Microsoft MS-DOS'
+    ? 'Microsoft MS-DOS' : value;
+}
+function canonicalDosPlatformList(values) {
+  let seenDos = false;
+  return values.map(canonicalDosPlatform).filter(value => {
+    if (value !== 'Microsoft MS-DOS') return true;
+    if (seenDos) return false;
+    seenDos = true;
+    return true;
+  });
+}
 function normalizeGuidevaultPlatformName(value = '') {
   const raw = String(value || '').trim();
   if (!raw) return '';
@@ -336,18 +350,18 @@ const categoryOf = item => item?._gvComputed?.category || rawCategoryOf(item);
 const associatedPlatformsOf = item => item?._gvComputed?.associatedPlatforms || normalizeGuidevaultPlatformList(item?.associatedPlatforms || []);
 const platformListText = item => item?._gvComputed?.platformListText || associatedPlatformsOf(item).join(', ');
 function platformNamesEqual(a, b) {
-  return String(a || '').trim().localeCompare(String(b || '').trim(), undefined, { sensitivity: 'accent' }) === 0;
+  return String(canonicalDosPlatform(a) || '').trim().localeCompare(String(canonicalDosPlatform(b) || '').trim(), undefined, { sensitivity: 'accent' }) === 0;
 }
 function hasMultipleAssociatedPlatforms(itemOrPlatforms) {
   const platforms = Array.isArray(itemOrPlatforms) ? itemOrPlatforms : associatedPlatformsOf(itemOrPlatforms);
   const unique = [];
-  (platforms || []).forEach(platform => pushUniquePlatformBucket(unique, platform));
+  (platforms || []).forEach(platform => pushUniquePlatformBucket(unique, canonicalDosPlatform(platform)));
   return unique.length > 1;
 }
 function preferredPlatformOf(item) {
   if (item?.kind === 'Magazine') return '';
   if (item?.kind === 'Strategy Guide' && hasMultipleAssociatedPlatforms(item)) return MULTI_PLATFORM_LABEL;
-  return item?.category || item?.system || item?.primarySystem || '';
+  return canonicalDosPlatform(item?.category || item?.system || item?.primarySystem || '');
 }
 function activeLibraryPlatformForItem(item) {
   if (!item || !state.categoryFilter) return '';
@@ -405,6 +419,7 @@ function platformInitials(name) {
     'Sega Genesis': 'GEN',
     'Sega Dreamcast': 'DC',
     'MS-DOS': 'DOS',
+    'Microsoft MS-DOS': 'DOS',
     'Xbox': 'XB',
     'Xbox 360': '360',
     'Xbox One': 'X1'
@@ -452,7 +467,7 @@ function libraryCategoryKeysForItem(item) {
     pushUniquePlatformBucket(values, item.magazineTitle || item.series || '');
     return values.length ? values : ['Unsorted Magazines'];
   }
-  const preferred = item.category || item.system || item.primarySystem || '';
+  const preferred = canonicalDosPlatform(item.category || item.system || item.primarySystem || '');
   if (item.kind === 'Strategy Guide') {
     associatedPlatformsOf(item).forEach(platform => pushUniquePlatformBucket(values, platform));
     if (!values.length) pushUniquePlatformBucket(values, preferred);
@@ -475,7 +490,7 @@ function itemMatchesCategoryFilter(item, categoryFilter = state.categoryFilter) 
   if (filterKind === 'Publisher') return String(item?.publisher || 'Unsorted Publisher').trim().localeCompare(category, undefined, { sensitivity: 'accent' }) === 0;
   if (filterKind === 'Decade') return decadeLabelForItem(item).localeCompare(category, undefined, { sensitivity: 'accent' }) === 0;
   if (filterKind && filterKind !== 'Any' && item?.kind !== filterKind) return false;
-  return libraryCategoryKeysForItem(item).some(value => value.localeCompare(category, undefined, { sensitivity: 'accent' }) === 0);
+  return libraryCategoryKeysForItem(item).some(value => item.kind === 'Magazine' ? value.localeCompare(category, undefined, { sensitivity: 'accent' }) === 0 : platformNamesEqual(value, category));
 }
 function decadeLabelForItem(item) {
   const year = Number.parseInt(String(item?.year || item?.coverDate || item?.releaseDate || '').match(/\d{4}/)?.[0] || '', 10);
@@ -8293,7 +8308,7 @@ function platformIconUrl(name) {
     iconKey(raw.replace(/\bplaystation\s*5\b/i, 'Sony Playstation 5')),
     iconKey(raw.replace(/\bplaystation\s*portable\b/i, 'Sony PSP')),
     iconKey(raw.replace(/^xbox$/i, 'Microsoft Xbox')),
-    iconKey(raw.replace(/^ms[-\s]?dos$/i, 'DOS')),
+    iconKey(canonicalDosPlatform(raw) === 'Microsoft MS-DOS' ? 'DOS' : raw),
     iconKey(raw.replace(/\bnes\b/i, 'Nintendo Entertainment System')),
     iconKey(raw.replace(/\bsnes\b/i, 'Super Nintendo Entertainment System')),
     iconKey(raw.replace(/\bn64\b/i, 'Nintendo 64'))
@@ -16068,6 +16083,14 @@ function normalizeClientMetadataPayload(payload, kindHint = '') {
   });
 
   const effectiveKind = String(clone.kind || kindHint || '').trim().toLowerCase();
+  if (['manual', 'hardware manual', 'strategy guide'].includes(effectiveKind)) {
+    for (const key of ['category', 'system', 'preferredPlatform']) {
+      if (typeof clone[key] === 'string') clone[key] = canonicalDosPlatform(clone[key]);
+    }
+    for (const key of ['associatedPlatforms', 'coveredPlatforms']) {
+      if (Array.isArray(clone[key])) clone[key] = canonicalDosPlatformList(clone[key]);
+    }
+  }
   if (effectiveKind === 'manual' && clone.gameReleaseYear !== undefined) {
     clone.year = String(clone.gameReleaseYear ?? '').trim();
   }
