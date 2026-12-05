@@ -6,7 +6,7 @@
   <title>Guidevault</title>
   <link rel="icon" type="image/x-icon" href="/assets/favicon.ico?v=0.9.228" />
   <link rel="shortcut icon" type="image/x-icon" href="/assets/favicon.ico?v=0.9.228" />
-  <link rel="stylesheet" href="/styles.css?v=1.3.2-controlled-v1&amp;rev=launchbox-magazine-1&amp;bulk=publication-actions-v1&amp;mm=workspace-v1&amp;mmimport=v1&amp;magscan=v4.2&amp;magscantab=v1&amp;magoverview=v1&amp;magdetailpolish=v1&amp;formatui=v1&amp;libraryfileui=v2-minor-polish&amp;organizeexamples=v1" />
+  <link rel="stylesheet" href="/styles.css?v=hardware-manuals-v1" />
 <style id="gv-magazine-scan-workspace-v1">
 #detailMagazineScanHost .gv-scan-workspace{display:grid;gap:12px;min-width:0;padding:0}
 #detailMagazineScanHost .gv-scan-card{border:1px solid var(--border,rgba(139,157,205,.25));border-radius:12px;padding:16px;background:var(--panel,rgba(128,145,190,.055));min-width:0}
@@ -157,7 +157,8 @@ body.colorscape-active #detailMagazineScanHost .gv-verify-evidence{background:rg
       </div>
       <nav id="mainLibraryNav">
         <button class="nav active" data-view="all" data-filter="All Content" title="Home"><span class="nav-icon homebar-icon"><img src="/assets/icons/homebar/home.png" alt="" loading="eager" draggable="false" /></span><span class="nav-label">Home</span><em id="countAll">—</em></button>
-        <button class="nav" data-view="manual-systems" data-filter="Manual" title="Manuals"><span class="nav-icon homebar-icon"><img src="/assets/icons/homebar/manuals.png" alt="" loading="eager" draggable="false" /></span><span class="nav-label">Manuals</span><em id="countManuals">—</em></button>
+        <button class="nav" data-view="manual-systems" data-filter="Manual" title="Game Manuals"><span class="nav-icon homebar-icon"><img src="/assets/icons/homebar/manuals.png" alt="" loading="eager" draggable="false" /></span><span class="nav-label">Game Manuals</span><em id="countManuals">—</em></button>
+        <button class="nav" data-view="hardware-systems" data-filter="Hardware Manual" title="Hardware Manuals"><span class="nav-icon homebar-icon"><img src="/assets/icons/homebar/manuals.png" alt="" loading="lazy" draggable="false" /></span><span class="nav-label">Hardware Manuals</span><em id="countHardwareManuals">—</em></button>
         <button class="nav" data-view="guide-systems" data-filter="Strategy Guide" title="Strategy Guides"><span class="nav-icon homebar-icon"><img src="/assets/icons/homebar/strategy_guide.png" alt="" loading="eager" draggable="false" /></span><span class="nav-label">Strategy Guides</span><em id="countGuides">—</em></button>
         <button class="nav" data-view="magazine-series" data-filter="Magazine" title="Magazines"><span class="nav-icon homebar-icon"><img src="/assets/icons/homebar/magazines.png" data-fallback-src="/assets/icons/homebar/magainzes.png" alt="" loading="eager" draggable="false" onerror="if(this.dataset.fallbackUsed!=='1'&&this.dataset.fallbackSrc){this.dataset.fallbackUsed='1';this.src=this.dataset.fallbackSrc}else{this.classList.add('homebar-icon-missing')}" /></span><span class="nav-label">Magazines</span><em id="countMags">—</em></button>
         <button class="nav" data-view="favorites" data-filter="Favorites" title="Favorites"><span class="nav-icon">&#x2605;</span><span class="nav-label">Favorites</span><em id="countFavs">—</em></button>
@@ -277,7 +278,7 @@ body.colorscape-active #detailMagazineScanHost .gv-verify-evidence{background:rg
         <div id="recentGrid" class="card-row hidden"></div>
         <h2 class="section-browse-title">Browse by Content Type</h2>
         <div class="collection-row">
-          <button class="collection blue" data-kind="Manual"><b>&#x25A4; Manuals</b><span>Instruction booklets and reference materials.</span><em id="manualSummary">—</em></button>
+          <button class="collection blue" data-kind="Manual"><b>&#x25A4; Game Manuals</b><span>Instruction booklets and reference materials.</span><em id="manualSummary">—</em></button>
           <button class="collection green" data-kind="Strategy Guide"><b>&#x25A5; Strategy Guides</b><span>Walkthroughs, maps, secrets, and complete solutions.</span><em id="guideSummary">—</em></button>
           <button class="collection magenta" data-kind="Magazine"><b>&#x25A7; Magazines</b><span>Gaming magazines, previews, reviews, and retro journalism.</span><em id="magSummary">—</em></button>
         </div>
@@ -329,7 +330,7 @@ body.colorscape-active #detailMagazineScanHost .gv-verify-evidence{background:rg
               <section id="metadataPanel" class="tab-panel hidden">
                 <div class="edit-grid">
                   <label id="editTitleLabel">Title<input id="editTitle" /></label>
-                  <label id="editDocumentTypeLabel">Type<select id="editDocumentType"><option value="Manual">Manual</option><option>Reference Card</option><option>Map</option><option>Controls Card</option><option>Operations Manual</option><option>Strategy Guide</option><option>Magazine</option></select><select id="editKind" hidden aria-hidden="true" tabindex="-1"><option>Manual</option><option>Strategy Guide</option><option>Magazine</option></select></label>
+                  <label id="editDocumentTypeLabel">Type<select id="editDocumentType"><option value="Manual">Manual</option><option>Reference Card</option><option>Map</option><option>Controls Card</option><option>Operations Manual</option><option>Strategy Guide</option><option>Magazine</option></select><select id="editKind" hidden aria-hidden="true" tabindex="-1"><option>Manual</option><option>Hardware Manual</option><option>Strategy Guide</option><option>Magazine</option></select></label>
                   <label id="editMetadataStatusLabel">Metadata Status<select id="editMetadataStatus">
                     <option value="Unreviewed">Unreviewed</option>
                     <option value="Needs Review">Needs Review</option>
@@ -1244,7 +1245,8 @@ body.colorscape-active #detailMagazineScanHost .gv-verify-evidence{background:rg
                 <label for="metadataManagerKind">Content type
                   <select id="metadataManagerKind">
                     <option value="">All content</option>
-                    <option value="Manual">Manuals</option>
+                    <option value="Manual">Game Manuals</option>
+                    <option value="Hardware Manual">Hardware Manuals</option>
                     <option value="Strategy Guide">Strategy Guides</option>
                     <option value="Magazine">Magazines</option>
                   </select>
@@ -1552,7 +1554,8 @@ body.colorscape-active #detailMagazineScanHost .gv-verify-evidence{background:rg
                     </summary>
                     <div class="metadata-manager-kind-checks server-files-kind-checks">
                       <p>Leave every type unchecked to search everything.</p>
-                      <label><input type="checkbox" data-server-files-kind="Manual" /> Manuals</label>
+                      <label><input type="checkbox" data-server-files-kind="Manual" /> Game Manuals</label>
+                      <label><input type="checkbox" data-server-files-kind="Hardware Manual" /> Hardware Manuals</label>
                       <label><input type="checkbox" data-server-files-kind="Strategy Guide" /> Strategy Guides</label>
                       <label><input type="checkbox" data-server-files-kind="Magazine" /> Magazines</label>
                     </div>
@@ -1561,7 +1564,8 @@ body.colorscape-active #detailMagazineScanHost .gv-verify-evidence{background:rg
                 <label for="serverFilesConvertKind" class="gv-convert-only gv-convert-kind">Content Type
                   <select id="serverFilesConvertKind">
                     <option value="">All Content Types</option>
-                    <option value="Manual">Manuals</option>
+                    <option value="Manual">Game Manuals</option>
+                    <option value="Hardware Manual">Hardware Manuals</option>
                     <option value="Strategy Guide">Strategy Guides</option>
                     <option value="Magazine">Magazines</option>
                   </select>
@@ -1621,7 +1625,8 @@ body.colorscape-active #detailMagazineScanHost .gv-verify-evidence{background:rg
                 <div class="server-files-template-preset-row" aria-label="Saved file organization templates">
                   <label for="serverFilesTemplateKindSelect">Content Type
                     <select id="serverFilesTemplateKindSelect">
-                      <option value="manual">Manuals</option>
+                      <option value="manual">Game Manuals</option>
+                      <option value="hardwareManual">Hardware Manuals</option>
                       <option value="strategyGuide">Strategy Guides</option>
                       <option value="magazine">Magazines</option>
                     </select>
@@ -1631,8 +1636,11 @@ body.colorscape-active #detailMagazineScanHost .gv-verify-evidence{background:rg
                   </div>
                 </div>
                 <div class="server-files-template-grid">
-                  <label class="server-files-template-editor" data-server-files-template-editor-kind="manual" for="serverFilesManualTemplate">Pattern for Manuals
+                  <label class="server-files-template-editor" data-server-files-template-editor-kind="manual" for="serverFilesManualTemplate">Pattern for Game Manuals
                     <input id="serverFilesManualTemplate" class="server-files-template-input" spellcheck="false" value="Manuals/{Platform}/{GameTitle}/{Title} - Manual" />
+                  </label>
+                  <label class="server-files-template-editor hidden" data-server-files-template-editor-kind="hardwareManual" for="serverFilesHardwareTemplate">Pattern for Hardware Manuals
+                    <input id="serverFilesHardwareTemplate" class="server-files-template-input" spellcheck="false" value="{Platform}/{ManualTitle} - {ManualType} - {Region} - {Year}" />
                   </label>
                   <label class="server-files-template-editor hidden" data-server-files-template-editor-kind="strategyGuide" for="serverFilesStrategyTemplate">Pattern for Strategy Guides
                     <input id="serverFilesStrategyTemplate" class="server-files-template-input" spellcheck="false" value="Strategy Guides/{Platform}/{GameTitle}/{Title}" />
@@ -1657,7 +1665,7 @@ body.colorscape-active #detailMagazineScanHost .gv-verify-evidence{background:rg
                         <button type="button" data-server-files-token="{ContentType}" title="Insert {ContentType}">Content Type</button>
                         <button type="button" data-server-files-token="{Title}" data-rule-kinds="none" title="Insert {Title}">Item Title</button>
                         <button type="button" data-server-files-token="{GameTitle}" data-rule-kinds="manual,strategyGuide" title="Insert {GameTitle}">Game Title</button>
-                        <button type="button" data-server-files-token="{Platform}" data-rule-kinds="manual,strategyGuide" title="Insert {Platform}">Platform</button>
+                        <button type="button" data-server-files-token="{Platform}" data-rule-kinds="manual,strategyGuide,hardwareManual" title="Insert {Platform}">Platform</button>
                         <button type="button" data-server-files-token="{PreferredPlatform}" data-rule-kinds="none" title="Insert {PreferredPlatform}">Preferred Platform</button>
                         <button type="button" data-server-files-token="{Publisher}" title="Insert {Publisher}">Publisher</button>
                         <button type="button" data-server-files-token="{Writer}" data-rule-kinds="strategyGuide,magazine" title="Insert {Writer}">Writer / Author</button>
@@ -1677,6 +1685,7 @@ body.colorscape-active #detailMagazineScanHost .gv-verify-evidence{background:rg
                         <button type="button" data-server-files-token="{ManualType}" title="Insert {ManualType}">Type</button>
                       </div>
                     </section>
+                    <section class="server-files-token-group hidden" data-server-files-token-kind="hardwareManual" aria-label="Hardware manual template fields"><h4>Hardware Manuals</h4><div class="server-files-token-bank"><button type="button" data-server-files-token="{ManualTitle}">Manual Title</button><button type="button" data-server-files-token="{ManualType}">Type</button></div></section>
                     <section class="server-files-token-group hidden" data-server-files-token-kind="strategyGuide" aria-label="Strategy guide template fields">
                       <h4>Strategy Guides</h4>
                       <div class="server-files-token-bank">
@@ -2162,7 +2171,8 @@ body.colorscape-active #detailMagazineScanHost .gv-verify-evidence{background:rg
               <input id="libraryNameInput" placeholder="Manuals" />
               <label for="libraryTypeInput">Library type</label>
               <select id="libraryTypeInput">
-                <option>Manuals</option>
+                <option value="Manuals">Game Manuals</option>
+                <option>Hardware Manuals</option>
                 <option>Strategy Guides</option>
                 <option>Magazines</option>
               </select>
@@ -3774,6 +3784,6 @@ body.colorscape-active #detailMagazineScanHost .gv-verify-evidence{background:rg
   </dialog>
 
 
-  <script src="/app.js?v=1.3.2-controlled-v1&amp;rev=launchbox-magazine-1&amp;bulk=publication-actions-v1&amp;mm=workspace-v1&amp;mmsections=v1&amp;mmfields=v1&amp;mmimport=v1&amp;magscan=v7.2.2&amp;documentindex=v8-phase4.6&amp;cleanup=library-ui-v1&amp;scanworkspace=v1.2&amp;magscantab=v1&amp;magapply=v1&amp;scanmode=v1&amp;magverify=v1&amp;magapplyfix=v2&amp;magoverview=v1&amp;magdetailpolish=v1&amp;formatui=v1&amp;libraryfileui=v2-minor-polish&amp;contentintelligence=v11&amp;retireci=v1&amp;fullindex=v1&amp;organizeexamples=v1"></script>
+  <script src="/app.js?v=hardware-manuals-v1"></script>
 </body>
 </html>

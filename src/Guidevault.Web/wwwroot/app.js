@@ -23,7 +23,7 @@ const state = {
   readingProfiles: { presets: {}, defaultPresetId: 'default', groupAssignments: {}, entryAssignments: {} },
   opds: { connectionUrl: '', selectedKeyId: '', keys: [], editingUrl: false, revealUrl: false, creatingKey: false },
   devices: { emailDevices: [], clientDevices: [], generatedAt: null, addingEmail: false, editingEmailId: '', editingClientId: '', clientMenuId: '' },
-  metadataManager: { selectedIds: [], dirty: {}, filterKind: '', kindFilters: ['Manual','Strategy Guide','Magazine'], statusFilter: '', search: '', missing: '', category: '', visibleColumns: [], useCustomColumns: false, sortKey: '', sortDirection: 'asc', draggedColumnKey: '', renderLimit: 250 },
+  metadataManager: { selectedIds: [], dirty: {}, filterKind: '', kindFilters: ['Manual','Hardware Manual','Strategy Guide','Magazine'], statusFilter: '', search: '', missing: '', category: '', visibleColumns: [], useCustomColumns: false, sortKey: '', sortDirection: 'asc', draggedColumnKey: '', renderLimit: 250 },
   serverFiles: { selectedIds: [], kindFilters: [], search: '', renderLimit: 250 },
   metadataSourceBatch: { results: [], running: false, applied: 0, runId: 0, abortController: null },
   keybinds: { bindings: {}, awaitingId: '' },
@@ -3393,7 +3393,7 @@ function clearColorscapeGroupCards(root = $('grid')) {
 }
 
 function refreshColorscapeGroupCards() {
-  const groupMode = ['manual-systems', 'guide-systems', 'magazine-series'].includes(state.viewMode);
+  const groupMode = ['manual-systems', 'hardware-systems', 'guide-systems', 'magazine-series'].includes(state.viewMode);
   if (!groupMode) return;
   scheduleApplyColorscapeToGroupCards(groupDefinition(state.viewMode).kind);
 }
@@ -8634,7 +8634,7 @@ function renderLibraryWaitingState(message = 'Loading complete library index...'
     note.textContent = message;
     host.appendChild(note);
   }
-  ['countAll','countManuals','countGuides','countMags','countFavs','countCollections',
+  ['countAll','countManuals','countHardwareManuals','countGuides','countMags','countFavs','countCollections',
     'manualSummary','guideSummary','magSummary','itemCount'].forEach(id => {
     if ($(id)) $(id).textContent = '—';
   });
@@ -8748,7 +8748,7 @@ function renderLibrariesSettings() {
     const folder = (lib.folders || [])[0] || '';
     return `<tr>
       <td><strong>${escapeHtml(lib.name)}</strong></td>
-      <td>${escapeHtml(lib.type || 'Manuals')}</td>
+      <td>${escapeHtml((lib.type || 'Manuals') === 'Manuals' ? 'Game Manuals' : lib.type)}</td>
       <td><div class="library-folder-path">${folder ? escapeHtml(folder) : '<span class="sub">No folder set</span>'}</div></td>
       <td class="library-actions">
         <button class="small-icon rescan-library" data-index="${index}" title="Rescan this library">\u27F3</button>
@@ -9158,9 +9158,9 @@ function itemRecentTimestamp(item) {
 
 function currentLibraryKindForSortContext() {
   const filterKind = String(state.filter || '').trim();
-  if (['Manual', 'Strategy Guide', 'Magazine'].includes(filterKind)) return filterKind;
+  if (['Manual', 'Hardware Manual', 'Strategy Guide', 'Magazine'].includes(filterKind)) return filterKind;
   const categoryPrefix = String(state.categoryFilter || '').split('::')[0] || '';
-  if (['Manual', 'Strategy Guide', 'Magazine'].includes(categoryPrefix)) return categoryPrefix;
+  if (['Manual', 'Hardware Manual', 'Strategy Guide', 'Magazine'].includes(categoryPrefix)) return categoryPrefix;
   const categoryMode = sidebarCategoryModeConfig(categoryPrefix);
   if (categoryMode?.kind) return categoryMode.kind;
   const customScope = String(state.customFilter?.kindScope || '').trim();
@@ -9171,7 +9171,7 @@ function currentLibraryKindForSortContext() {
 function defaultLibrarySortForCurrentView() {
   const kind = currentLibraryKindForSortContext();
   if (kind === 'Magazine') return 'issue';
-  if (kind === 'Manual' || kind === 'Strategy Guide') return 'title';
+  if (kind === 'Manual' || kind === 'Hardware Manual' || kind === 'Strategy Guide') return 'title';
   return 'recent';
 }
 
@@ -9361,7 +9361,7 @@ function count(kind) {
     return state.librarySummary.counts[kind] || 0;
   }
   if (!state._countCache || state._countCacheSource !== state.items) {
-    const cache = { Manual: 0, 'Strategy Guide': 0, Magazine: 0 };
+    const cache = { Manual: 0, 'Hardware Manual': 0, 'Strategy Guide': 0, Magazine: 0 };
     (state.items || []).forEach(i => { if (Object.prototype.hasOwnProperty.call(cache, i.kind)) cache[i.kind] += 1; });
     state._countCache = cache;
     state._countCacheSource = state.items;
@@ -9854,7 +9854,7 @@ function categoryPreviewItems(items, limit = 4) {
 }
 
 function collectCategoryPreviewCoverUrls(kind = '', options = {}) {
-  const targetKinds = kind ? [kind] : ['Manual', 'Strategy Guide', 'Magazine'];
+  const targetKinds = kind ? [kind] : ['Manual', 'Hardware Manual', 'Strategy Guide', 'Magazine'];
   const includeSecondary = options.includeSecondary !== false;
   const limit = Math.max(24, Number(options.limit || GUIDEVAULT_CATEGORY_PREVIEW_PREWARM_LIMIT));
   const urls = [];
@@ -10119,13 +10119,14 @@ function render() {
   }
   $('countAll').textContent = state.items.length;
   $('countManuals').textContent = count('Manual');
+  if ($('countHardwareManuals')) $('countHardwareManuals').textContent = count('Hardware Manual');
   $('countGuides').textContent = count('Strategy Guide');
   $('countMags').textContent = count('Magazine');
   if (!state.favorites) loadFavorites();
   $('countFavs').textContent = Object.keys(state.favorites || {}).length;
   if ($('countCollections')) $('countCollections').textContent = String(visibleUserCollections().length);
   renderDossierSidebar();
-  const groupMode = ['manual-systems', 'guide-systems', 'magazine-series'].includes(state.viewMode);
+  const groupMode = ['manual-systems', 'hardware-systems', 'guide-systems', 'magazine-series'].includes(state.viewMode);
   const categoryMode = !!state.categoryFilter;
   const activeSearchQuery = ($('search')?.value || '').trim();
   const searchMode = !!activeSearchQuery;
@@ -10195,8 +10196,13 @@ function render() {
       if ($('homeCollections')) $('homeCollections').innerHTML = '';
     }
     if ($('recentGrid')) $('recentGrid').innerHTML = '';
-    renderGrid('grid', state.filtered);
-    renderAlphaRail(state.filtered.map(displayTitle));
+    if (state.filter === 'Hardware Manual' && state.filtered.length) {
+      renderHardwareGrid('grid', state.filtered);
+      renderAlphaRail([]);
+    } else {
+      renderGrid('grid', state.filtered);
+      renderAlphaRail(state.filtered.map(displayTitle));
+    }
   }
   installLibraryCardDelegates();
   installCardActionMenuDelegates();
@@ -10207,10 +10213,11 @@ function render() {
 function pageTitleForView() {
   if (state.customFilter) return state.customFilter.label || 'Custom List';
   if (state.categoryFilter) return currentCategoryName() || categoryOf(state.filtered[0] || state.selected || { category: 'Category' });
-  if (state.viewMode === 'manuals') return 'Manuals';
+  if (state.viewMode === 'manuals') return 'Game Manuals';
+  if (state.viewMode === 'hardware-systems' || state.viewMode === 'hardware-manuals') return 'Hardware Manuals';
   if (state.viewMode === 'strategy-guides') return 'Strategy Guides';
   if (state.viewMode === 'magazines') return 'Magazines';
-  if (state.viewMode === 'manual-systems') return 'Manuals';
+  if (state.viewMode === 'manual-systems') return 'Game Manuals';
   if (state.viewMode === 'guide-systems') return 'Strategy Guides';
   if (state.viewMode === 'magazine-series') return 'Magazines';
   if (state.viewMode === 'favorites' || state.filter === 'Favorites') return 'Favorites';
@@ -10220,6 +10227,7 @@ function pageTitleForView() {
 }
 
 function groupDefinition(viewMode) {
+  if (viewMode === 'hardware-systems') return { kind: 'Hardware Manual', empty: 'No hardware manual platforms found yet.' };
   if (viewMode === 'guide-systems') return { kind: 'Strategy Guide', empty: 'No guide systems found yet.' };
   if (viewMode === 'magazine-series') return { kind: 'Magazine', empty: 'No magazine series found yet.' };
   return { kind: 'Manual', empty: 'No manual systems found yet.' };
@@ -10655,7 +10663,7 @@ function renderCategories() {
   const structure = loadCategoryStructure();
   const cacheKey = categoryRenderCacheKey(structure);
   if (guidevaultCategoryRenderKey === cacheKey && host.dataset.categoryCacheKey === cacheKey) return;
-  const groups = [['Manual', 'Manuals'], ['Strategy Guide', 'Strategy Guides'], ['Magazine', 'Magazines']];
+  const groups = [['Manual', 'Game Manuals'], ['Hardware Manual', 'Hardware Manuals'], ['Strategy Guide', 'Strategy Guides'], ['Magazine', 'Magazines']];
   let markup = '';
   if (structure === 'content-type') {
     markup = groups.map(([kind, label]) => {
@@ -10874,6 +10882,23 @@ function clearVirtualGridIfHost(id) {
   if (host) host.classList.remove('virtualized-grid');
 }
 
+const HARDWARE_TYPES = ['System Hardware', 'Controller Hardware', 'Accessory Hardware'];
+function hardwareManualType(item) {
+  const type = String(item?.manualType || '').trim();
+  return HARDWARE_TYPES.find(value => value.toLowerCase() === type.toLowerCase()) || 'Uncategorized';
+}
+function renderHardwareGrid(id, list) {
+  const host = $(id); if (!host) return;
+  clearVirtualGridIfHost(id);
+  cancelCoverLoadsForRoot(host);
+  state.libraryRenderToken = (Number(state.libraryRenderToken || 0) + 1) % 1000000;
+  host.classList.remove('user-collections-grid', 'game-dossiers-grid');
+  host.classList.add('grid', 'stable-grid');
+  const groups = [...HARDWARE_TYPES, 'Uncategorized'].map(type => ({type, items: list.filter(item => hardwareManualType(item) === type)})).filter(group => group.items.length);
+  host.innerHTML = groups.map(group => `<h3 class="hardware-section-heading">${escapeHtml(group.type)} <small>${group.items.length}</small></h3>${group.items.map(cardMarkupForItem).join('')}`).join('');
+  initializeCoverImages(host);
+  attachCoverPrimeScrollHandler();
+}
 function renderGrid(id, items) {
   const host = $(id);
   if (!host) return;
@@ -13130,6 +13155,7 @@ function updateTypedMetadataFieldVisibility(kind = $('editKind')?.value || '') {
   const isMagazine = kind === 'Magazine';
   const isStrategyGuide = kind === 'Strategy Guide';
   const isManual = kind === 'Manual';
+  const isHardware = kind === 'Hardware Manual';
   document.querySelectorAll('.magazine-metadata-field, .strategy-metadata-field, .manual-metadata-field').forEach(el => {
     const show = (isMagazine && el.classList.contains('magazine-metadata-field'))
       || (isStrategyGuide && el.classList.contains('strategy-metadata-field'))
@@ -13141,14 +13167,14 @@ function updateTypedMetadataFieldVisibility(kind = $('editKind')?.value || '') {
 
   const titleLabel = $('editTitleLabel');
   if (titleLabel?.firstChild) {
-    titleLabel.firstChild.nodeValue = isStrategyGuide ? 'Strategy Guide Title' : (isMagazine ? 'Entry Title' : (isManual ? 'Manual Title' : 'Title'));
+    titleLabel.firstChild.nodeValue = isStrategyGuide ? 'Strategy Guide Title' : (isMagazine ? 'Entry Title' : ((isManual || isHardware) ? 'Manual Title' : 'Title'));
   }
   const categoryLabel = $('editCategoryLabel');
   if (categoryLabel?.firstChild) {
-    categoryLabel.firstChild.nodeValue = isManual ? 'Platform' : 'Preferred Platform';
+    categoryLabel.firstChild.nodeValue = (isManual || isHardware) ? 'Platform' : 'Preferred Platform';
   }
   categoryLabel?.classList.toggle('hidden', isMagazine);
-  if ($('editPublisherLabel')?.firstChild) $('editPublisherLabel').firstChild.nodeValue = isManual ? 'Manual Publisher' : 'Publisher';
+  if ($('editPublisherLabel')?.firstChild) $('editPublisherLabel').firstChild.nodeValue = (isManual || isHardware) ? 'Manual Publisher' : 'Publisher';
   if ($('editGameTitleLabel')?.firstChild) $('editGameTitleLabel').firstChild.nodeValue = isManual ? 'Associated Game' : 'Game Title';
   const regionLabel = $('editRegionLabel');
   if (regionLabel?.firstChild) regionLabel.firstChild.nodeValue = isMagazine ? 'Country of publication' : 'Region';
@@ -13159,7 +13185,9 @@ function updateTypedMetadataFieldVisibility(kind = $('editKind')?.value || '') {
   if ($('editPlatformMatchLabel')) $('editPlatformMatchLabel').classList.add('hidden');
   $('metadataPanel')?.classList.toggle('metadata-kind-strategy', isStrategyGuide);
   $('editGameTitleLabel')?.classList.toggle('strategy-game-context-order', isStrategyGuide);
-  if ($('editSeriesLabel')) $('editSeriesLabel').classList.toggle('hidden', isStrategyGuide || isManual || isMagazine);
+  if ($('editSeriesLabel')) $('editSeriesLabel').classList.toggle('hidden', isStrategyGuide || isManual || isMagazine || isHardware);
+  ['editRegionLabel','editLanguageLabel'].forEach(id => { if (isHardware) $(id)?.classList.remove('hidden'); });
+  if (isHardware) $('editEsrbRatingLabel')?.classList.add('hidden');
   if ($('editYearLabel')) $('editYearLabel').classList.toggle('hidden', isManual || isMagazine || isStrategyGuide);
   if ($('editPublicationDateGuideLabel')) $('editPublicationDateGuideLabel').classList.toggle('hidden', !isStrategyGuide);
   if ($('editManualTitleLabel')) $('editManualTitleLabel').classList.add('hidden');
@@ -13319,7 +13347,7 @@ const GUIDEVAULT_FILENAME_SCHEMA_TOKEN_GROUPS = [
   {
     id: 'common',
     label: 'Common',
-    kinds: ['Manual', 'Strategy Guide', 'Magazine'],
+    kinds: ['Manual', 'Hardware Manual', 'Strategy Guide', 'Magazine'],
     tokens: [
       { label: 'Main Title', token: '{title}' },
       { label: 'Platform', token: '{platform}' },
@@ -13367,6 +13395,12 @@ const GUIDEVAULT_FILENAME_SCHEMA_TOKEN_GROUPS = [
     ]
   },
   {
+    id: 'hardwareManual',
+    label: 'Hardware Manual',
+    kinds: ['Hardware Manual'],
+    tokens: [{ label: 'Manual Title', token: '{manualTitle}' }, { label: 'Type', token: '{manualType}' }]
+  },
+  {
     id: 'magazine',
     label: 'Magazine',
     kinds: ['Magazine'],
@@ -13384,6 +13418,7 @@ const GUIDEVAULT_FILENAME_SCHEMA_TOKEN_GROUPS = [
 function normalizeFilenameSchemaKind(kind = '') {
   const k = String(kind || '').trim().toLowerCase();
   if (k === 'manual' || k === 'manuals') return 'Manual';
+  if (k === 'hardware manual' || k === 'hardware manuals') return 'Hardware Manual';
   if (k === 'magazine' || k === 'magazines') return 'Magazine';
   if (k === 'strategy guide' || k === 'strategy guides' || k === 'guide' || k === 'guides') return 'Strategy Guide';
   return '';
@@ -13595,7 +13630,12 @@ function buildCurrentMetadataPayloadFromForm(extra = {}) {
     locationsCovered: csvInput('editLocationsCovered')
   } : {};
 
-  const manualPayload = selectedKind === 'Manual' ? {
+  const manualPayload = selectedKind === 'Hardware Manual' ? {
+      manualTitle: $('editTitle')?.value || '',
+      manualType: $('editManualType')?.value || 'Uncategorized',
+      region: $('editRegion')?.value || '',
+      metadataSource: 'Manual edit'
+    } : selectedKind === 'Manual' ? {
     manualTitle: $('editTitle')?.value || '',
     manualType: $('editManualType')?.value || 'Instruction Manual',
     gameTitle: $('editGameTitle')?.value || $('editSeries')?.value || $('editTitle')?.value || '',
@@ -16110,11 +16150,12 @@ const METADATA_MANAGER_ALL_COLUMNS = [
   { key:'notes', label:'Notes', description:'Freeform notes.' }
 ];
 
-const METADATA_MANAGER_KIND_FILTERS = ['Manual', 'Strategy Guide', 'Magazine'];
+const METADATA_MANAGER_KIND_FILTERS = ['Manual', 'Hardware Manual', 'Strategy Guide', 'Magazine'];
 // GuideVault: content-specific Metadata Manager columns v1.
 const METADATA_MANAGER_COMMON_FIELDS = ['kind','metadataStatus','name','languageTag','region','publisher','pageCount','writer','summary','includedExtras','tags','notes','metadataSource'];
 const METADATA_MANAGER_GAME_FIELDS = ['gameTitle','category','franchise','developer','gamePublisher','gameReleaseYear','genre','charactersCovered'];
 const METADATA_MANAGER_AUTO_COLUMNS_BY_KIND = {
+  'Hardware Manual': [...METADATA_MANAGER_COMMON_FIELDS,'category','manualType','year'],
   Manual: [...METADATA_MANAGER_COMMON_FIELDS,...METADATA_MANAGER_GAME_FIELDS,'manualType','includedSections','controlScheme','itemsCovered','warrantySupport'],
   'Strategy Guide': [...METADATA_MANAGER_COMMON_FIELDS,...METADATA_MANAGER_GAME_FIELDS,'associatedPlatforms','publicationDate','isbn10','isbn13','guideType','edition','coveredGames','coveredPlatforms','guideTopics','specialFeatures','locationsCovered'],
   Magazine: [...METADATA_MANAGER_COMMON_FIELDS,'magazineTitle','issueNumber','volume','coverDate','publicationDate','barcodeUpcIssn','issn','platformFocus','primarySystem','magazineCategory','coverSubject','featuredGames','mentionedGames','featuredPlatforms','specialFeatures']
@@ -16153,8 +16194,8 @@ function metadataManagerSetSelectedKinds(kinds = []) {
 
 function metadataManagerKindSummaryLabel(kinds = metadataManagerSelectedKinds()) {
   const selected = (Array.isArray(kinds) && kinds.length ? kinds : METADATA_MANAGER_KIND_FILTERS).filter(kind => METADATA_MANAGER_KIND_FILTERS.includes(kind));
-  if (!selected.length || selected.length === METADATA_MANAGER_KIND_FILTERS.length) return 'Manuals, Strategy Guides, Magazines';
-  return selected.map(kind => kind === 'Strategy Guide' ? 'Strategy Guides' : `${kind}s`).join(', ');
+  if (!selected.length || selected.length === METADATA_MANAGER_KIND_FILTERS.length) return 'Game Manuals, Hardware Manuals, Strategy Guides, Magazines';
+  return selected.map(kind => kind === 'Strategy Guide' ? 'Strategy Guides' : kind === 'Manual' ? 'Game Manuals' : `${kind}s`).join(', ');
 }
 
 function syncMetadataManagerKindDropdown() {
@@ -16167,6 +16208,7 @@ function syncMetadataManagerKindDropdown() {
 function metadataManagerAutoColumnKeysForKinds(kinds = metadataManagerSelectedKinds()) {
   const common = ['kind','metadataStatus'];
   if (kinds.length === 1 && kinds[0] === 'Magazine') return [...common,'magazineTitle','issueNumber','coverDate','coverSubject','featuredPlatforms'];
+  if (kinds.length === 1 && kinds[0] === 'Hardware Manual') return [...common,'name','category','manualType','languageTag','region','publisher','year'];
   if (kinds.length === 1 && kinds[0] !== 'Magazine') return [...common,'name','gameTitle','category','languageTag','region'];
   return [...common,'name','languageTag','region','publisher'];
 }
@@ -16259,7 +16301,7 @@ function metadataManagerSearchText(item) {
 }
 
 function metadataManagerEditableItems() {
-  const allowed = new Set(['Manual', 'Strategy Guide', 'Magazine']);
+  const allowed = new Set(['Manual', 'Hardware Manual', 'Strategy Guide', 'Magazine']);
   const manager = state.metadataManager || {};
   const rawSearch = String(manager.search || '');
   const issueMatch = rawSearch.match(/(?:#|\bissue\s+)(\d+)\b/i);
@@ -16504,9 +16546,9 @@ function metadataManagerColumnDefinition(key, kinds = metadataManagerSelectedKin
   const kind = kinds.length === 1 ? kinds[0] : '';
   const common = {metadataStatus:'Metadata Status',rating:'ESRB Rating',controlScheme:'Controls / Control Scheme',itemsCovered:'Items / Mechanics Covered',warrantySupport:'Warranty / Support Info',coverSubject:'Cover Game / Subject',issueNumber:'Issue #',edition:'Edition', writer:'Writer / Author'};
   const magazine = {name:'Entry Title',region:'Country of publication',writer:'Editor',includedExtras:'Insert Details',specialFeatures:'Sections / Departments'};
-  const manual = {name:'Manual Title'};
+  const manual = {name:'Manual Title',manualType:'Type'};
   const guide = {name:'Strategy Guide Title',specialFeatures:'Special Features'};
-  const labels = kind === 'Magazine' ? magazine : kind === 'Manual' ? manual : kind === 'Strategy Guide' ? guide : {};
+  const labels = kind === 'Magazine' ? magazine : ['Manual','Hardware Manual'].includes(kind) ? manual : kind === 'Strategy Guide' ? guide : {};
   return {...column, label: labels[key] || common[key] || column.label};
 }
 
@@ -16922,7 +16964,7 @@ function metadataManagerBatchPayloadForItem(item, entries) {
 
 function renderMetadataManager() {
   if (!$('settingsMetadataManagerPanel')) return;
-  state.metadataManager = state.metadataManager || { selectedIds: [], dirty: {}, filterKind: '', kindFilters: ['Manual','Strategy Guide','Magazine'], statusFilter: '', search: '', missing: '', category: '', visibleColumns: [], useCustomColumns: false, sortKey: '', sortDirection: 'asc', draggedColumnKey: '', renderLimit: METADATA_MANAGER_DEFAULT_RENDER_LIMIT };
+  state.metadataManager = state.metadataManager || { selectedIds: [], dirty: {}, filterKind: '', kindFilters: ['Manual','Hardware Manual','Strategy Guide','Magazine'], statusFilter: '', search: '', missing: '', category: '', visibleColumns: [], useCustomColumns: false, sortKey: '', sortDirection: 'asc', draggedColumnKey: '', renderLimit: METADATA_MANAGER_DEFAULT_RENDER_LIMIT };
   metadataManagerRenderCategoryFilter();
   const columnPicker = $('metadataManagerColumnPicker');
   if (columnPicker && !columnPicker.childElementCount) renderMetadataManagerColumnPicker();
@@ -19747,7 +19789,7 @@ function detailHeaderTitleForItem(item) {
   if (item?.kind === 'Magazine') {
     return magazineTitleForItem(item);
   }
-  return item?.kind === 'Manual' ? (item.manualTitle || item.title || displayTitle(item)) : displayTitle(item);
+  return ['Manual','Hardware Manual'].includes(item?.kind) ? (item.manualTitle || item.title || displayTitle(item)) : displayTitle(item);
 }
 
 function detailTagListHtml(value) {
@@ -20637,7 +20679,7 @@ function renderDetailLaunchBoxLinks(item = {}, payload = null, loading = false) 
 }
 
 async function loadDetailLaunchBoxLinks(item = {}) {
-  if (!item || !item.id) return;
+  if (!item || !item.id || item.kind === 'Hardware Manual') return;
   const selectedId = String(item.id || '');
   renderDetailLaunchBoxLinks(item, null, true);
   try {
@@ -20744,9 +20786,10 @@ function renderDetails(item) {
     }
   } else {
     const metaRows = [
-      ['Detected System', detectedSystem],
+      ...(item.kind === 'Hardware Manual' ? [['Type', hardwareManualType(item)], ['Region', item.region || '\u2014'], ['Language', item.languageTag || '\u2014']] : []),
+      [item.kind === 'Hardware Manual' ? 'Platform' : 'Detected System', detectedSystem],
       ...(webLink ? [['Web Link', `<a class="meta-link" href="${escapeHtml(webLink)}" target="_blank" rel="noopener noreferrer">${escapeHtml(item.webLink || webLink)}</a>`, true]] : []),
-      ['Publisher', item.publisher || '\u2014'],
+      [item.kind === 'Hardware Manual' ? 'Manual Publisher' : 'Publisher', item.publisher || '\u2014'],
       ['Year', item.year || '\u2014'],
       ['Writer', item.writer || '\u2014'],
       ['Pages', itemPageCountLabel(item)]
@@ -20758,10 +20801,12 @@ function renderDetails(item) {
   }
   updateMetadataTechnicalInfo(item);
   renderDetailReviews(item);
-  renderDetailLaunchBoxLinks(item, null, true);
-  loadDetailLaunchBoxLinks(item);
+  const hardwareTab = document.querySelector('.tab[data-tab="launchbox-links"]');
+  hardwareTab?.classList.toggle('hidden', item.kind === 'Hardware Manual');
+  if (item.kind === 'Hardware Manual' && state.activeTab === 'launchbox-links') activateTab('overview');
+  if (item.kind !== 'Hardware Manual') { renderDetailLaunchBoxLinks(item, null, true); loadDetailLaunchBoxLinks(item); }
   loadPublicReviewsForItem(item);
-  $('editTitle').value = (item.kind === 'Manual' ? item.manualTitle || item.title : item.title) || '';
+  $('editTitle').value = (['Manual','Hardware Manual'].includes(item.kind) ? item.manualTitle || item.title : item.title) || '';
   $('editKind').value = item.kind || 'Manual';
   if ($('editMetadataStatus')) $('editMetadataStatus').value = metadataStatusOf(item);
   $('editCategory').value = item.kind === 'Magazine' ? '' : (preferredPlatformOf(item) || categoryOf(item) || '');
@@ -20774,6 +20819,7 @@ function renderDetails(item) {
   const isMagazine = item.kind === 'Magazine';
   const isStrategyGuide = item.kind === 'Strategy Guide';
   const isManual = item.kind === 'Manual';
+  const isHardware = item.kind === 'Hardware Manual';
   updateTypedMetadataFieldVisibility(item.kind || '');
   setMaybeValue('editMagazineTitle', isMagazine ? (item.magazineTitle || item.series || detectedSystem) : '');
   $('editIssue').value = isMagazine ? (item.issueNumber || '') : '';
@@ -20784,8 +20830,8 @@ function renderDetails(item) {
   setMaybeValue('editIssn', isMagazine ? (item.issn || item.Issn || '') : '');
   setMaybeValue('editPublicationDate', isMagazine ? (item.publicationDate || item.year || '') : '');
   $('editPublisher').value = item.publisher || '';
-  setMaybeValue('editRegion', (isMagazine || isStrategyGuide || isManual) ? item.region : '');
-  setMaybeValue('editLanguageTag', (isMagazine || isStrategyGuide || isManual) ? item.languageTag : '');
+  setMaybeValue('editRegion', (isMagazine || isStrategyGuide || isManual || isHardware) ? item.region : '');
+  setMaybeValue('editLanguageTag', (isMagazine || isStrategyGuide || isManual || isHardware) ? item.languageTag : '');
   setMaybeValue('editPlatformFocus', isMagazine ? item.platformFocus : '');
   setMaybeValue('editPrimarySystem', isMagazine ? item.primarySystem : '');
   setMaybeValue('editMagazineCategory', isMagazine ? item.magazineCategory : '');
@@ -20819,7 +20865,7 @@ function renderDetails(item) {
   setMaybeValue('editStrategySpecialFeatures', isStrategyGuide ? itemList(item.specialFeatures).replace(/^\u2014$/, '') : '');
   setMaybeValue('editCharactersCovered', (isStrategyGuide || isManual) ? itemList(item.charactersCovered).replace(/^\u2014$/, '') : '');
   setMaybeValue('editLocationsCovered', isStrategyGuide ? itemList(item.locationsCovered).replace(/^\u2014$/, '') : '');
-  setMaybeValue('editManualType', isManual ? (item.manualType || 'Instruction Manual') : '');
+  setMaybeValue('editManualType', isHardware ? hardwareManualType(item) : isManual ? (item.manualType || 'Instruction Manual') : '');
   syncDocumentTypeEditor(item);
   setMaybeValue('editIncludedSections', isManual ? itemList(item.includedSections).replace(/^\u2014$/, '') : '');
   setMaybeValue('editControlScheme', isManual ? item.controlScheme : '');
@@ -20913,7 +20959,12 @@ async function saveSelectedMetadata(extra = {}, options = {}) {
       locationsCovered: csvInput('editLocationsCovered'),
       metadataSource: 'Manual edit'
     } : {};
-    const manualPayload = selectedKind === 'Manual' ? {
+    const manualPayload = selectedKind === 'Hardware Manual' ? {
+      manualTitle: $('editTitle')?.value || '',
+      manualType: $('editManualType')?.value || 'Uncategorized',
+      region: $('editRegion')?.value || '',
+      metadataSource: 'Manual edit'
+    } : selectedKind === 'Manual' ? {
       manualTitle: $('editTitle')?.value || '',
       manualType: $('editManualType')?.value || 'Instruction Manual',
       gameTitle: $('editGameTitle')?.value || $('editSeries')?.value || $('editTitle')?.value || '',
@@ -25303,8 +25354,8 @@ function decadeLabel(year) {
   return n ? `${Math.floor(n/10)*10}s` : 'Unknown';
 }
 function renderStatisticsReadingActivity(events) {
-  const groups = ['Manual','Strategy Guide','Magazine'];
-  const colors = ['#6aa6ff','#7fd6b2','#ffd56a'];
+  const groups = ['Manual','Hardware Manual','Strategy Guide','Magazine'];
+  const colors = ['#6aa6ff','#bc9af8','#7fd6b2','#ffd56a'];
   if ($('statisticsReadingLegend')) $('statisticsReadingLegend').innerHTML = groups.map((f,i)=>`<span><i style="--legend-color:${colors[i]}"></i>${f}</span>`).join('');
   const host = $('statisticsReadingActivity');
   if (!host) return;
@@ -25314,6 +25365,7 @@ function renderStatisticsReadingActivity(events) {
 function normalizeReadingKindGroup(kind) {
   const k = String(kind || '').trim().toLowerCase();
   if (k === 'manual') return 'Manual';
+  if (k === 'hardware manual') return 'Hardware Manual';
   if (k === 'strategy guide' || k === 'guide') return 'Strategy Guide';
   if (k === 'magazine') return 'Magazine';
   return '';
@@ -26274,19 +26326,20 @@ document.addEventListener('click', e => {
 if ($('librarySettingsBtn')) $('librarySettingsBtn').addEventListener('click', () => $('libraryDialog').showModal());
 function syncDocumentTypeEditor(item) {
   const select = $('editDocumentType'); if (!select) return;
-  select.querySelectorAll('[data-legacy-subtype]').forEach(option => option.remove());
+  const hardware = item.kind === 'Hardware Manual';
+  const options = hardware ? ['Uncategorized', ...HARDWARE_TYPES] : ['Manual','Reference Card','Map','Controls Card','Operations Manual','Strategy Guide','Magazine'];
   const subtype = String(item.manualType || '').trim();
-  const value = item.kind === 'Manual' ? (/^(manual|instruction manual)$/i.test(subtype) || !subtype ? 'Manual' : subtype) : item.kind;
-  if (![...select.options].some(option => option.value === value)) {
-    const option = new Option(value, value); option.dataset.legacySubtype = 'true'; select.add(option);
-  }
+  const value = hardware ? hardwareManualType(item) : item.kind === 'Manual' ? (/^(manual|instruction manual)$/i.test(subtype) || !subtype ? 'Manual' : subtype) : item.kind;
+  if (!options.includes(value)) options.push(value);
+  select.replaceChildren(...options.map(option => new Option(option, option)));
   select.value = value;
 }
 if ($('editDocumentType')) $('editDocumentType').addEventListener('change', e => {
   const value = e.target.value;
-  const kind = ['Strategy Guide', 'Magazine'].includes(value) ? value : 'Manual';
+  const hardware = $('editKind').value === 'Hardware Manual';
+  const kind = hardware ? 'Hardware Manual' : ['Strategy Guide', 'Magazine'].includes(value) ? value : 'Manual';
   $('editKind').value = kind;
-  $('editManualType').value = kind === 'Manual' ? (value === 'Manual' ? 'Instruction Manual' : value) : '';
+  $('editManualType').value = hardware ? value : kind === 'Manual' ? (value === 'Manual' ? 'Instruction Manual' : value) : '';
   $('editKind').dispatchEvent(new Event('change', { bubbles: true }));
 });
 if ($('editKind')) $('editKind').addEventListener('change', e => {
@@ -26779,7 +26832,7 @@ function serverFilesKindSummaryLabel(kinds = serverFilesSelectedKinds()) {
   const selected = (Array.isArray(kinds) ? kinds : []).filter(kind => METADATA_MANAGER_KIND_FILTERS.includes(kind));
   if (!selected.length) return 'All Content Types';
   if (selected.length === METADATA_MANAGER_KIND_FILTERS.length) return 'All Content Types';
-  return selected.map(kind => kind === 'Strategy Guide' ? 'Strategy Guides' : `${kind}s`).join(', ');
+  return selected.map(kind => kind === 'Strategy Guide' ? 'Strategy Guides' : kind === 'Manual' ? 'Game Manuals' : `${kind}s`).join(', ');
 }
 
 function syncServerFilesKindDropdown() {
@@ -27156,11 +27209,18 @@ function serverFilesTrackTemplateTarget(input) {
 function serverFilesTemplateKindDefinitions() {
   return {
     manual: {
-      label: 'Manuals',
-      singularLabel: 'Manual',
+      label: 'Game Manuals',
+      singularLabel: 'Game Manual',
       inputId: 'serverFilesManualTemplate',
       defaultPresetId: 'guidevault-default-manual',
       defaultTemplate: 'Manuals/{Platform}/{GameTitle}/{Title} - Manual'
+    },
+    hardwareManual: {
+      label: 'Hardware Manuals',
+      singularLabel: 'Hardware Manual',
+      inputId: 'serverFilesHardwareTemplate',
+      defaultPresetId: 'guidevault-default-hardware-manual',
+      defaultTemplate: '{Platform}/{ManualTitle} - {ManualType} - {Region} - {Year}'
     },
     strategyGuide: {
       label: 'Strategy Guides',
@@ -27180,7 +27240,7 @@ function serverFilesTemplateKindDefinitions() {
 }
 
 function serverFilesTemplateKindOrder() {
-  return ['manual', 'strategyGuide', 'magazine'];
+  return ['manual', 'hardwareManual', 'strategyGuide', 'magazine'];
 }
 
 function serverFilesNormalizeTemplateKind(kind = '') {
@@ -27212,6 +27272,7 @@ function serverFilesDefaultTemplatePresets(kind = '') {
       { id: 'manual-flat-title', name: 'Manual Flat Title', template: '{Title}', builtIn: true },
       { id: 'manual-publisher-year', name: 'Manual Publisher / Title / Year', template: '{Publisher}/{Title} - Manual - {Year}', builtIn: true }
     ],
+    hardwareManual: [{ id: 'guidevault-default-hardware-manual', name: 'Hardware Manual Default', template: '{Platform}/{ManualTitle} - {ManualType} - {Region} - {Year}', builtIn: true }],
     strategyGuide: [
       { id: 'guidevault-default-strategy-guide', name: 'GuideVault Strategy Guide Default', template: 'Strategy Guides/{Platform}/{GameTitle}/{Title}', builtIn: true },
       { id: 'strategy-guide-edition', name: 'Strategy Guide with Optional Edition', template: 'Strategy Guides/{Platform}/{GameTitle}/{Title} - {EditionPart}', builtIn: true },
@@ -27378,7 +27439,7 @@ function serverFilesExampleWorkspaceVisible() {
 }
 
 function serverFilesExampleItem(kind) {
-  const expected = { manual: 'Manual', strategyGuide: 'Strategy Guide', magazine: 'Magazine' }[kind];
+  const expected = { manual: 'Manual', hardwareManual: 'Hardware Manual', strategyGuide: 'Strategy Guide', magazine: 'Magazine' }[kind];
   const selected = new Set(serverFilesCurrentSelectedIds());
   const matching = serverFilesMatchingItems().filter(item => item.kind === expected && metadataManagerItemId(item));
   // Prefer checked rows, then an available row of the same content type.
@@ -27477,12 +27538,13 @@ function serverFilesSyncTemplateEditor(kind = serverFilesCurrentTemplateKind()) 
     group.classList.toggle('hidden', group.dataset.serverFilesTokenKind !== normalizedKind);
   });
   const publisherToken = document.querySelector('[data-server-files-token="{Publisher}"]');
-  if (publisherToken) publisherToken.textContent = normalizedKind === 'manual' ? 'Manual Publisher' : 'Publisher';
+  if (publisherToken) publisherToken.textContent = ['manual','hardwareManual'].includes(normalizedKind) ? 'Manual Publisher' : 'Publisher';
   document.querySelectorAll('[data-rule-kinds]').forEach(button => {
     button.classList.toggle('hidden', !button.dataset.ruleKinds.split(',').includes(normalizedKind));
   });
   const selectedCount = serverFilesSelectedItemsFromState().filter(item => {
     if (normalizedKind === 'manual') return item.kind === 'Manual';
+    if (normalizedKind === 'hardwareManual') return item.kind === 'Hardware Manual';
     if (normalizedKind === 'magazine') return item.kind === 'Magazine';
     return item.kind === 'Strategy Guide';
   }).length;
@@ -27530,6 +27592,8 @@ function serverFilesSetActiveTemplateKind(kind = '', options = {}) {
 function serverFilesSetTemplateInputs(templates = {}) {
   const defaults = serverFilesDefaultTemplates();
   const manual = $('serverFilesManualTemplate');
+  const hardware = $('serverFilesHardwareTemplate');
+  if (hardware) hardware.value = String(templates.hardwareManual || defaults.hardwareManual).trim() || defaults.hardwareManual;
   const strategy = $('serverFilesStrategyTemplate');
   const magazine = $('serverFilesMagazineTemplate');
   if (manual) manual.value = String(templates.manual || defaults.manual || '').trim() || defaults.manual;
@@ -27725,6 +27789,7 @@ function serverFilesTemplatesPayload() {
   const defaults = serverFilesDefaultTemplates();
   return {
     manual: String($('serverFilesManualTemplate')?.value || '').trim() || defaults.manual,
+    hardwareManual: String($('serverFilesHardwareTemplate')?.value || '').trim() || defaults.hardwareManual,
     strategyGuide: String($('serverFilesStrategyTemplate')?.value || '').trim() || defaults.strategyGuide,
     magazine: String($('serverFilesMagazineTemplate')?.value || '').trim() || defaults.magazine
   };

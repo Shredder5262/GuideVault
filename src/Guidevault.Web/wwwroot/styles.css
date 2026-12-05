@@ -23112,3 +23112,7 @@ body.colorscape-active.detail-page-mode #detailMagazineScanHost input[type=check
   overflow-wrap: anywhere;
   white-space: normal;
 }
+
+/* Hardware manual sections within the existing library grid. */
+.hardware-section-heading { grid-column: 1 / -1; margin: 16px 0 0; padding: 0 0 8px; border-bottom: 1px solid var(--line); font-size: 17px; }
+.hardware-section-heading small { font-size: 12px; opacity: .7; margin-left: 8px; }

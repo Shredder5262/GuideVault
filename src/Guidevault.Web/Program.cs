@@ -4602,6 +4602,7 @@ static object BuildLibraryInitialPayload(IReadOnlyList<LibraryItem> source, int?
     var manualCount = 0;
     var strategyGuideCount = 0;
     var magazineCount = 0;
+    var hardwareManualCount = 0;
     var manuals = new List<LibraryItem>();
     var guides = new List<LibraryItem>();
     var magazines = new List<LibraryItem>();
@@ -4619,6 +4620,7 @@ static object BuildLibraryInitialPayload(IReadOnlyList<LibraryItem> source, int?
             manualCount++;
             manuals.Add(item);
         }
+        else if (KindEquals(item, "Hardware Manual")) hardwareManualCount++;
         else if (KindEquals(item, "Strategy Guide"))
         {
             strategyGuideCount++;
@@ -4674,7 +4676,7 @@ static object BuildLibraryInitialPayload(IReadOnlyList<LibraryItem> source, int?
         items = selected.Values.ToArray(),
         isPartial = selected.Count < totalCount,
         totalCount,
-        counts = BuildLibraryCountsPayload(totalCount, manualCount, strategyGuideCount, magazineCount),
+        counts = BuildLibraryCountsPayload(totalCount, manualCount, strategyGuideCount, magazineCount, hardwareManualCount),
         generatedAt = DateTimeOffset.UtcNow,
         message = selected.Count < totalCount
             ? $"Fast startup loaded {selected.Count:n0} of {totalCount:n0} indexed item(s); full library is loading in the background."
@@ -4709,12 +4711,13 @@ static IReadOnlyList<LibraryItem> TakeBestLibraryItems(IEnumerable<LibraryItem> 
     return best;
 }
 
-static object BuildLibraryCountsPayload(int all, int manual, int strategyGuide, int magazine) => new
+static object BuildLibraryCountsPayload(int all, int manual, int strategyGuide, int magazine, int hardwareManual) => new
 {
     all,
     manual,
     strategyGuide,
-    magazine
+    magazine,
+    hardwareManual
 };
 
 static object BuildLibraryCounts(IEnumerable<LibraryItem> source)
@@ -4723,6 +4726,7 @@ static object BuildLibraryCounts(IEnumerable<LibraryItem> source)
     var manual = 0;
     var strategyGuide = 0;
     var magazine = 0;
+    var hardwareManual = 0;
     foreach (var item in source ?? Array.Empty<LibraryItem>())
     {
         if (item is null) continue;
@@ -4730,14 +4734,15 @@ static object BuildLibraryCounts(IEnumerable<LibraryItem> source)
         if (KindEquals(item, "Manual")) manual++;
         else if (KindEquals(item, "Strategy Guide")) strategyGuide++;
         else if (KindEquals(item, "Magazine")) magazine++;
+        else if (KindEquals(item, "Hardware Manual")) hardwareManual++;
     }
-    return BuildLibraryCountsPayload(all, manual, strategyGuide, magazine);
+    return BuildLibraryCountsPayload(all, manual, strategyGuide, magazine, hardwareManual);
 }
 
 static IReadOnlyList<LibraryItem> BuildCategoryPreviewCoverItems(IReadOnlyList<LibraryItem> source, string? kind, int limit)
 {
     var targetKinds = string.IsNullOrWhiteSpace(kind)
-        ? new[] { "Manual", "Strategy Guide", "Magazine" }
+        ? new[] { "Manual", "Hardware Manual", "Strategy Guide", "Magazine" }
         : new[] { kind.Trim() };
     var selected = new Dictionary<string, LibraryItem>(StringComparer.OrdinalIgnoreCase);
 
@@ -4885,7 +4890,8 @@ static async Task<IResult> BuildOpdsRootCatalog(HttpRequest request, LibraryCach
         {
             OpdsNavEntry("All Items", "Every indexed manual, strategy guide, and magazine.", "/opds/all"),
             OpdsNavEntry("Recently Added", "Newest indexed items first.", "/opds/recent"),
-            OpdsNavEntry("Manuals", $"{items.Count(i => KindEquals(i, "Manual"))} manual(s).", "/opds/kind/Manual"),
+            OpdsNavEntry("Game Manuals", $"{items.Count(i => KindEquals(i, "Manual"))} manual(s).", "/opds/kind/Manual"),
+            OpdsNavEntry("Hardware Manuals", $"{items.Count(i => KindEquals(i, "Hardware Manual"))} hardware manual(s).", "/opds/kind/Hardware%20Manual"),
             OpdsNavEntry("Strategy Guides", $"{items.Count(i => KindEquals(i, "Strategy Guide"))} strategy guide(s).", "/opds/kind/Strategy%20Guide"),
             OpdsNavEntry("Magazines", $"{items.Count(i => KindEquals(i, "Magazine"))} magazine(s).", "/opds/kind/Magazine"),
             OpdsNavEntry("Categories", "Browse by detected category or system.", "/opds/categories"),
@@ -5319,7 +5325,8 @@ static bool IsMultiPlatformBucket(string? value) =>
 
 static bool ShouldOpdsGroupKind(string? kind) =>
     string.Equals(kind, "Magazine", StringComparison.OrdinalIgnoreCase)
-    || string.Equals(kind, "Manual", StringComparison.OrdinalIgnoreCase);
+    || string.Equals(kind, "Manual", StringComparison.OrdinalIgnoreCase)
+    || string.Equals(kind, "Hardware Manual", StringComparison.OrdinalIgnoreCase);
 
 static string OpdsFirstNonEmpty(params string?[] values) =>
     values.FirstOrDefault(value => !string.IsNullOrWhiteSpace(value))?.Trim() ?? string.Empty;
@@ -5327,7 +5334,8 @@ static string OpdsFirstNonEmpty(params string?[] values) =>
 static string OpdsKindPluralTitle(string? kind)
 {
     if (string.Equals(kind, "Magazine", StringComparison.OrdinalIgnoreCase)) return "Magazines";
-    if (string.Equals(kind, "Manual", StringComparison.OrdinalIgnoreCase)) return "Manuals";
+    if (string.Equals(kind, "Hardware Manual", StringComparison.OrdinalIgnoreCase)) return "Hardware Manuals";
+    if (string.Equals(kind, "Manual", StringComparison.OrdinalIgnoreCase)) return "Game Manuals";
     if (string.Equals(kind, "Strategy Guide", StringComparison.OrdinalIgnoreCase)) return "Strategy Guides";
     return string.IsNullOrWhiteSpace(kind) ? "Items" : kind.Trim();
 }
@@ -5659,7 +5667,9 @@ static List<FileOrganizationPlan> BuildFileOrganizationPlans(IEnumerable<string>
 
 static string FileOrganizationTemplateForKind(JsonElement payload, string kind)
 {
-    var defaults = kind.Equals("Manual", StringComparison.OrdinalIgnoreCase)
+    var defaults = kind.Equals("Hardware Manual", StringComparison.OrdinalIgnoreCase)
+        ? "{Platform}/{ManualTitle} - {ManualType} - {Region} - {Year}"
+        : kind.Equals("Manual", StringComparison.OrdinalIgnoreCase)
         ? "Manuals/{Platform}/{GameTitle}/{Title} - Manual"
         : kind.Equals("Magazine", StringComparison.OrdinalIgnoreCase)
             ? "Magazines/{MagazineSeries}/{Year}/{MagazineSeries} - {IssuePart}"
@@ -5668,7 +5678,9 @@ static string FileOrganizationTemplateForKind(JsonElement payload, string kind)
     if (payload.ValueKind != JsonValueKind.Object) return defaults;
     if (!TryGetJsonProperty(payload, "templates", out var templates) || templates.ValueKind != JsonValueKind.Object) return defaults;
 
-    var key = kind.Equals("Manual", StringComparison.OrdinalIgnoreCase)
+    var key = kind.Equals("Hardware Manual", StringComparison.OrdinalIgnoreCase)
+        ? "hardwareManual"
+        : kind.Equals("Manual", StringComparison.OrdinalIgnoreCase)
         ? "manual"
         : kind.Equals("Magazine", StringComparison.OrdinalIgnoreCase)
             ? "magazine"
@@ -5700,7 +5712,7 @@ static string BuildOrganizationRelativePath(LibraryItem item, string template)
 
     var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
     {
-        ["ContentType"] = item.Kind.Equals("Manual", StringComparison.OrdinalIgnoreCase) ? "Manuals" : item.Kind.Equals("Magazine", StringComparison.OrdinalIgnoreCase) ? "Magazines" : "Strategy Guides",
+        ["ContentType"] = item.Kind.Equals("Hardware Manual", StringComparison.OrdinalIgnoreCase) ? "Hardware Manuals" : item.Kind.Equals("Manual", StringComparison.OrdinalIgnoreCase) ? "Manuals" : item.Kind.Equals("Magazine", StringComparison.OrdinalIgnoreCase) ? "Magazines" : "Strategy Guides",
         ["Kind"] = item.Kind,
         ["Title"] = cleanTitle,
         ["GameTitle"] = FirstNonBlank(item.GameTitle, cleanTitle, cleanManualTitle),
@@ -9723,6 +9735,8 @@ public sealed class GuidevaultLaunchBoxIntegrationStore
             return new GuidevaultLaunchBoxDecisionResult { Success = false, Message = "LaunchBox game id and GuideVault item id are required." };
 
         var item = guidevaultItems.FirstOrDefault(i => string.Equals(i.Id, itemId, StringComparison.OrdinalIgnoreCase));
+        if (item is not null && string.Equals(item.Kind, "Hardware Manual", StringComparison.OrdinalIgnoreCase))
+            return new GuidevaultLaunchBoxDecisionResult { Success = false, Message = "Hardware manuals do not support game matching." };
         if (item is null)
             return new GuidevaultLaunchBoxDecisionResult { Success = false, LaunchBoxGameId = gameId, ItemId = itemId, Message = "GuideVault item was not found in the current library index." };
 
@@ -9788,6 +9802,8 @@ public sealed class GuidevaultLaunchBoxIntegrationStore
             return new GuidevaultLaunchBoxDecisionResult { Success = false, Message = "LaunchBox game id and GuideVault item id are required." };
 
         var item = guidevaultItems.FirstOrDefault(i => string.Equals(i.Id, itemId, StringComparison.OrdinalIgnoreCase));
+        if (item is not null && string.Equals(item.Kind, "Hardware Manual", StringComparison.OrdinalIgnoreCase))
+            return new GuidevaultLaunchBoxDecisionResult { Success = false, Message = "Hardware manuals do not support game matching." };
         lock (_gate)
         {
             var game = _data.Games.FirstOrDefault(g => string.Equals(g.Id, gameId, StringComparison.OrdinalIgnoreCase));
@@ -10206,6 +10222,8 @@ public sealed class GuidevaultLaunchBoxIntegrationStore
             return new GuidevaultLaunchBoxDecisionResult { Success = false, Message = "LaunchBox game id and GuideVault item id are required." };
 
         var item = guidevaultItems.FirstOrDefault(i => string.Equals(i.Id, itemId, StringComparison.OrdinalIgnoreCase));
+        if (item is not null && string.Equals(item.Kind, "Hardware Manual", StringComparison.OrdinalIgnoreCase))
+            return new GuidevaultLaunchBoxDecisionResult { Success = false, Message = "Hardware manuals do not support game matching." };
         lock (_gate)
         {
             var game = _data.Games.FirstOrDefault(g => string.Equals(g.Id, gameId, StringComparison.OrdinalIgnoreCase));
@@ -10590,7 +10608,7 @@ public static class GuidevaultLaunchBoxMatcher
         var restored = new List<GuidevaultLaunchBoxMatch>();
         foreach (var item in guidevaultItems)
         {
-            if (item is null || string.IsNullOrWhiteSpace(item.Id)) continue;
+            if (item is null || string.IsNullOrWhiteSpace(item.Id) || KindEquals(item, "Hardware Manual")) continue;
             if (!string.Equals(item.LaunchBoxMatchStatus, "Confirmed", StringComparison.OrdinalIgnoreCase)) continue;
 
             var matchType = NormalizeMatchType(item.LaunchBoxMatchType);
@@ -10659,6 +10677,7 @@ public static class GuidevaultLaunchBoxMatcher
         var index = new GuidevaultLaunchBoxCandidateIndex();
         foreach (var item in items ?? Array.Empty<LibraryItem>())
         {
+            if (KindEquals(item, "Hardware Manual")) continue;
             var matchType = MatchTypeFromItem(item);
             var targetList = ItemsForType(index, matchType);
             targetList.Add(item);
@@ -10707,6 +10726,7 @@ public static class GuidevaultLaunchBoxMatcher
 
     private static IReadOnlyList<LibraryItem> GetLikelyCandidates(GuidevaultLaunchBoxGame game, GuidevaultLaunchBoxCandidateIndex index, string matchType)
     {
+        if (string.Equals(matchType, "Hardware Manual", StringComparison.OrdinalIgnoreCase)) return Array.Empty<LibraryItem>();
         var candidates = new Dictionary<string, LibraryItem>(StringComparer.OrdinalIgnoreCase);
         void Add(IEnumerable<LibraryItem>? items)
         {
@@ -11483,10 +11503,11 @@ public static class GuidevaultLaunchBoxMatcher
     }
 
     public static bool IsActiveMatchStatus(string? status) => string.Equals(status, "AutoMatched", StringComparison.OrdinalIgnoreCase) || string.Equals(status, "Confirmed", StringComparison.OrdinalIgnoreCase);
-    public static string MatchTypeFromItem(LibraryItem item) => KindEquals(item, "Magazine") ? "Magazine" : KindEquals(item, "Strategy Guide") ? "Strategy Guide" : "Manual";
+    public static string MatchTypeFromItem(LibraryItem item) => KindEquals(item, "Hardware Manual") ? "Hardware Manual" : KindEquals(item, "Magazine") ? "Magazine" : KindEquals(item, "Strategy Guide") ? "Strategy Guide" : "Manual";
     public static string NormalizeMatchType(string? value)
     {
         var text = Clean(value).ToLowerInvariant().Replace("_", " ").Replace("-", " ");
+        if (text.Contains("hardware")) return "Hardware Manual";
         if (text.Contains("magazine") || text.Contains("issue")) return "Magazine";
         if (text.Contains("strategy") || text.Contains("guide")) return "Strategy Guide";
         if (text.Contains("manual") || text.Contains("instruction")) return "Manual";
@@ -14467,6 +14488,7 @@ public sealed record LibraryDefinition(string Name, string Type, List<string> Fo
         var hint = string.Join(' ', new[] { name ?? string.Empty }.Concat(folders ?? Array.Empty<string>())).ToLowerInvariant();
         if (Regex.IsMatch(hint, @"\b(magazine|magazines|issues|publication|publications)\b", RegexOptions.IgnoreCase)) return "Magazines";
         if (Regex.IsMatch(hint, @"\b(strategy\s*guides?|walkthroughs?|solution\s*guides?|hint\s*books?)\b", RegexOptions.IgnoreCase)) return "Strategy Guides";
+        if (Regex.IsMatch(hint, @"\bhardware\s*manuals?\b", RegexOptions.IgnoreCase)) return "Hardware Manuals";
         if (Regex.IsMatch(hint, @"\b(manuals?|instruction\s*booklets?|game\s*program\s*instructions?)\b", RegexOptions.IgnoreCase)) return "Manuals";
         return "Mixed";
     }
@@ -14476,7 +14498,8 @@ public sealed record LibraryDefinition(string Name, string Type, List<string> Fo
         var value = (type ?? string.Empty).Trim().ToLowerInvariant();
         return value switch
         {
-            "manual" or "manuals" => "Manuals",
+            "hardware manual" or "hardware manuals" => "Hardware Manuals",
+            "manual" or "manuals" or "game manual" or "game manuals" => "Manuals",
             "strategy guide" or "strategy guides" or "guide" or "guides" => "Strategy Guides",
             "magazine" or "magazines" => "Magazines",
             _ => "Mixed"
@@ -15673,7 +15696,7 @@ public sealed class MetadataStore
                 }
                 return item;
             }
-            var kind = First(o.Kind, item.Kind);
+            var kind = string.Equals(item.LibraryType, "Hardware Manuals", StringComparison.OrdinalIgnoreCase) ? "Hardware Manual" : First(o.Kind, item.Kind);
             var category = First(o.Category, item.Category);
             var system = First(o.System, item.System);
             var gameReleaseYear = (kind == "Strategy Guide" || kind == "Manual") ? First(o.GameReleaseYear, item.GameReleaseYear) : string.Empty;
@@ -15706,8 +15729,8 @@ public sealed class MetadataStore
                 MagazineTitle = kind == "Magazine" ? First(o.MagazineTitle, item.MagazineTitle) : string.Empty,
                 Volume = kind == "Magazine" ? First(o.Volume, item.Volume) : string.Empty,
                 CoverDate = kind == "Magazine" ? First(o.CoverDate, item.CoverDate) : string.Empty,
-                PublicationDate = (kind == "Magazine" || kind == "Strategy Guide" || kind == "Manual") ? First(o.PublicationDate, item.PublicationDate) : string.Empty,
-                Region = (kind == "Magazine" || kind == "Strategy Guide" || kind == "Manual") ? First(o.Region, item.Region) : string.Empty,
+                PublicationDate = (kind == "Magazine" || kind == "Strategy Guide" || kind == "Manual" || kind == "Hardware Manual") ? First(o.PublicationDate, item.PublicationDate) : string.Empty,
+                Region = (kind == "Magazine" || kind == "Strategy Guide" || kind == "Manual" || kind == "Hardware Manual") ? First(o.Region, item.Region) : string.Empty,
                 PlatformFocus = kind == "Magazine" ? First(o.PlatformFocus, item.PlatformFocus) : string.Empty,
                 PrimarySystem = kind == "Magazine" ? First(o.PrimarySystem, item.PrimarySystem) : string.Empty,
                 MagazineCategory = kind == "Magazine" ? First(o.MagazineCategory, item.MagazineCategory) : string.Empty,
@@ -15732,8 +15755,8 @@ public sealed class MetadataStore
                 GuideTopics = kind == "Strategy Guide" && o.GuideTopics is not null ? CleanDistinct(o.GuideTopics) : (item.GuideTopics ?? []),
                 CharactersCovered = (kind == "Strategy Guide" || kind == "Manual") && o.CharactersCovered is not null ? CleanDistinct(o.CharactersCovered) : (item.CharactersCovered ?? []),
                 LocationsCovered = kind == "Strategy Guide" && o.LocationsCovered is not null ? CleanDistinct(o.LocationsCovered) : (item.LocationsCovered ?? []),
-                ManualTitle = kind == "Manual" ? First(o.ManualTitle, item.ManualTitle) : string.Empty,
-                ManualType = kind == "Manual" ? First(o.ManualType, item.ManualType) : string.Empty,
+                ManualTitle = (kind == "Manual" || kind == "Hardware Manual") ? First(o.ManualTitle, item.ManualTitle) : string.Empty,
+                ManualType = (kind == "Manual" || kind == "Hardware Manual") ? First(o.ManualType, item.ManualType) : string.Empty,
                 IncludedSections = kind == "Manual" && o.IncludedSections is not null ? CleanDistinct(o.IncludedSections) : (item.IncludedSections ?? []),
                 ControlScheme = kind == "Manual" ? First(o.ControlScheme, item.ControlScheme) : string.Empty,
                 ItemsCovered = kind == "Manual" && o.ItemsCovered is not null ? CleanDistinct(o.ItemsCovered) : (item.ItemsCovered ?? []),
@@ -15758,7 +15781,7 @@ public sealed class MetadataStore
     public static LibraryItem ApplyUpdateSnapshot(LibraryItem item, ItemMetadataUpdate update)
     {
         item = MagazineIdentifiers.Normalize(item);
-        var kind = string.IsNullOrWhiteSpace(update.Kind) ? item.Kind : update.Kind.Trim();
+        var kind = string.Equals(item.LibraryType, "Hardware Manuals", StringComparison.OrdinalIgnoreCase) ? "Hardware Manual" : string.IsNullOrWhiteSpace(update.Kind) ? item.Kind : update.Kind.Trim();
         var category = string.IsNullOrWhiteSpace(update.Category) ? item.Category : update.Category.Trim();
         var system = string.IsNullOrWhiteSpace(update.System) ? item.System : update.System.Trim();
         var gameReleaseYear = (kind == "Strategy Guide" || kind == "Manual") ? Keep(update.GameReleaseYear, item.GameReleaseYear) : item.GameReleaseYear;
@@ -15791,8 +15814,8 @@ public sealed class MetadataStore
             MagazineTitle = kind == "Magazine" ? Keep(update.MagazineTitle, item.MagazineTitle) : item.MagazineTitle,
             Volume = kind == "Magazine" ? Keep(update.Volume, item.Volume) : item.Volume,
             CoverDate = kind == "Magazine" ? Keep(update.CoverDate, item.CoverDate) : item.CoverDate,
-            PublicationDate = (kind == "Magazine" || kind == "Strategy Guide" || kind == "Manual") ? Keep(update.PublicationDate, item.PublicationDate) : item.PublicationDate,
-            Region = (kind == "Magazine" || kind == "Strategy Guide" || kind == "Manual") ? Keep(update.Region, item.Region) : item.Region,
+            PublicationDate = (kind == "Magazine" || kind == "Strategy Guide" || kind == "Manual" || kind == "Hardware Manual") ? Keep(update.PublicationDate, item.PublicationDate) : item.PublicationDate,
+            Region = (kind == "Magazine" || kind == "Strategy Guide" || kind == "Manual" || kind == "Hardware Manual") ? Keep(update.Region, item.Region) : item.Region,
             PlatformFocus = kind == "Magazine" ? Keep(update.PlatformFocus, item.PlatformFocus) : item.PlatformFocus,
             PrimarySystem = kind == "Magazine" ? Keep(update.PrimarySystem, item.PrimarySystem) : item.PrimarySystem,
             MagazineCategory = kind == "Magazine" ? Keep(update.MagazineCategory, item.MagazineCategory) : item.MagazineCategory,
@@ -15817,8 +15840,8 @@ public sealed class MetadataStore
             GuideTopics = kind == "Strategy Guide" && update.GuideTopics is not null ? CleanDistinct(update.GuideTopics) : item.GuideTopics,
             CharactersCovered = (kind == "Strategy Guide" || kind == "Manual") && update.CharactersCovered is not null ? CleanDistinct(update.CharactersCovered) : item.CharactersCovered,
             LocationsCovered = kind == "Strategy Guide" && update.LocationsCovered is not null ? CleanDistinct(update.LocationsCovered) : item.LocationsCovered,
-            ManualTitle = kind == "Manual" ? Keep(update.ManualTitle, item.ManualTitle) : item.ManualTitle,
-            ManualType = kind == "Manual" ? Keep(update.ManualType, item.ManualType) : item.ManualType,
+            ManualTitle = (kind == "Manual" || kind == "Hardware Manual") ? Keep(update.ManualTitle, item.ManualTitle) : item.ManualTitle,
+            ManualType = (kind == "Manual" || kind == "Hardware Manual") ? Keep(update.ManualType, item.ManualType) : item.ManualType,
             IncludedSections = kind == "Manual" && update.IncludedSections is not null ? CleanDistinct(update.IncludedSections) : item.IncludedSections,
             ControlScheme = kind == "Manual" ? Keep(update.ControlScheme, item.ControlScheme) : item.ControlScheme,
             ItemsCovered = kind == "Manual" && update.ItemsCovered is not null ? CleanDistinct(update.ItemsCovered) : item.ItemsCovered,
@@ -16635,7 +16658,7 @@ public sealed class LibraryCache
         var value = (libraryType ?? string.Empty).Trim().ToLowerInvariant();
         return value switch
         {
-            "manual" or "manuals" or "strategy guide" or "strategy guides" or "guide" or "guides" or "magazine" or "magazines" => 2,
+            "hardware manual" or "hardware manuals" or "manual" or "manuals" or "strategy guide" or "strategy guides" or "guide" or "guides" or "magazine" or "magazines" => 2,
             "mixed" or "" => 0,
             _ => 1
         };
@@ -16655,7 +16678,8 @@ public sealed class LibraryCache
 
         var expectedKind = (libraryType ?? string.Empty).Trim().ToLowerInvariant() switch
         {
-            "manual" or "manuals" => "Manual",
+            "hardware manual" or "hardware manuals" => "Hardware Manual",
+            "manual" or "manuals" or "game manual" or "game manuals" => "Manual",
             "strategy guide" or "strategy guides" or "guide" or "guides" => "Strategy Guide",
             "magazine" or "magazines" => "Magazine",
             _ => string.Empty
@@ -17245,6 +17269,16 @@ public static class MetadataInferer
         var lowerPath = relativePath.Replace('\\', '/').ToLowerInvariant();
         var kind = KindFromLibraryType(libraryType) ?? DetectKind(lowerName, lowerPath);
         var system = DetectSystem(lowerName, lowerPath);
+        if (kind == "Hardware Manual")
+        {
+            // Dedicated root uses a platform folder. Prefer it to incidental words in an accessory name.
+            var parts = relativePath.Replace('\\', '/').Split('/', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            if (parts.Length > 1)
+            {
+                var folderSystem = DetectSystemFromText(parts[0]);
+                system = IsUnsorted(folderSystem) ? parts[0] : folderSystem;
+            }
+        }
         var category = DetectCategory(kind, system, relativePath, lowerName, lowerPath);
         var publisher = DetectPublisher(lowerName, lowerPath);
 
@@ -17355,7 +17389,7 @@ public static class MetadataInferer
             Isbn13: string.Empty,
             LanguageTag: string.Empty,
             PublicationDate: kind == "Strategy Guide" ? year : string.Empty,
-            Region: kind == "Strategy Guide" ? DetectRegion(name, relativePath) : string.Empty,
+            Region: (kind == "Strategy Guide" || kind == "Hardware Manual") ? DetectRegion(name, relativePath) : string.Empty,
             AssociatedPlatforms: associatedPlatforms,
             PlatformMatchTitle: platformMatchTitle,
             PlatformResolverSource: associatedPlatforms.Length > 0 ? "Folder/File name" : string.Empty,
@@ -17543,8 +17577,8 @@ public static class MetadataInferer
             MagazineTitle = inferred.Kind == "Magazine" ? magazineTitle : string.Empty,
             Volume = inferred.Kind == "Magazine" ? volume : string.Empty,
             CoverDate = inferred.Kind == "Magazine" ? coverDate : string.Empty,
-            PublicationDate = inferred.Kind == "Magazine" || inferred.Kind == "Strategy Guide" ? publicationDate : string.Empty,
-            Region = inferred.Kind == "Magazine" || inferred.Kind == "Strategy Guide" ? region : string.Empty,
+            PublicationDate = inferred.Kind == "Magazine" || inferred.Kind == "Strategy Guide" || inferred.Kind == "Hardware Manual" ? publicationDate : string.Empty,
+            Region = inferred.Kind == "Magazine" || inferred.Kind == "Strategy Guide" || inferred.Kind == "Hardware Manual" ? region : string.Empty,
             PlatformFocus = inferred.Kind == "Magazine" ? platformFocus : string.Empty,
             PrimarySystem = inferred.Kind == "Magazine" ? primarySystem : string.Empty,
             MagazineCategory = inferred.Kind == "Magazine" ? magazineCategory : string.Empty,
@@ -17808,7 +17842,8 @@ public static class MetadataInferer
         var value = (libraryType ?? string.Empty).Trim().ToLowerInvariant();
         return value switch
         {
-            "manual" or "manuals" => "Manual",
+            "hardware manual" or "hardware manuals" => "Hardware Manual",
+            "manual" or "manuals" or "game manual" or "game manuals" => "Manual",
             "strategy guide" or "strategy guides" or "guide" or "guides" => "Strategy Guide",
             "magazine" or "magazines" => "Magazine",
             _ => null
@@ -17984,7 +18019,7 @@ public static class MetadataInferer
             return IsUnsorted(system) ? "Unsorted Strategy Guides" : system;
         }
 
-        return system == "Unsorted" ? "Unsorted Manuals" : system;
+        return system == "Unsorted" ? (kind == "Hardware Manual" ? "Unsorted Hardware Manuals" : "Unsorted Manuals") : system;
     }
 
     public static StrategyGuideBookFields ExtractStrategyGuideBookFields(params string[] values)
@@ -18472,6 +18507,13 @@ public static class GuidevaultNativeMetadata
             Put(metadata, "specialFeatures", update.SpecialFeatures ?? item.SpecialFeatures);
             Put(metadata, "includedExtras", update.IncludedExtras ?? item.IncludedExtras);
         }
+        else if (kind.Equals("Hardware Manual", StringComparison.OrdinalIgnoreCase))
+        {
+            Put(metadata, "manualTitle", First(update.ManualTitle, item.ManualTitle));
+            Put(metadata, "manualType", First(update.ManualType, item.ManualType));
+            Put(metadata, "publicationDate", First(update.PublicationDate, item.PublicationDate));
+            Put(metadata, "region", First(update.Region, item.Region));
+        }
         else if (kind.Equals("Manual", StringComparison.OrdinalIgnoreCase))
         {
             Put(metadata, "manualTitle", First(update.ManualTitle, item.ManualTitle));
@@ -18911,7 +18953,7 @@ public static class GuidevaultNativeMetadata
 
     private static Dictionary<string, object?>? BuildConfirmedLaunchBoxAssociation(LibraryItem item, ItemMetadataUpdate update, string kind, GuidevaultLaunchBoxIntegrationData? launchBoxData)
     {
-        if (launchBoxData is null || item is null) return null;
+        if (launchBoxData is null || item is null || string.Equals(kind, "Hardware Manual", StringComparison.OrdinalIgnoreCase) || string.Equals(item.Kind, "Hardware Manual", StringComparison.OrdinalIgnoreCase)) return null;
 
         var matchType = GuidevaultLaunchBoxMatcher.NormalizeMatchType(kind);
         if (string.IsNullOrWhiteSpace(matchType)) matchType = GuidevaultLaunchBoxMatcher.MatchTypeFromItem(item);
