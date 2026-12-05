@@ -16315,8 +16315,19 @@ function metadataManagerTopicValue(item) {
   return itemArray(item?.tags).join(', ');
 }
 
+// GUIDEVAULT_MANUAL_TITLE_CONSISTENCY_V1
+function gameInstructionManualType(value) {
+  return /^(?:manual|(?:game )?instruction manual)?$/i.test(String(value || '').trim());
+}
+function gameManualTypeLabel(value) {
+  return gameInstructionManualType(value) ? 'Game Instruction Manual' : String(value || '').trim();
+}
 function metadataManagerItemName(item) {
   if (!item) return '';
+  if (item.kind === 'Manual') {
+    const manual = String(item.manualTitle || '').trim();
+    if (manual) return manual;
+  }
   const title = String(item.title || item.Title || '').trim();
   if (title) return title;
   if (item.kind === 'Magazine') {
@@ -16464,6 +16475,7 @@ function metadataManagerSummaryStats(items) {
 function metadataManagerFieldValue(item, field) {
   if (field === 'metadataStatus') return metadataStatusOf(item);
   if (field === 'name') return metadataManagerItemName(item);
+  if (field === 'manualType' && item?.kind === 'Manual') return gameManualTypeLabel(item.manualType);
   if (field === 'category') return item?.kind === 'Magazine' ? '' : metadataManagerCategoryValue(item);
   if (field === 'series') return metadataManagerSeriesValue(item);
   if (field === 'publisher') return item.publisher || '';
@@ -16570,6 +16582,8 @@ function metadataManagerRowPayload(item, changes = {}) {
       payload.title = value;
       if (item.kind === 'Manual') payload.manualTitle = value;
       if (item.kind === 'Strategy Guide') payload.strategyGuideTitle = value;
+    } else if (field === 'manualType' && item.kind === 'Manual') {
+      payload.manualType = gameInstructionManualType(value) ? 'Instruction Manual' : String(value ?? '');
     } else if (field === 'magazineTitle' && item.kind === 'Magazine') {
       payload.magazineTitle = value;
       payload.series = value;
@@ -17080,7 +17094,7 @@ function renderMetadataManager() {
   const selectAll = $('metadataManagerSelectAll'); if (selectAll) { selectAll.textContent = `Select all ${items.length.toLocaleString()} filtered`; selectAll.disabled = !items.length; }
   const selectPage = $('metadataManagerSelectPage'); if (selectPage) selectPage.disabled = !renderedItems.length;
   const clear = $('metadataManagerClearSelection'); if (clear) clear.disabled = !selectedSet.size;
-  ['metadataManagerApplyBatch','metadataManagerNormalizeSelected','metadataManagerWriteBackSelected','metadataManagerScrape'].forEach(id => { const el = $(id); if (el) el.disabled = !selectedSet.size; });
+  ['metadataManagerApplyBatch','metadataManagerNormalizeSelected','metadataManagerCleanManualTitles','metadataManagerWriteBackSelected','metadataManagerScrape'].forEach(id => { const el = $(id); if (el) el.disabled = !selectedSet.size; });
   const magazineScanButton = $('metadataManagerScrape'); if (magazineScanButton) { const scanItems=metadataManagerSelectedItems(); magazineScanButton.classList.toggle('hidden', !selectedKinds.has('Magazine') || !currentUserIsAdmin()); magazineScanButton.disabled=scanItems.length<1 || scanItems.length>5 || scanItems.some(x=>x.kind!=='Magazine'); magazineScanButton.title='Select 1–5 magazine issues only'; }
   const sourcePanel = $('metadataManagerSourcePanel'); if (sourcePanel) { sourcePanel.hidden = !selectedKinds.has('Strategy Guide'); if (sourcePanel.hidden) sourcePanel.open = false; }
   const summary = $('metadataManagerSummary');
@@ -18379,6 +18393,37 @@ function metadataBatchSelectAllFields(source, checked = true) {
   renderMetadataBatchSourceResults();
 }
 
+// Only remove an explicit trailing instruction-manual descriptor. Do not infer a game title.
+function cleanGameInstructionManualTitle(value) {
+  const title = String(value || '').trim();
+  const cleaned = title.replace(/(?:\s*[-–—:]\s*|\s+)\(?(?:game\s+)?instruction\s+manual\)?\s*$/i, '').trim();
+  return cleaned && cleaned !== title ? cleaned : title;
+}
+function metadataManagerStageManualTitleCleanup() {
+  const manager = state.metadataManager;
+  if (!manager) return;
+  if (Object.keys(manager.dirty || {}).length) {
+    metadataManagerSetStatus('Save or discard existing edits before cleaning manual titles.', 'error');
+    return;
+  }
+  const items = metadataManagerSelectedItems();
+  const pending = [];
+  let locked = 0, skipped = 0;
+  for (const item of items) {
+    if (item.kind !== 'Manual' || !gameInstructionManualType(item.manualType)) { skipped++; continue; }
+    const id = metadataManagerItemId(item);
+    const before = metadataManagerItemName(item);
+    const after = cleanGameInstructionManualTitle(before);
+    if (!id || !after || after === before) { skipped++; continue; }
+    if (isMetadataFieldLocked(item, 'title') || isMetadataFieldLocked(item, 'manualTitle')) { locked++; continue; }
+    pending.push([id, after]);
+  }
+  manager.dirty = manager.dirty || {};
+  for (const [id, name] of pending) manager.dirty[id] = {name};
+  renderMetadataManager();
+  metadataManagerSetStatus(`Staged ${pending.length} manual title(s); ${locked} locked, ${skipped} unchanged or ineligible. Review the edited rows, then click Save Edited Rows. No data written yet.`, pending.length ? 'success' : '');
+}
+
 async function metadataManagerNormalizeSelected() {
   const items = metadataManagerSelectedItems();
   if (!items.length) {
@@ -18670,6 +18715,7 @@ async function metadataManagerImportFile(file, format = 'json') {
             if (format === 'csv' && (!metadataManagerFieldsForKind(item.kind).has(field) || !String(rawValue ?? '').trim())) return;
             let value = rawValue;
             if (field === 'metadataStatus') value = normalizeMetadataStatus(rawValue);
+            else if (field === 'manualType' && item.kind === 'Manual') value = gameManualTypeLabel(rawValue);
             else if (METADATA_MANAGER_ARRAY_FIELDS.has(field) || field === 'topics') value = Array.isArray(rawValue) ? rawValue.join(', ') : String(rawValue ?? '');
             else value = String(rawValue ?? '');
             const current = pending.get(id)?.[field] ?? state.metadataManager.dirty[id]?.[field] ?? metadataManagerFieldValue(item, field);
@@ -20012,7 +20058,7 @@ function magazineOverviewHtml(item) {
 function manualOverviewHtml(item) {
   const gameTitle = item.gameTitle || item.platformMatchTitle || item.series || item.title || '';
   const manualTitle = item.manualTitle || item.title || '';
-  const manualType = item.manualType || 'Instruction Manual';
+  const manualType = gameManualTypeLabel(item.manualType);
   const systemLabel = detailSystemLabelForItem(item);
   const identityTags = [manualType, systemLabel, item.gameReleaseYear || item.year].filter(Boolean);
   const rating = String(item?.rating || '').trim();
@@ -26437,9 +26483,9 @@ function syncDocumentTypeEditor(item) {
   const hardware = item.kind === 'Hardware Manual';
   const options = hardware ? ['Uncategorized', ...HARDWARE_TYPES] : ['Manual','Reference Card','Map','Controls Card','Operations Manual','Strategy Guide','Magazine'];
   const subtype = String(item.manualType || '').trim();
-  const value = hardware ? hardwareManualType(item) : item.kind === 'Manual' ? (/^(manual|instruction manual)$/i.test(subtype) || !subtype ? 'Manual' : subtype) : item.kind;
+  const value = hardware ? hardwareManualType(item) : item.kind === 'Manual' ? (gameInstructionManualType(subtype) ? 'Manual' : subtype) : item.kind;
   if (!options.includes(value)) options.push(value);
-  select.replaceChildren(...options.map(option => new Option(option, option)));
+  select.replaceChildren(...options.map(option => new Option(!hardware && option === 'Manual' ? 'Game Instruction Manual' : option, option)));
   select.value = value;
 }
 if ($('editDocumentType')) $('editDocumentType').addEventListener('change', e => {
@@ -28304,6 +28350,7 @@ if ($('metadataManagerCollapseRows')) $('metadataManagerCollapseRows').addEventL
 if ($('metadataManagerSelectAll')) $('metadataManagerSelectAll').addEventListener('click', () => { const n = metadataManagerEditableItems().length; if (n <= 250 || window.confirm(`Select all ${n} filtered records, including other pages?`)) metadataManagerSelectVisible(true); });
 if ($('metadataManagerClearSelection')) $('metadataManagerClearSelection').addEventListener('click', () => { state.metadataManager.selectedIds = []; renderMetadataManager(); });
 if ($('metadataManagerApplyBatch')) $('metadataManagerApplyBatch').addEventListener('click', async () => { try { await metadataManagerApplyBatch(); } catch (err) { console.error(err); metadataManagerSetStatus(`Batch apply failed: ${err?.message || err}`, 'error'); } });
+if ($('metadataManagerCleanManualTitles')) $('metadataManagerCleanManualTitles').addEventListener('click', metadataManagerStageManualTitleCleanup);
 if ($('metadataManagerNormalizeSelected')) $('metadataManagerNormalizeSelected').addEventListener('click', async () => { try { await metadataManagerNormalizeSelected(); } catch (err) { console.error(err); metadataManagerSetStatus(`Normalize failed: ${err?.message || err}`, 'error'); } });
 if ($('metadataManagerSaveDirty')) $('metadataManagerSaveDirty').addEventListener('click', async () => { try { await metadataManagerSaveDirtyRows(); } catch (err) { console.error(err); metadataManagerSetStatus(`Save failed: ${err?.message || err}`, 'error'); } });
 if ($('metadataManagerExportCsv')) $('metadataManagerExportCsv').addEventListener('click', metadataManagerExportCsv);

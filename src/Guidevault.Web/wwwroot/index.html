@@ -330,7 +330,7 @@ body.colorscape-active #detailMagazineScanHost .gv-verify-evidence{background:rg
               <section id="metadataPanel" class="tab-panel hidden">
                 <div class="edit-grid">
                   <label id="editTitleLabel">Title<input id="editTitle" /></label>
-                  <label id="editDocumentTypeLabel">Type<select id="editDocumentType"><option value="Manual">Manual</option><option>Reference Card</option><option>Map</option><option>Controls Card</option><option>Operations Manual</option><option>Strategy Guide</option><option>Magazine</option></select><select id="editKind" hidden aria-hidden="true" tabindex="-1"><option>Manual</option><option>Hardware Manual</option><option>Strategy Guide</option><option>Magazine</option></select></label>
+                  <label id="editDocumentTypeLabel">Type<select id="editDocumentType"><option value="Manual">Game Instruction Manual</option><option>Reference Card</option><option>Map</option><option>Controls Card</option><option>Operations Manual</option><option>Strategy Guide</option><option>Magazine</option></select><select id="editKind" hidden aria-hidden="true" tabindex="-1"><option>Manual</option><option>Hardware Manual</option><option>Strategy Guide</option><option>Magazine</option></select></label>
                   <label id="editMetadataStatusLabel">Metadata Status<select id="editMetadataStatus">
                     <option value="Unreviewed">Unreviewed</option>
                     <option value="Needs Review">Needs Review</option>
@@ -1320,6 +1320,7 @@ body.colorscape-active #detailMagazineScanHost .gv-verify-evidence{background:rg
 
                 <button id="metadataManagerApplyBatch" class="primary" type="button">Apply to Selected</button>
                 <button id="metadataManagerNormalizeSelected" class="ghost" type="button">Normalize Selected</button>
+                <button id="metadataManagerCleanManualTitles" class="ghost" type="button" disabled>Clean Instruction Manual Titles</button>
                 <button id="metadataManagerWriteBackSelected" class="ghost" type="button">Write JSON to Selected Files</button>
                 <button id="metadataManagerOpenFilesWorkspace" class="ghost" type="button">Open JSON Write-Back</button>
               </div>
