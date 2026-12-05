@@ -19472,13 +19472,30 @@ public static class ArchiveReader
         if (!TryVerifyWritableDirectory(targetDirectory, out var writeError))
             return new ArchiveMetadataWriteResult(false, BuildReadOnlyMetadataExportMessage(targetDirectory, writeError), metadataFileName, string.Empty, false, archivePath);
 
-        if (ext.Equals(".cbz", StringComparison.OrdinalIgnoreCase) && IsFileReadOnly(archivePath))
+        // GUIDEVAULT_NFS_WRITEBACK_V1: Unix mode-derived ReadOnly attributes can
+        // disagree with the effective access granted by NFS/ACLs. Preserve the
+        // explicit Windows attribute check; ask the filesystem on Unix instead.
+        if (OperatingSystem.IsWindows() && ext.Equals(".cbz", StringComparison.OrdinalIgnoreCase) && IsFileReadOnly(archivePath))
             return new ArchiveMetadataWriteResult(false, $"Unable to write Guidevault metadata: the source CBZ is marked read-only. Clear the read-only file attribute or mount the library read/write, then try export again. Path: {archivePath}", metadataFileName, string.Empty, false, archivePath);
 
         try
         {
             if (ext.Equals(".cbz", StringComparison.OrdinalIgnoreCase))
             {
+                if (!OperatingSystem.IsWindows())
+                {
+                    try
+                    {
+                        // FileMode.Open never creates or truncates the source.
+                        // No bytes are written; a successful open verifies effective access.
+                        using (new FileStream(archivePath, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete)) { }
+                    }
+                    catch (Exception ex) when (IsReadOnlyOrPermissionException(ex))
+                    {
+                        return new ArchiveMetadataWriteResult(false, $"Unable to write Guidevault metadata: effective write access to the source CBZ was denied. Path: {archivePath}. Details: {ex.Message}", metadataFileName, string.Empty, false, archivePath);
+                    }
+                }
+
                 await RewriteZipWithMetadataAsync(archivePath, archivePath, metadataFileName, json);
                 ClearCacheForWrittenArchive(archivePath);
                 return new ArchiveMetadataWriteResult(true, $"Wrote {metadataFileName} into the CBZ archive.", metadataFileName, archivePath, false, archivePath);
