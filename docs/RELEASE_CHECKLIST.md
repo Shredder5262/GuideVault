@@ -89,6 +89,6 @@ THIRD-PARTY-NOTICES.md
 CHECKSUMS.txt
 ```
 
-The zip should not contain a personal machine path, a parent folder such as `C:\Users\...`, `settings.json`, or `auth-session.dat`.
+The zip should not contain a personal machine path, a parent folder such as `C:\Path\To\...`, `settings.json`, or `auth-session.dat`.
 
 Confirm the adjacent `.sha256` file matches the published release ZIP. For a source release, run `.\scripts\Package-Source.ps1` from a clean Git worktree so build output, nested archives, and repository metadata are excluded.
