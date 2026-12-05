@@ -7,6 +7,7 @@ Guidevault is designed to scan and index local files. It does not upload, move, 
 Guidevault is focused on video game literature:
 
 - Game manuals
+- Hardware manuals
 - Strategy guides
 - Gaming magazines
 - Maps and inserts
@@ -27,9 +28,12 @@ Guidevault can scan any configured folder, but a predictable structure makes bro
 
 ```text
 Guidevault Library/
-  Manuals/
+  Game Manuals/
     Nintendo Entertainment System/
     Super Nintendo Entertainment System/
+    Sega Genesis/
+  Hardware Manuals/
+    Nintendo 64/
     Sega Genesis/
   Strategy Guides/
     Nintendo/
@@ -53,8 +57,8 @@ Container: /data/library
 Existing library mount example:
 
 ```text
-Host:      D:/Digital Literature
-Container: /library
+Host:      C:/Path/To/Library
+Container: /data/library
 ```
 
 Inside Guidevault, always scan the container path, not the host path.
@@ -73,10 +77,13 @@ Recommended workflow:
 
 ## Content classification
 
-Guidevault separates content into three main types:
+Guidevault separates content into four main types:
 
-- Manual
+- Game Manuals
+- Hardware Manuals
 - Strategy Guide
 - Magazine
+
+Configure hardware manuals as their own library root and use Type to classify system, controller and accessory hardware. Existing game manual roots do not need to be renamed.
 
 Some mixed or unusual items may need manual correction after scan.

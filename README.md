@@ -2,16 +2,20 @@
 
 **A self-hosted library and reader for video game literature.**
 
-GuideVault organizes game **manuals**, **strategy guides**, **magazines**, and related reference documents in one searchable library. It scans existing files, builds an index, and provides a browser-based reader with metadata and collection-management tools. Your original library files remain in place during normal scanning.
+GuideVault organizes **game manuals**, **hardware manuals**, **strategy guides**, **magazines**, and related reference documents in one searchable library. It scans existing files, builds an index, and provides a browser-based reader with metadata and collection-management tools. Your original library files remain in place during normal scanning.
 
-![GuideVault library interface](docs/images/guidevault-main.png)
+[![GuideVault library and reader slideshow](docs/images/guidevault-showcase.gif)](docs/SCREENSHOTS.md)
+
+[View all full-size screenshots](docs/SCREENSHOTS.md)
 
 ## Features
 
-- **Game-literature library:** browse and search manuals, strategy guides, magazines, and other reference material. Supports `.pdf`, `.cbz`, and `.cbr` documents.
+- **Game-literature library:** browse and search game manuals, hardware manuals, strategy guides, magazines, and other reference material. Supports `.pdf`, `.cbz`, and `.cbr` documents.
+- **Hardware documentation:** browse by platform, with system, controller and accessory hardware sections.
 - **Metadata:** maintain titles, publication details, game/platform associations, magazine issues and featured games, and other descriptive fields; selectively enrich metadata from supported lookup sources.
 - **Document reader:** single-page, two-page, and adaptive-spread modes with page navigation, fullscreen, zoom, bookmarks, display backgrounds, and reading preferences.
 - **Library indexing:** scan local or mounted folders, reuse unchanged indexed records during fast rescans, and run separate metadata-enrichment passes when needed.
+- **Library tools:** organize files, convert PDF and CBZ documents, write back JSON metadata, and manage metadata in bulk. Conversion can optionally remove the original after successful validation.
 - **Integrations:** OPDS for compatible reading clients; GuideVault APIs for LaunchBox game associations, DreamPause document access, and other supported integrations.
 - **Self-hosting:** run as a Docker container with persistent application data and an existing document library.
 
@@ -48,10 +52,10 @@ services:
   guidevault:
     volumes:
       - "./guidevault-data:/data"
-      - "D:/Digital Literature:/data/library:ro"
+      - "C:/Path/To/Library:/data/library:ro"
 ```
 
-This is a **volume-mapping example**, not a complete replacement for `compose.yaml`. Use the **container-side path** when configuring scans. Keep `guidevault-data` across container updates; it holds settings, metadata, generated state, and other persistent data.
+This is a **volume-mapping example**, not a complete replacement for `compose.yaml`. Replace `C:/Path/To/Library` with your actual host library directory (for example, `/srv/guidevault/library` on Linux). Use the **container-side path** when configuring scans. The `:ro` mount is read-only. To use tools that modify library files, such as organization or format conversion, explicitly configure a writable library mount and ensure the container has write permission. Keep `guidevault-data` across container updates; it holds settings, metadata, generated state, and other persistent data.
 
 For full instructions, see [Docker installation](docs/INSTALL_DOCKER.md) and [library setup](docs/LIBRARY_SETUP.md).
 
@@ -93,7 +97,7 @@ The GuideVault LaunchBox Connector is a **separate plugin** with its own source 
 - [OPDS](docs/OPDS.md)
 - [Docker installation and updates](docs/INSTALL_DOCKER.md)
 - [Repository hygiene](docs/REPOSITORY_HYGIENE.md)
-- [Release notes](docs/releases/README.md)
+- [Server release notes](docs/releases/README.md)
 
 ## License
 

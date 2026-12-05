@@ -4,6 +4,8 @@ This folder contains user-facing and maintainer-facing documentation for Guideva
 
 ## User docs
 
+- [Screenshot gallery](SCREENSHOTS.md)
+
 - [Docker install and update guide](INSTALL_DOCKER.md)
 - [Library setup](LIBRARY_SETUP.md)
 - [Reader guide](READER.md)
@@ -20,4 +22,11 @@ This folder contains user-facing and maintainer-facing documentation for Guideva
 - [Metadata classification](GUIDEVAULT_METADATA_CLASSIFICATION.md)
 - [Platform classification](GUIDEVAULT_PLATFORM_CLASSIFICATION.md)
 - [Stable image updates](GUIDEVAULT_STABLE_IMAGE_UPDATES.md)
-- [Release notes](releases/README.md)
+- [Server release notes](releases/README.md)
+
+## LaunchBox Connector release archive
+
+These historical documents describe the separate LaunchBox Connector, not the GuideVault server.
+
+- [Connector changelog](CHANGELOG.md)
+- [Connector 0.4.28 release notes](RELEASE_NOTES_0.4.28.md)

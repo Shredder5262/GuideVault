@@ -7,13 +7,14 @@ Guidevault's repository should stay focused on source, documentation, static ass
 - Source code under `src/`
 - Documentation under `docs/`
 - Static web assets required by the app
+- Python vision source and tests used by the magazine recognition runtime
 - Docker and Compose examples
 - CI workflow files
 
 ## Keep out of the repo
 
 - Local runtime data
-- Generated cache folders
+- Generated cache folders, including Python `__pycache__/` and `*.pyc` files
 - Database files
 - Personal library files
 - Exported source packages

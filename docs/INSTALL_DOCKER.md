@@ -73,7 +73,7 @@ services:
       - "5478:5478"
     volumes:
       - "./guidevault-data:/data"
-      - "D:/Digital Literature:/data/library:ro"
+      - "C:/Path/To/Library:/data/library:ro"
 ```
 
 Inside Guidevault, scan:
@@ -82,7 +82,7 @@ Inside Guidevault, scan:
 /data/library
 ```
 
-The `:ro` means the library is mounted read-only. Guidevault still stores its own settings, cache, profiles, OPDS keys, and metadata in `./guidevault-data`.
+Replace `C:/Path/To/Library` with your own host path (for example, `/srv/guidevault/library` on Linux). The `:ro` means the library is mounted read-only. Guidevault still stores its own settings, cache, profiles, OPDS keys, and metadata in `./guidevault-data`. File organization, write-back and format conversion require a writable library mount and appropriate permissions.
 
 ## Update
 
@@ -106,3 +106,11 @@ Back up the persistent data folder:
 ```
 
 This folder contains app settings, generated cache, metadata, profiles, OPDS keys, and other persistent Guidevault data.
+
+## Verify PDF conversion tools
+
+The published image includes Poppler. To verify that the rasterizer is available in the running container:
+
+```powershell
+docker exec guidevault sh -lc "command -v pdftoppm; pdftoppm -v; command -v pdftocairo; pdftocairo -v"
+```

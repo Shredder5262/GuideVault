@@ -21,7 +21,7 @@ For OPDS access from another device, use the host or server address that the dev
 Example:
 
 ```text
-http://192.168.1.50:5478
+http://guidevault-host:5478
 ```
 
-Do not use `localhost` from a phone or tablet unless Guidevault is running on that same device.
+Replace `guidevault-host` with the reachable server hostname or IP address. Do not use `localhost` from a phone or tablet unless Guidevault is running on that same device.

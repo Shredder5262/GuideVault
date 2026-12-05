@@ -88,3 +88,7 @@ cache/
 /Package-GuideVault-Source.ps1
 
 /scripts/
+
+# Generated Python bytecode (including the local vision subsystem)
+**/__pycache__/
+*.py[cod]
