@@ -2,8 +2,23 @@ name: Publish Docker image
 
 on:
   push:
+    branches:
+      - main
     tags:
-      - "v*.*.*"
+      - 'v*.*.*'
+    paths-ignore:
+      - 'docs/**'
+      - 'src/docs/**'
+      - 'README.md'
+      - 'DOCKER.md'
+      - '.github/ISSUE_TEMPLATE/**'
+      - '.github/workflows/linkedin-release.yml'
+      - '.github/scripts/linkedin-release.py'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
 
 env:
   IMAGE_NAME: ghcr.io/shredder5262/guidevault
@@ -12,25 +27,38 @@ jobs:
   publish:
     name: Build and publish Docker image
     runs-on: ubuntu-latest
-
-    permissions:
-      contents: read
-      packages: write
-
     steps:
-      - name: Checkout repository
+      - name: Check out source
         uses: actions/checkout@v4
 
-      - name: Verify release version
+      - name: Validate version and resolve Docker tags
+        id: vars
         shell: bash
         run: |
           set -euo pipefail
-          version="${GITHUB_REF_NAME#v}"
-          [[ "$GITHUB_REF" == refs/tags/v* ]]
-          [[ "$version" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]]
-          grep -Fq "const string GuidevaultVersion = \"$version\";" src/Guidevault.Web/Program.cs
+          version=$(sed -nE 's/^[[:space:]]*const string GuidevaultVersion = "([0-9]+\.[0-9]+\.[0-9]+)";[[:space:]]*$/\1/p' src/Guidevault.Web/Program.cs)
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo '::error::Could not determine a unique semantic application version.'
+            exit 1
+          fi
           grep -Fq "<Version>$version</Version>" src/Guidevault.Web/Guidevault.Web.csproj
           grep -Fq "const GUIDEVAULT_APP_VERSION = '$version';" src/Guidevault.Web/wwwroot/app.js
+
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/tags/* ]]; then
+            if [[ "$GITHUB_REF_NAME" != "v$version" ]]; then
+              echo '::error::Release tag does not match the application version.'
+              exit 1
+            fi
+            tags="$IMAGE_NAME:$version,$IMAGE_NAME:v$version,$IMAGE_NAME:latest"
+          else
+            tags="$IMAGE_NAME:sha-${GITHUB_SHA:0:7}"
+            if [[ "$GITHUB_REF" == refs/heads/main ]]; then
+              tags="$IMAGE_NAME:candidate,$tags"
+            fi
+          fi
+
+          printf 'version=%s\ntags=%s\n' "$version" "$tags" >> "$GITHUB_OUTPUT"
+          printf 'Application version: %s\nImage tags: %s\n' "$version" "$tags"
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -42,26 +70,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Resolve Docker tags
-        id: vars
-        shell: bash
-        run: |
-          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
-            VERSION="${GITHUB_REF_NAME#v}"
-          else
-            exit 1
-          fi
-
-          TAGS="${IMAGE_NAME}:${VERSION},${IMAGE_NAME}:v${VERSION}"
-
-          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
-            TAGS="${TAGS},${IMAGE_NAME}:latest"
-          fi
-
-          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
-          echo "tags=${TAGS}" >> "$GITHUB_OUTPUT"
-
-      - name: Build and push image
+      - name: Build and push Docker image
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -73,6 +82,7 @@ jobs:
           tags: ${{ steps.vars.outputs.tags }}
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.version=${{ steps.vars.outputs.version }}
             org.opencontainers.image.title=GuideVault
             org.opencontainers.image.description=GuideVault manual, guide, and magazine library server
