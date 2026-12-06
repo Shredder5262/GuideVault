@@ -41,7 +41,7 @@ Guidevault supports editable metadata designed around game manuals, strategy gui
 - Genre
 - Associated platforms
 - Preferred platform
-- ESRB rating
+- Existing content rating metadata (retained for access-control compatibility)
 
 ## Magazine fields
 

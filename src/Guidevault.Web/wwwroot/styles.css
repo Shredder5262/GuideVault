@@ -8191,26 +8191,14 @@ body.reader-page-mode #readerView.hidden{
 }
 
 
-/* v1.7.x: ESRB badge display in details overview. Icons are loaded from wwwroot/assets/ESRB. */
+/* Details overview positioning. */
 #overviewPanel{
   position:relative;
 }
-#overviewPanel.has-esrb-icon{
-  padding-right:88px;
-  min-height:132px;
-}
-.detail-esrb-icon{
-  position:absolute;
-  right:18px;
-  bottom:18px;
-  width:58px;
-  max-height:86px;
-  object-fit:contain;
-  filter:drop-shadow(0 8px 18px rgba(0,0,0,.45));
-  z-index:2;
-}
 
-/* ESRB scraped rating remains visible on the Metadata tab only; overview uses icon-only presentation. */
+
+
+/* Read-only metadata fields. */
 .metadata-readonly-field input[readonly]{
   cursor:default!important;
   opacity:.86!important;
@@ -8562,8 +8550,7 @@ body.reader-page-mode #readerView.hidden{
 }
 
 /* v1.7.1 - strategy overview hero polish and anchored details layout.
-   Strategy summaries now live only inside the overview hero, the ESRB badge sits
-   inside that hero container, and the cover/action card stays fixed at the top
+   Strategy summaries now live only inside the overview hero, the cover/action card stays fixed at the top
    while the overview/metadata column scrolls independently. */
 body.detail-page-mode .main{
   overflow:hidden!important;
@@ -8627,22 +8614,12 @@ body.detail-page-mode .detail-cover{
   gap:18px;
   min-height:160px;
 }
-.strategy-hero-overview.has-hero-esrb{
-  padding-right:24px!important;
-}
+
 .strategy-hero-copy{
   min-width:0;
   flex:1 1 auto;
 }
-.strategy-hero-esrb{
-  flex:0 0 auto;
-  align-self:flex-end;
-  width:78px;
-  max-height:112px;
-  object-fit:contain;
-  filter:drop-shadow(0 10px 22px rgba(0,0,0,.48));
-  margin-left:auto;
-}
+
 .strategy-overview #description,
 #overviewPanel .strategy-overview ~ #description{
   display:none!important;
@@ -8661,10 +8638,6 @@ body.detail-page-mode .detail-cover{
   }
   .strategy-hero-overview{
     min-height:0;
-  }
-  .strategy-hero-esrb{
-    width:62px;
-    max-height:92px;
   }
 }
 
@@ -8744,7 +8717,7 @@ body.detail-page-mode .strategy-content-card{
 
 /* v1.7.3 - detail bottom clamp and strategy overview layout cleanup.
    Keep both detail columns inside the visible app viewport, hide the right
-   metadata scrollbar, reduce the hero ESRB badge slightly, and separate Genre
+   metadata scrollbar, separate Genre
    from the Game Context card. */
 body.detail-page-mode #detailView,
 body.detail-page-mode .detail-view{
@@ -8782,10 +8755,7 @@ body.detail-page-mode .detail-main-column::-webkit-scrollbar{
 body.detail-page-mode .detail-cover{
   max-height:min(58vh,600px)!important;
 }
-.strategy-hero-esrb{
-  width:64px!important;
-  max-height:92px!important;
-}
+
 .strategy-overview-board{
   grid-template-columns:minmax(0,1.05fr) minmax(280px,.95fr)!important;
   grid-auto-flow:row!important;
@@ -8835,10 +8805,6 @@ body.detail-page-mode .detail-cover{
   }
   body.detail-page-mode .detail-page-grid{
     padding-bottom:24px!important;
-  }
-  .strategy-hero-esrb{
-    width:56px!important;
-    max-height:80px!important;
   }
 }
 
@@ -8917,11 +8883,8 @@ body.detail-page-mode .detail-main-column{
   height:auto!important;
 }
 
-/* Slightly smaller ESRB badge inside the strategy overview hero. */
-.strategy-hero-esrb{
-  width:54px!important;
-  max-height:78px!important;
-}
+
+
 
 /* Ensure Genre remains its own card underneath the game context card. */
 .strategy-game-card{ grid-column:2!important; }
@@ -9038,10 +9001,7 @@ body.detail-page-mode .detail-cover{
   margin:0!important;
   min-height:0!important;
 }
-.strategy-hero-esrb{
-  width:50px!important;
-  max-height:72px!important;
-}
+
 @media(max-width:1180px){
   .strategy-context-stack{
     grid-column:auto!important;
@@ -9492,28 +9452,9 @@ body.manual-detail-mode.detail-page-mode .detail-action-stack .ghost{
 }
 
 
-/* v1.9.x - Manual overview ESRB hero badge.
-   The old lower-right manual ESRB overlay stays removed; manuals now show their
-   ESRB badge inside the top Manual hero container, matching the Strategy Guide
-   hero treatment. */
-.manual-hero-overview.has-hero-esrb{
-  padding-right:24px!important;
-}
-.manual-hero-esrb{
-  flex:0 0 auto;
-  align-self:flex-end;
-  width:54px!important;
-  max-height:78px!important;
-  object-fit:contain;
-  filter:drop-shadow(0 10px 22px rgba(0,0,0,.48));
-  margin-left:auto;
-}
-@media(max-width:900px){
-  .manual-hero-esrb{
-    width:48px!important;
-    max-height:70px!important;
-  }
-}
+
+
+
 
 
 /* v1.8.x - detail Previous/Next navigation.
@@ -12188,15 +12129,8 @@ select option:checked,
   flex:0 0 auto;
 }
 .meta-multi-option span{line-height:1.25;}
-.edit-grid select#editEsrbRating{
-  background:#0b1724!important;
-  color:#dcecff!important;
-  border-color:rgba(66,116,167,.58)!important;
-}
-.edit-grid select#editEsrbRating option{
-  background:#0b1724!important;
-  color:#dcecff!important;
-}
+
+
 .top-user-button,
 .top-user-button:hover,
 .top-user-button[aria-expanded="true"]{
@@ -14919,14 +14853,8 @@ button.metadata-manager-sort-button:focus-visible {
   line-height:1.05;
   text-align:center;
 }
-.metadata-batch-lookup-preview-img.is-esrb,
-.metadata-batch-lookup-preview-empty.is-esrb{
-  object-fit:contain;
-  padding:3px;
-}
-.metadata-batch-lookup-preview-empty.is-esrb{
-  padding:0 4px;
-}
+
+
 
 /* v0.9.96: individual metadata lookup dialog layout restore */
 .openlibrary-dialog{
@@ -15002,9 +14930,7 @@ button.metadata-manager-sort-button:focus-visible {
 .igdb-search-fields{
   grid-template-columns:minmax(260px,1.8fr) minmax(180px,1fr) minmax(110px,.55fr) auto;
 }
-.esrb-search-fields{
-  grid-template-columns:minmax(260px,2fr) minmax(220px,1.1fr) auto;
-}
+
 .openlibrary-search-fields label{
   display:flex;
   flex-direction:column;
@@ -15097,11 +15023,7 @@ button.metadata-manager-sort-button:focus-visible {
   height:100%;
   object-fit:cover;
 }
-.esrb-result-badge img{
-  object-fit:contain;
-  padding:6px;
-  background:#fff;
-}
+
 .openlibrary-result-main{
   min-width:0;
 }
@@ -15128,8 +15050,7 @@ button.metadata-manager-sort-button:focus-visible {
   line-height:1.25;
 }
 .openlibrary-select-result,
-.igdb-select-result,
-.esrb-select-result{
+.igdb-select-result{
   align-self:center;
   white-space:nowrap;
 }
@@ -15141,9 +15062,7 @@ button.metadata-manager-sort-button:focus-visible {
   grid-template-columns:repeat(auto-fit,minmax(180px,1fr));
   gap:12px;
 }
-.esrb-cover-compare{
-  grid-template-columns:minmax(180px,260px);
-}
+
 .openlibrary-cover-compare figure{
   margin:0;
   min-height:190px;
@@ -15183,12 +15102,7 @@ button.metadata-manager-sort-button:focus-visible {
   object-fit:contain;
   background:#071018;
 }
-.openlibrary-cover-compare .esrb-compare-badge{
-  max-width:116px;
-  max-height:160px;
-  padding:8px;
-  background:#fff;
-}
+
 .openlibrary-cover-compare span{
   color:#9fb1c6;
   font-size:12px;
@@ -15252,30 +15166,10 @@ button.metadata-manager-sort-button:focus-visible {
   padding:12px 0 0;
   background:linear-gradient(180deg,rgba(7,16,24,0),#071018 34%);
 }
-.esrb-detail-grid{
-  display:grid;
-  grid-template-columns:repeat(auto-fit,minmax(220px,1fr));
-  gap:10px;
-  margin-top:10px;
-}
-.esrb-detail-grid div{
-  padding:10px;
-  border:1px solid rgba(143,160,180,.16);
-  border-radius:10px;
-  background:rgba(7,16,24,.62);
-}
-.esrb-detail-grid span{
-  display:block;
-  margin-bottom:4px;
-  color:#8fa0b4;
-  font-size:11px;
-  text-transform:uppercase;
-  letter-spacing:.05em;
-}
-.esrb-rating-summary{
-  margin-top:10px!important;
-  line-height:1.45;
-}
+
+
+
+
 @media(max-width:780px){
   .openlibrary-dialog{
     width:calc(100vw - 18px);
@@ -15286,8 +15180,7 @@ button.metadata-manager-sort-button:focus-visible {
     flex-direction:column;
   }
   .openlibrary-search-fields,
-  .igdb-search-fields,
-  .esrb-search-fields{
+  .igdb-search-fields{
     grid-template-columns:1fr;
   }
   .openlibrary-results{
@@ -15303,7 +15196,7 @@ button.metadata-manager-sort-button:focus-visible {
 }
 
 
-/* v0.9.97: richer IGDB/ESRB result cards and strategy identity cleanup */
+/* v0.9.97: richer IGDB result cards and strategy identity cleanup */
 .metadata-lookup-detailed-card{
   align-items:start!important;
   min-height:142px!important;
@@ -15356,8 +15249,7 @@ button.metadata-manager-sort-button:focus-visible {
 .metadata-lookup-fact.muted strong{
   color:#8fa0b4;
 }
-.igdb-result-card .openlibrary-result-main small,
-.esrb-result-card .openlibrary-result-main small{
+.igdb-result-card .openlibrary-result-main small{
   -webkit-line-clamp:1;
   color:#95a9c1;
 }
@@ -15369,13 +15261,11 @@ button.metadata-manager-sort-button:focus-visible {
     grid-template-columns:1fr;
   }
 }
-.igdb-results,
-.esrb-results{
+.igdb-results{
   grid-template-columns:repeat(auto-fill,minmax(420px,1fr));
 }
 @media(max-width:960px){
-  .igdb-results,
-  .esrb-results{
+  .igdb-results{
     grid-template-columns:1fr;
   }
 }
@@ -15448,13 +15338,11 @@ button.metadata-manager-sort-button:focus-visible {
   font-size:.82rem;
 }
 .openlibrary-comparison-table tr.locked-field,
-.igdb-comparison-table tr.locked-field,
-.esrb-comparison-table tr.locked-field{
+.igdb-comparison-table tr.locked-field{
   opacity:.82;
 }
 .openlibrary-comparison-table tr.locked-field td,
-.igdb-comparison-table tr.locked-field td,
-.esrb-comparison-table tr.locked-field td{
+.igdb-comparison-table tr.locked-field td{
   background:rgba(248,204,92,.06);
 }
 
@@ -18866,10 +18754,7 @@ body.colorscape-active.detail-page-mode .detail-reviews-header{
 
 /* v0.9.159 - Server integration cleanup */
 .integration-igdb-card{grid-column:1 / -1;}
-.integration-esrb-card .integration-source-icon{
-  background:linear-gradient(135deg,#3a8dff,#65ddff 52%,#39d98a);
-  box-shadow:0 12px 30px rgba(57,217,138,.18),0 0 24px rgba(58,141,255,.18);
-}
+
 @media(max-width:1050px){.integration-igdb-card{grid-column:auto;}}
 /* v0.9.160 - Users panel responsiveness */
 .users-settings-panel{content-visibility:auto;contain-intrinsic-size:900px;}
@@ -19519,7 +19404,7 @@ body.colorscape-active.detail-page-mode .library-data-plain-list dt{
 }
 .metadata-detail-actions #openLibrarySearchBtn{min-width:112px;}
 .metadata-detail-actions #igdbSearchBtn{min-width:68px;}
-.metadata-detail-actions #esrbSearchBtn{min-width:70px;}
+
 .metadata-detail-actions #saveMetadataBtn{min-width:126px;}
 .metadata-detail-actions #lockAllMetadataFieldsBtn,
 .metadata-detail-actions #unlockAllMetadataFieldsBtn{min-width:96px;}
@@ -20559,7 +20444,7 @@ button.danger{border-color:rgba(255,122,122,.34)!important;color:#ffd0d0!importa
   font-size:11.5px!important;
 }
 .integrations-compact-grid .integration-openlibrary-card{grid-column:span 3!important;}
-.integrations-compact-grid .integration-esrb-card{grid-column:span 3!important;}
+
 .integrations-compact-grid .integration-igdb-card{grid-column:span 6!important;}
 .integrations-compact-grid .integration-homeassistant-card{grid-column:span 5!important;}
 .integrations-compact-grid .integration-launchbox-card.launchbox-coverage-card{grid-column:span 7!important;}
@@ -20658,8 +20543,7 @@ button.danger{border-color:rgba(255,122,122,.34)!important;color:#ffd0d0!importa
 }
 @media(max-width:1420px){
   .integrations-grid.integrations-compact-grid{grid-template-columns:repeat(6,minmax(0,1fr))!important;}
-  .integrations-compact-grid .integration-openlibrary-card,
-  .integrations-compact-grid .integration-esrb-card{grid-column:span 3!important;}
+  .integrations-compact-grid .integration-openlibrary-card{grid-column:span 3!important;}
   .integrations-compact-grid .integration-igdb-card,
   .integrations-compact-grid .integration-homeassistant-card,
   .integrations-compact-grid .integration-launchbox-card.launchbox-coverage-card{grid-column:1 / -1!important;}
@@ -20668,7 +20552,6 @@ button.danger{border-color:rgba(255,122,122,.34)!important;color:#ffd0d0!importa
 @media(max-width:900px){
   .integrations-grid.integrations-compact-grid{grid-template-columns:1fr!important;}
   .integrations-compact-grid .integration-openlibrary-card,
-  .integrations-compact-grid .integration-esrb-card,
   .integrations-compact-grid .integration-igdb-card,
   .integrations-compact-grid .integration-homeassistant-card,
   .integrations-compact-grid .integration-launchbox-card.launchbox-coverage-card{grid-column:1 / -1!important;}
@@ -20713,18 +20596,16 @@ button.danger{border-color:rgba(255,122,122,.34)!important;color:#ffd0d0!importa
 }
 .integrations-compact-grid .integration-source-card{height:100%!important;}
 .integrations-compact-grid .integration-openlibrary-card,
-.integrations-compact-grid .integration-esrb-card,
 .integrations-compact-grid .integration-homeassistant-card,
 .integrations-compact-grid .integration-igdb-card{
   grid-column:auto!important;
 }
 .integrations-compact-grid .integration-openlibrary-card{order:1;}
-.integrations-compact-grid .integration-esrb-card{order:2;}
+
 .integrations-compact-grid .integration-homeassistant-card{order:3;}
 .integrations-compact-grid .integration-igdb-card{order:4;}
 .integrations-compact-grid .integration-launchbox-card.launchbox-coverage-card{grid-column:1 / -1!important;order:5;}
-.integrations-compact-grid .integration-openlibrary-card,
-.integrations-compact-grid .integration-esrb-card{min-height:190px;}
+.integrations-compact-grid .integration-openlibrary-card{min-height:190px;}
 .integrations-compact-grid .integration-homeassistant-card,
 .integrations-compact-grid .integration-igdb-card{min-height:355px;}
 .integrations-compact-grid .integration-homeassistant-card .integration-card-head,
@@ -20735,12 +20616,10 @@ button.danger{border-color:rgba(255,122,122,.34)!important;color:#ffd0d0!importa
 @media(max-width:1180px){
   .integrations-grid.integrations-compact-grid{grid-template-columns:1fr!important;}
   .integrations-compact-grid .integration-openlibrary-card,
-  .integrations-compact-grid .integration-esrb-card,
   .integrations-compact-grid .integration-homeassistant-card,
   .integrations-compact-grid .integration-igdb-card,
   .integrations-compact-grid .integration-launchbox-card.launchbox-coverage-card{grid-column:1 / -1!important;}
   .integrations-compact-grid .integration-openlibrary-card,
-  .integrations-compact-grid .integration-esrb-card,
   .integrations-compact-grid .integration-homeassistant-card,
   .integrations-compact-grid .integration-igdb-card{min-height:0;}
 }
@@ -22168,17 +22047,17 @@ body.dossier-page-mode .main{min-width:0;overflow:hidden!important;}
   border-color:rgba(var(--dossier-colorscape-rgb),.28);
   background:linear-gradient(145deg,rgba(var(--dossier-colorscape-rgb),.11),rgba(7,20,35,.76));
 }
-.dossier-quick-ratings{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px;padding:13px 13px 12px;border-bottom:1px solid rgba(118,172,229,.13);}
-.dossier-igdb-rating,.dossier-esrb-rating{min-width:0;display:flex;align-items:center;gap:11px;padding:10px;border:1px solid rgba(116,174,234,.14);border-radius:9px;background:rgba(4,14,25,.48);}
-.dossier-igdb-rating>div:last-child,.dossier-esrb-rating>div{min-width:0;}
-.dossier-igdb-rating>div:last-child span,.dossier-esrb-rating span{display:block;color:#8299b1;font-size:10px;text-transform:uppercase;letter-spacing:.055em;}
-.dossier-igdb-rating>div:last-child strong,.dossier-esrb-rating strong{display:block;margin-top:3px;color:#e8f1fb;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.dossier-quick-ratings{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;padding:13px 13px 12px;border-bottom:1px solid rgba(118,172,229,.13);}
+.dossier-igdb-rating{min-width:0;display:flex;align-items:center;gap:11px;padding:10px;border:1px solid rgba(116,174,234,.14);border-radius:9px;background:rgba(4,14,25,.48);}
+.dossier-igdb-rating>div:last-child{min-width:0;}
+.dossier-igdb-rating>div:last-child span{display:block;color:#8299b1;font-size:10px;text-transform:uppercase;letter-spacing:.055em;}
+.dossier-igdb-rating>div:last-child strong{display:block;margin-top:3px;color:#e8f1fb;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
 .dossier-igdb-donut{flex:0 0 68px;width:68px;height:68px;display:grid;place-items:center;border-radius:50%;background:conic-gradient(#5eb6ff 0 var(--dossier-rating-angle),rgba(94,182,255,.13) var(--dossier-rating-angle) 360deg);box-shadow:0 0 22px rgba(51,145,229,.16);}
 .dossier-igdb-donut>div{width:50px;height:50px;display:grid;place-content:center;border-radius:50%;background:#071522;text-align:center;box-shadow:inset 0 0 0 1px rgba(138,194,248,.13);}
 .dossier-igdb-donut strong,.dossier-igdb-donut span{display:block;}
 .dossier-igdb-donut strong{color:#f1f8ff;font-size:21px;line-height:1;}
 .dossier-igdb-donut span{margin-top:3px;color:#6bb9ff;font-size:8px;font-weight:900;letter-spacing:.1em;}
-.dossier-esrb-rating img{flex:0 0 54px;width:54px;height:68px;display:block;object-fit:contain;filter:drop-shadow(0 7px 10px rgba(0,0,0,.28));}
+
 .dossier-reviews-card{overflow:visible;}
 .dossier-reviews-summary{display:grid;grid-template-columns:150px minmax(0,1fr);min-height:96px;margin:14px;border:1px solid rgba(114,181,242,.18);border-radius:12px;overflow:hidden;background:linear-gradient(90deg,rgba(41,116,79,.26),rgba(23,51,78,.62));}
 .dossier-reviews-summary>div{display:flex;flex-direction:column;justify-content:center;padding:16px 20px;}

@@ -57,7 +57,6 @@ const state = {
   openLibrary: { results: [], selectedResult: null, resolvedResult: null, step: 'search' },
   igdb: { results: [], selectedResult: null, resolvedResult: null, step: 'search', dossierIntent: false },
   dossiers: { items: [], selected: null, loaded: false, loading: false, manageMode: false, reviews: {}, reviewsLoading: {}, returnContext: { view: 'dossiers' }, picker: { query: '', kind: '', selectedId: '' } },
-  esrb: { results: [], selectedResult: null, resolvedResult: null, step: 'search' }
 };
 const $ = id => document.getElementById(id);
 // GUIDEVAULT_LAUNCHBOX_CONTROLLED_V1: persisted preview token never survives a path/platform change.
@@ -12726,7 +12725,6 @@ function updateEditionControls() {
 const METADATA_LOCKABLE_FIELDS = {
   editTitle: 'title',
   editCategory: 'preferredPlatform',
-  editEsrbRating: 'rating',
   editAssociatedPlatforms: 'associatedPlatforms',
   editPlatformMatchTitle: 'platformMatchTitle',
   editGameTitle: 'gameTitle',
@@ -13098,7 +13096,6 @@ const METADATA_FIELD_HELP = {
     default: 'Preferred platform used as the primary platform/category for this item. Strategy guides with multiple associated platforms display as Multi-Platform.',
     Magazine: 'Magazine grouping or publication shelf. Usually the publication name, such as Nintendo Power, EGM, or GamePro.'
   },
-  editEsrbRating: 'ESRB rating for the associated game. This belongs to the game, not to the physical manual or guide.',
   editAssociatedPlatforms: 'Comma-separated platform list where this item should appear. Use Guidevault platform names when possible so icons match.',
   editPlatformMatchTitle: 'Detected title used by Guidevault when resolving platform or game metadata. Usually hidden after metadata cleanup.',
   editGameTitle: 'Title of the associated game. For manuals, this is the game the manual originally shipped with.',
@@ -13242,7 +13239,6 @@ function updateTypedMetadataFieldVisibility(kind = $('editKind')?.value || '') {
     el.classList.toggle('hidden', !show);
   });
   if ($('editIssueLabel')) $('editIssueLabel').classList.toggle('hidden', !isMagazine);
-  if ($('editEsrbRatingLabel')) $('editEsrbRatingLabel').classList.toggle('hidden', isMagazine);
 
   const titleLabel = $('editTitleLabel');
   if (titleLabel?.firstChild) {
@@ -13266,7 +13262,6 @@ function updateTypedMetadataFieldVisibility(kind = $('editKind')?.value || '') {
   $('editGameTitleLabel')?.classList.toggle('strategy-game-context-order', isStrategyGuide);
   if ($('editSeriesLabel')) $('editSeriesLabel').classList.toggle('hidden', isStrategyGuide || isManual || isMagazine || isHardware);
   ['editRegionLabel','editLanguageLabel'].forEach(id => { if (isHardware) $(id)?.classList.remove('hidden'); });
-  if (isHardware) $('editEsrbRatingLabel')?.classList.add('hidden');
   if ($('editYearLabel')) $('editYearLabel').classList.toggle('hidden', isManual || isMagazine || isStrategyGuide);
   if ($('editPublicationDateGuideLabel')) $('editPublicationDateGuideLabel').classList.toggle('hidden', !isStrategyGuide);
   if ($('editManualTitleLabel')) $('editManualTitleLabel').classList.add('hidden');
@@ -13753,7 +13748,7 @@ function buildCurrentMetadataPayloadFromForm(extra = {}) {
     pageCount: numericInput('editPageCount'),
     metadataPageCount: numericInput('editPageCount'),
     writer: $('editWriter')?.value || '',
-    rating: state.selected?.rating || '', // Preserve legacy access-control metadata; no ESRB editor.
+    rating: state.selected?.rating || '', // Preserve legacy access-control metadata; no rating editor.
     language: $('editLanguageTag')?.value || '',
     languageTag: $('editLanguageTag')?.value || '',
     summary: $('editSummary')?.value || '',
@@ -13994,7 +13989,7 @@ function resetIndividualMetadataLookupState(sourceKey, item = state.selected || 
 
 function resetIndividualMetadataLookupsForItem(item = state.selected || {}) {
   const itemKey = metadataLookupSelectedItemKey(item);
-  ['openLibrary', 'igdb', 'esrb'].forEach(sourceKey => {
+  ['openLibrary', 'igdb'].forEach(sourceKey => {
     const bucket = state[sourceKey];
     if (!bucket || bucket.itemKey === itemKey) return;
     resetIndividualMetadataLookupState(sourceKey, item, true);
@@ -14017,7 +14012,6 @@ function updateMetadataSourceActionVisibility() {
   const actions = [
     { id: 'openLibrarySearchBtn', source: 'openLibrary', label: 'Open Library metadata lookup' },
     { id: 'igdbSearchBtn', source: 'igdb', label: 'IGDB game metadata lookup' },
-    { id: 'esrbSearchBtn', source: 'esrb', label: 'ESRB rating lookup' }
   ];
   actions.forEach(action => {
     const button = $(action.id);
@@ -14412,289 +14406,6 @@ async function importOpenLibraryMetadata(mode = 'selected') {
 }
 
 
-
-const ESRB_IMPORT_FIELDS = [
-  { key: 'rating', label: 'ESRB Rating', payloadKey: 'rating' }
-];
-
-function esrbArray(value) {
-  if (Array.isArray(value)) return value.map(v => String(v || '').trim()).filter(Boolean);
-  return String(value || '').split(/[;,|]/).map(v => v.trim()).filter(Boolean);
-}
-
-function esrbListLabel(value) {
-  return esrbArray(value).join(', ');
-}
-
-function esrbCurrentMetadataForCompare() {
-  let form = {};
-  try { form = buildCurrentMetadataPayloadFromForm(); } catch { form = {}; }
-  const item = state.selected || {};
-  return { rating: form.rating || item.rating || '' };
-}
-
-function esrbInitialSearchValues() {
-  let form = {};
-  try { form = buildCurrentMetadataPayloadFromForm(); } catch { form = {}; }
-  const item = applyClientMetadataOverride(state.selected || {});
-  const gameTitle = String(item.gameTitle || item.platformMatchTitle || item.series || item.title || displayTitle(item) || form.gameTitle || form.title || '').trim();
-  const platform = String(preferredPlatformOf(item) || detailSystemLabelForItem(item) || item.category || item.system || form.category || '').trim();
-  return { q: gameTitle, platform: platform === MULTI_PLATFORM_LABEL ? '' : platform };
-}
-
-function esrbResultTitle(result = {}) {
-  return [result.title || result.gameTitle, esrbDisplayLabel(result.ratingShort || result.rating), esrbListLabel(result.platforms)].filter(Boolean).join(' - ') || 'ESRB rating result';
-}
-
-function ensureEsrbMetadataUi() { /* ESRB lookup retired. */ }
-
-function esrbSetStatus(message = '', tone = '') {
-  const el = $('esrbStatus');
-  if (!el) return;
-  el.textContent = message;
-  el.dataset.tone = tone || '';
-}
-
-function esrbSearchPanelHtml() {
-  const initial = esrbInitialSearchValues();
-  const forceInitial = state.esrb?.forceInitialValues || state.esrb?.itemKey !== metadataLookupSelectedItemKey();
-  const primaryValue = forceInitial ? (initial.q || '') : ($('esrbSearchInput')?.value || initial.q || '');
-  const platformValue = forceInitial ? (initial.platform || '') : ($('esrbPlatformInput')?.value || initial.platform || '');
-  return `<section class="openlibrary-search-panel esrb-search-panel">
-    <div class="openlibrary-search-fields esrb-search-fields">
-      <label>Game title
-        <input id="esrbSearchInput" type="search" value="${escapeForAttribute(primaryValue)}" placeholder="Resident Evil 3 Nemesis" />
-      </label>
-      <label>Platform hint
-        <input id="esrbPlatformInput" type="search" value="${escapeForAttribute(platformValue)}" placeholder="Optional: PlayStation, GameCube, Windows" />
-      </label>
-      <button type="button" id="esrbRunSearchBtn" class="primary">Search</button>
-    </div>
-    <p class="openlibrary-help">ESRB lookup is separate from IGDB and Open Library. It imports only the Guidevault ESRB Rating field.</p>
-    <p id="esrbStatus" class="openlibrary-status esrb-status"></p>
-    <div id="esrbResults" class="openlibrary-results esrb-results"></div>
-  </section>`;
-}
-
-function renderEsrbSearchResults(results = state.esrb.results || []) {
-  const host = $('esrbResults');
-  if (!host) return;
-  if (!results.length) {
-    host.innerHTML = '<div class="openlibrary-empty esrb-empty">No ESRB results yet. Search by the actual game title first, then use platform only as a hint.</div>';
-    return;
-  }
-  host.innerHTML = results.map((result, index) => {
-    const rating = result.ratingShort || result.rating || '';
-    const platforms = esrbListLabel(result.platforms);
-    const descriptors = esrbListLabel(result.contentDescriptors);
-    const interactive = esrbListLabel(result.interactiveElements);
-    const facts = [
-      metadataLookupFactHtml('Rating', esrbDisplayLabel(rating)),
-      metadataLookupFactHtml('Systems', platforms, 'wide systems'),
-      metadataLookupFactHtml('Publisher', result.publisher),
-      metadataLookupFactHtml('Content', descriptors, 'wide'),
-      metadataLookupFactHtml('Interactive', interactive, 'wide')
-    ].join('');
-    return `<article class="openlibrary-result-card esrb-result-card metadata-lookup-detailed-card">
-      <div class="openlibrary-result-cover esrb-result-badge">${rating ? `<img src="${escapeForAttribute(esrbIconUrl(rating))}" alt="${escapeForAttribute(esrbDisplayLabel(rating))}" loading="lazy" />` : '<span>No rating</span>'}</div>
-      <div class="openlibrary-result-main esrb-result-main">
-        <h4>${escapeHtml(result.title || 'Untitled')}</h4>
-        <p class="metadata-lookup-card-subtitle">${escapeHtml([result.publisher, esrbDisplayLabel(rating)].filter(Boolean).join(' - ') || 'No extra result details')}</p>
-        <div class="metadata-lookup-facts">${facts || metadataLookupFactHtml('Systems', 'No platform list returned', 'wide muted')}</div>
-        <small>${escapeHtml(result.matchBy || 'Game title')} match - ${escapeHtml(result.confidence || 'Unknown')} confidence</small>
-      </div>
-      <button type="button" class="ghost esrb-select-result" data-result-index="${index}">Select</button>
-    </article>`;
-  }).join('');
-}
-
-function renderEsrbDialog(step = state.esrb.step || 'search') {
-  ensureEsrbMetadataUi();
-  const body = $('esrbDialogBody');
-  if (!body) return;
-  state.esrb.step = step;
-  if (step === 'compare' && state.esrb.resolvedResult) {
-    body.innerHTML = esrbComparisonHtml(state.esrb.resolvedResult);
-    return;
-  }
-  body.innerHTML = esrbSearchPanelHtml();
-  renderEsrbSearchResults(state.esrb.results || []);
-}
-
-async function openEsrbMetadataDialog() {
-  if (!state.selected) return;
-  ensureEsrbMetadataUi();
-  resetIndividualMetadataLookupState('esrb', state.selected, true);
-  renderEsrbDialog('search');
-  state.esrb.forceInitialValues = false;
-  const dialog = $('esrbDialog');
-  try {
-    if (dialog && !dialog.open) dialog.showModal();
-  } catch {
-    if (dialog) dialog.setAttribute('open', 'open');
-  }
-  await runEsrbMetadataSearch(true);
-}
-
-function closeEsrbDialog() {
-  const dialog = $('esrbDialog');
-  if (!dialog) return;
-  try { dialog.close(); } catch { dialog.removeAttribute('open'); }
-}
-
-async function runEsrbMetadataSearch(useInitial = false) {
-  ensureEsrbMetadataUi();
-  const initial = esrbInitialSearchValues();
-  const input = $('esrbSearchInput');
-  const platformInput = $('esrbPlatformInput');
-  const primary = String((useInitial ? initial.q : input?.value) || initial.q || '').trim();
-  const platform = String((useInitial ? initial.platform : platformInput?.value) || initial.platform || '').trim();
-  if (!primary) {
-    esrbSetStatus('Enter a game title to search ESRB.', 'error');
-    return;
-  }
-  if (input && !input.value) input.value = primary;
-  if (platformInput && !platformInput.value) platformInput.value = platform;
-  esrbSetStatus('Searching ESRB.org...', 'info');
-  const params = new URLSearchParams({ q: primary, limit: '12' });
-  if (platform) params.set('platform', platform);
-  try {
-    const res = await fetch(`/api/esrb/search?${params.toString()}`, { cache: 'no-store' });
-    let data = null;
-    try { data = await res.json(); } catch {}
-    if (!res.ok) throw new Error(data?.error || `ESRB search failed. HTTP ${res.status}`);
-    state.esrb.results = Array.isArray(data?.results) ? data.results : [];
-    renderEsrbSearchResults(state.esrb.results);
-    esrbSetStatus(state.esrb.results.length ? `Found ${state.esrb.results.length} result(s). Select the closest rating to compare.` : 'No ESRB results found. Try the exact game title without guide/book wording.', state.esrb.results.length ? 'success' : 'error');
-  } catch (err) {
-    console.error('ESRB search failed', err);
-    esrbSetStatus(`ESRB search failed: ${err?.message || err}`, 'error');
-  }
-}
-
-async function selectEsrbSearchResult(index) {
-  const result = state.esrb.results?.[Number(index)];
-  if (!result) return;
-  state.esrb.selectedResult = result;
-  esrbSetStatus(`Loading details for ${esrbResultTitle(result)}...`, 'info');
-  try {
-    const res = await fetch('/api/esrb/resolve', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(result)
-    });
-    let data = null;
-    try { data = await res.json(); } catch {}
-    if (!res.ok) throw new Error(data?.error || `ESRB detail lookup failed. HTTP ${res.status}`);
-    state.esrb.resolvedResult = data;
-    renderEsrbDialog('compare');
-  } catch (err) {
-    console.error('ESRB detail lookup failed', err);
-    esrbSetStatus(`ESRB detail lookup failed: ${err?.message || err}`, 'error');
-  }
-}
-
-function esrbComparisonHtml(result = {}) {
-  const current = esrbCurrentMetadataForCompare();
-  const incomingRating = result.ratingShort || result.rating || '';
-  const rows = ESRB_IMPORT_FIELDS.map(field => esrbComparisonRowHtml(field, current, { rating: incomingRating })).join('');
-  return `<section class="openlibrary-compare-panel esrb-compare-panel">
-    <button type="button" id="esrbBackToResultsBtn" class="ghost tiny">Back to results</button>
-    <div class="openlibrary-cover-compare esrb-cover-compare">
-      <figure><figcaption>ESRB Rating Badge</figcaption>${incomingRating ? `<img class="esrb-compare-badge" src="${escapeForAttribute(esrbIconUrl(incomingRating))}" alt="${escapeForAttribute(esrbDisplayLabel(incomingRating))}" />` : '<span>No ESRB rating badge</span>'}</figure>
-    </div>
-    <div class="openlibrary-selected-source esrb-selected-source">
-      <h4>${escapeHtml(result.title || 'Selected ESRB result')}</h4>
-      <p>${escapeHtml([result.publisher, esrbDisplayLabel(incomingRating), esrbListLabel(result.platforms)].filter(Boolean).join(' - ') || 'Review the rating before importing.')}</p>
-      <div class="esrb-detail-grid">
-        <div><span>Content Descriptors</span><strong>${escapeHtml(esrbListLabel(result.contentDescriptors) || '\u2014')}</strong></div>
-        <div><span>Interactive Elements</span><strong>${escapeHtml(esrbListLabel(result.interactiveElements) || '\u2014')}</strong></div>
-      </div>
-      ${result.ratingSummary ? `<p class="esrb-rating-summary">${escapeHtml(result.ratingSummary)}</p>` : '<p class="sub">No ESRB rating summary was returned.</p>'}
-    </div>
-    <div class="openlibrary-table-wrap esrb-table-wrap">
-      <table class="openlibrary-comparison-table esrb-comparison-table">
-        <thead><tr><th>Import</th><th>Field</th><th>Existing Guidevault Value</th><th>ESRB Value</th></tr></thead>
-        <tbody>${rows}</tbody>
-      </table>
-    </div>
-    <p id="esrbStatus" class="openlibrary-status esrb-status"></p>
-    <footer class="openlibrary-import-actions esrb-import-actions">
-      <button type="button" id="esrbImportSelectedBtn" class="primary">Import Selected Fields</button>
-      <button type="button" id="esrbImportEmptyBtn" class="ghost">Import Empty Fields Only</button>
-      <button type="button" id="esrbImportAllBtn" class="ghost">Import All Fields</button>
-      <button type="button" id="esrbCancelBtn" class="ghost">Cancel</button>
-    </footer>
-  </section>`;
-}
-
-function esrbComparisonRowHtml(field, current, proposed) {
-  const existing = String(current[field.key] || '').trim();
-  const incoming = String(proposed[field.key] || '').trim();
-  const hasIncoming = !!incoming;
-  const existingBlank = !existing;
-  const existingDisplay = existing ? esrbDisplayLabel(existing) : '\u2014';
-  const incomingDisplay = incoming ? esrbDisplayLabel(incoming) : '\u2014';
-  const differs = hasIncoming && normalizeEsrbRating(existing) !== normalizeEsrbRating(incoming);
-  const locked = isMetadataFieldLocked(state.selected || {}, field.payloadKey || field.key);
-  const checked = hasIncoming && existingBlank && !locked ? 'checked' : '';
-  const disabled = hasIncoming && !locked ? '' : 'disabled';
-  return `<tr class="${differs ? 'different' : ''} ${!hasIncoming ? 'missing-incoming' : ''} ${locked ? 'locked-field' : ''}">
-    <td><input type="checkbox" data-esrb-field="${escapeForAttribute(field.key)}" ${checked} ${disabled} /></td>
-    <td>${locked ? '<span class="metadata-lock-inline" title="Locked field - skipped by imports">\uD83D\uDD12</span> ' : ''}${escapeHtml(field.label)}</td>
-    <td>${escapeHtml(existingDisplay)}</td>
-    <td>${escapeHtml(incomingDisplay)}</td>
-  </tr>`;
-}
-
-function esrbSelectedFieldsForMode(mode = 'selected') {
-  const result = state.esrb.resolvedResult || {};
-  const current = esrbCurrentMetadataForCompare();
-  const incoming = result.ratingShort || result.rating || '';
-  const fields = [];
-  ESRB_IMPORT_FIELDS.forEach(field => {
-    if (!incoming) return;
-    if (isMetadataFieldLocked(state.selected || {}, field.payloadKey || field.key)) return;
-    if (mode === 'all') { fields.push(field.key); return; }
-    if (mode === 'empty') {
-      if (!String(current[field.key] || '').trim()) fields.push(field.key);
-      return;
-    }
-    const checkbox = document.querySelector(`#esrbDialog input[data-esrb-field="${field.key}"]`);
-    if (checkbox?.checked) fields.push(field.key);
-  });
-  return fields;
-}
-
-function esrbPayloadFromFields(fieldKeys = []) {
-  const result = state.esrb.resolvedResult || {};
-  const payload = { metadataSource: 'ESRB', metadataStatus: 'Needs Review' };
-  const rating = String(result.ratingShort || result.rating || '').trim();
-  if (fieldKeys.includes('rating') && rating) payload.rating = rating;
-  if (result.sourceUrl) payload.esrbUrl = result.sourceUrl;
-  if (result.id) payload.esrbId = String(result.id);
-  return payload;
-}
-
-async function importEsrbMetadata(mode = 'selected') {
-  const fields = esrbSelectedFieldsForMode(mode);
-  if (!fields.length) {
-    esrbSetStatus('No importable ESRB fields were selected.', 'error');
-    return;
-  }
-  const payload = esrbPayloadFromFields(fields);
-  try {
-    esrbSetStatus('Importing selected ESRB rating...', 'info');
-    const updated = await saveSelectedMetadata(payload, { tab: 'metadata' });
-    if (updated) {
-      setStatus('ESRB rating imported. IGDB game metadata and Open Library book metadata remain separate.');
-      closeEsrbDialog();
-    }
-  } catch (err) {
-    console.error('ESRB rating import failed', err);
-    esrbSetStatus(`ESRB rating import failed: ${err?.message || err}`, 'error');
-  }
-}
 
 const IGDB_IMPORT_FIELDS = [
   { key: 'gameTitle', label: 'Game Title', payloadKey: 'gameTitle' },
@@ -15319,29 +15030,15 @@ function dossierLinkedDocuments(dossier = {}) {
   return (state.items || []).filter(item => ids.has(String(itemIdOf(item) || '').toLowerCase()));
 }
 
-function dossierEsrbRating(documents = []) {
-  const candidates = [...documents].sort((a, b) => {
-    const priority = item => item?.kind === 'Manual' ? 0 : item?.kind === 'Strategy Guide' ? 1 : 2;
-    return priority(a) - priority(b);
-  });
-  return String(candidates.find(item => normalizeEsrbRating(item?.rating) !== 'none')?.rating || '').trim();
-}
-
 function dossierQuickRatingsHtml(dossier = {}, documents = []) {
   const rawRating = Number(dossier.totalRating ?? dossier.rating);
   const hasRating = Number.isFinite(rawRating) && rawRating > 0;
   const rating = hasRating ? Math.max(0, Math.min(100, rawRating)) : 0;
   const ratingText = hasRating ? String(Math.round(rating)) : '\u2014';
-  const esrbRating = dossierEsrbRating(documents);
-  const esrbLabel = esrbDisplayLabel(esrbRating);
   return `<div class="dossier-quick-ratings">
     <div class="dossier-igdb-rating" role="img" aria-label="${hasRating ? `IGDB rating ${Math.round(rating)} out of 100` : 'IGDB rating not available'}">
       <div class="dossier-igdb-donut" style="--dossier-rating-angle:${(rating * 3.6).toFixed(1)}deg"><div><strong>${escapeHtml(ratingText)}</strong><span>IGDB</span></div></div>
       <div><span>IGDB rating</span><strong>${hasRating ? 'Community score' : 'Not rated'}</strong></div>
-    </div>
-    <div class="dossier-esrb-rating">
-      <img src="${escapeForAttribute(esrbIconUrl(esrbRating))}" alt="${escapeForAttribute(`ESRB ${esrbLabel}`)}" title="${escapeForAttribute(esrbLabel)}" loading="lazy" onerror="this.onerror=null;this.src='/assets/ESRB/RatedNone.png';" />
-      <div><span>ESRB rating</span><strong>${escapeHtml(esrbLabel)}</strong></div>
     </div>
   </div>`;
 }
@@ -15957,7 +15654,6 @@ async function deleteGameDossier(id = '') {
 }
 
 function updateMetadataFileMaintenance() {
-  ensureEsrbMetadataUi();
   updateMetadataSourceActionVisibility();
   const panel = $('metadataFileMaintenance');
   if (!panel) return;
@@ -16645,7 +16341,7 @@ function metadataManagerColumnDefinition(key, kinds = metadataManagerSelectedKin
   const column = METADATA_MANAGER_ALL_COLUMNS.find(c => c.key === key);
   if (!column) return null;
   const kind = kinds.length === 1 ? kinds[0] : '';
-  const common = {metadataStatus:'Metadata Status',rating:'ESRB Rating',controlScheme:'Controls / Control Scheme',itemsCovered:'Items / Mechanics Covered',warrantySupport:'Warranty / Support Info',coverSubject:'Cover Game / Subject',issueNumber:'Issue #',edition:'Edition', writer:'Writer / Author'};
+  const common = {metadataStatus:'Metadata Status',rating:'Content Rating',controlScheme:'Controls / Control Scheme',itemsCovered:'Items / Mechanics Covered',warrantySupport:'Warranty / Support Info',coverSubject:'Cover Game / Subject',issueNumber:'Issue #',edition:'Edition', writer:'Writer / Author'};
   const magazine = {name:'Entry Title',region:'Country of publication',writer:'Editor',includedExtras:'Insert Details',specialFeatures:'Sections / Departments'};
   const manual = {name:'Manual Title',manualType:'Type'};
   const guide = {name:'Strategy Guide Title',specialFeatures:'Special Features'};
@@ -17599,9 +17295,6 @@ const METADATA_BATCH_SOURCE_FIELDS = {
     { key: 'genre', label: 'Genre' },
     { key: 'associatedPlatforms', label: 'Associated Platforms' },
     { key: 'preferredPlatform', label: 'Preferred Platform' }
-  ],
-  esrb: [
-    { key: 'rating', label: 'ESRB Rating' }
   ]
 };
 
@@ -17663,7 +17356,7 @@ function metadataBatchSyncSourceLocks(changedInput = null) {
 }
 
 function metadataBatchSelectedFieldMap() {
-  const map = { openLibrary: new Set(), igdb: new Set(), esrb: new Set() };
+  const map = { openLibrary: new Set(), igdb: new Set() };
   document.querySelectorAll('input[data-metadata-batch-field]:checked').forEach(input => {
     const source = input.dataset.metadataBatchSource || '';
     const field = input.dataset.metadataBatchField || '';
@@ -17712,7 +17405,6 @@ function metadataBatchCurrentFieldValue(item, source, field) {
     if (field === 'preferredPlatform') return metadataManagerCategoryValue(item) || '';
     return item[field] || '';
   }
-  if (source === 'esrb') return item.rating || '';
   return '';
 }
 
@@ -17868,13 +17560,6 @@ function metadataBatchIgdbSearchPlan(item) {
   };
 }
 
-function metadataBatchEsrbSearchPlan(item) {
-  return {
-    q: metadataBatchItemSearchText(item, item?.kind === 'Manual' ? ['gameTitle', 'manualTitle', 'title', 'name', 'franchise'] : ['gameTitle', 'platformMatchTitle', 'franchise', 'series']) || metadataManagerItemName(item),
-    platform: metadataManagerCategoryValue(item) || associatedPlatformsOf(item)[0] || ''
-  };
-}
-
 function metadataBatchFriendlySourceError(source, message = '') {
   const text = String(message || '').replace(/\s+/g, ' ').trim();
   if (source === 'igdb') {
@@ -17945,7 +17630,7 @@ async function metadataBatchPreflightSelectedSources(sources = [], signal = null
 function metadataBatchBlockedSourcesHtml(blockedSources = {}) {
   const entries = Object.entries(blockedSources || {}).filter(([, message]) => message);
   if (!entries.length) return '';
-  const labels = { openLibrary: 'Open Library', igdb: 'IGDB', esrb: 'ESRB' };
+  const labels = { openLibrary: 'Open Library', igdb: 'IGDB' };
   return `<div class="metadata-batch-source-warning">${entries.map(([source, message]) => `<strong>${escapeHtml(labels[source] || source)} skipped:</strong> ${escapeHtml(message)}`).join('<br />')}</div>`;
 }
 
@@ -17978,25 +17663,6 @@ async function metadataBatchResolveIgdb(item, signal = null) {
   return { status: 'found', result: resolved, message: igdbResultTitle(resolved), confidence: resolved.confidence || result.confidence || '' };
 }
 
-async function metadataBatchResolveEsrb(item, signal = null) {
-  metadataBatchEnsureNotCanceled(signal);
-  const plan = metadataBatchEsrbSearchPlan(item);
-  if (!plan.q) return { status: 'skipped', message: 'Missing game title.' };
-  const params = new URLSearchParams({ q: plan.q, limit: '6' });
-  if (plan.platform) params.set('platform', plan.platform);
-  const data = await metadataBatchFetchJson(`/api/esrb/search?${params.toString()}`, { signal });
-  const result = Array.isArray(data?.results) ? data.results[0] : null;
-  if (!result) return { status: 'no-match', message: 'No ESRB match.' };
-  metadataBatchEnsureNotCanceled(signal);
-  const resolved = await metadataBatchFetchJson('/api/esrb/resolve', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(result),
-    signal
-  });
-  return { status: 'found', result: resolved, message: esrbResultTitle(resolved), confidence: resolved.confidence || result.confidence || '' };
-}
-
 function metadataBatchOpenLibraryFieldValue(result, field) {
   return openLibraryCleanValue(field, result?.[field]);
 }
@@ -18011,11 +17677,6 @@ function metadataBatchIgdbFieldValue(result, field) {
   return String(result?.[field] || '').trim();
 }
 
-function metadataBatchEsrbFieldValue(result, field) {
-  return field === 'rating' ? String(result?.ratingShort || result?.rating || '').trim() : '';
-}
-
-
 function metadataBatchLockKeyForSourceField(source, field) {
   if (source === 'openLibrary') {
     return ({ title: 'title', authorWriter: 'writer', publisher: 'publisher', publishYear: 'year', isbn10: 'isbn10', isbn13: 'isbn13', language: 'languageTag', summary: 'summary', pageCount: 'pageCount' })[field] || field;
@@ -18023,7 +17684,6 @@ function metadataBatchLockKeyForSourceField(source, field) {
   if (source === 'igdb') {
     return ({ gameTitle: 'gameTitle', gameDeveloper: 'developer', gamePublisher: 'gamePublisher', gameReleaseYear: 'gameReleaseYear', gameFranchise: 'franchise', associatedPlatforms: 'associatedPlatforms', preferredPlatform: 'preferredPlatform' })[field] || field;
   }
-  if (source === 'esrb') return 'rating';
   return field;
 }
 
@@ -18047,11 +17707,6 @@ function metadataBatchApplyFieldToPayload(payload, source, field, value, result)
     payload[field] = value;
     return;
   }
-  if (source === 'esrb' && field === 'rating') {
-    payload.rating = value;
-    if (result?.sourceUrl) payload.esrbUrl = result.sourceUrl;
-    if (result?.id) payload.esrbId = String(result.id);
-  }
 }
 
 function metadataBatchBuildPayload(item, batchResult, fieldMap, mode) {
@@ -18060,7 +17715,7 @@ function metadataBatchBuildPayload(item, batchResult, fieldMap, mode) {
   const changedLabels = [];
   const activeSources = new Set(metadataBatchSelectedSources());
   const addSource = source => { if (!sourcesUsed.includes(source)) sourcesUsed.push(source); };
-  const sourceLabels = { openLibrary: 'Open Library', igdb: 'IGDB', esrb: 'ESRB' };
+  const sourceLabels = { openLibrary: 'Open Library', igdb: 'IGDB' };
   Object.entries(batchResult.sources || {}).forEach(([source, sourceResult]) => {
     if (!activeSources.has(source)) return;
     if (sourceResult?.status !== 'found' || !sourceResult.result) return;
@@ -18068,9 +17723,7 @@ function metadataBatchBuildPayload(item, batchResult, fieldMap, mode) {
     selectedFields.forEach(field => {
       const value = source === 'openLibrary'
         ? metadataBatchOpenLibraryFieldValue(sourceResult.result, field)
-        : source === 'igdb'
-          ? metadataBatchIgdbFieldValue(sourceResult.result, field)
-          : metadataBatchEsrbFieldValue(sourceResult.result, field);
+        : metadataBatchIgdbFieldValue(sourceResult.result, field);
       if (!metadataBatchShouldApplyField(item, source, field, value, mode)) return;
       if (isMetadataFieldLocked(item, metadataBatchLockKeyForSourceField(source, field))) return;
       metadataBatchApplyFieldToPayload(payload, source, field, value, sourceResult.result);
@@ -18108,17 +17761,7 @@ function metadataBatchLookupSourceForRow(row) {
 }
 
 function metadataBatchLookupPreviewForSource(source, entry) {
-  const labels = { openLibrary: 'OL', igdb: 'IGDB', esrb: 'ESRB' };
-  if (source === 'esrb') {
-    const rating = entry?.result?.ratingShort || entry?.result?.rating || '';
-    return {
-      label: labels[source],
-      imageUrl: rating ? esrbIconUrl(rating) : '',
-      alt: rating ? esrbDisplayLabel(rating) : 'No ESRB rating',
-      emptyText: 'No rating',
-      kind: 'esrb'
-    };
-  }
+  const labels = { openLibrary: 'OL', igdb: 'IGDB' };
   return {
     label: labels[source] || 'Lookup',
     imageUrl: entry?.result?.coverPreviewUrl || '',
@@ -18134,10 +17777,9 @@ function metadataBatchCoverCompareHtml(item, row) {
   const source = metadataBatchLookupSourceForRow(row);
   const entry = row?.sources?.[source] || null;
   const preview = metadataBatchLookupPreviewForSource(source, entry);
-  const previewClass = preview.kind === 'esrb' ? ' is-esrb' : '';
   const previewImg = preview.imageUrl
-    ? `<img class="metadata-batch-lookup-preview-img${previewClass}" src="${escapeForAttribute(preview.imageUrl)}" alt="${escapeForAttribute(preview.alt)}" loading="lazy" onerror="this.onerror=null;this.src='/assets/${preview.kind === 'esrb' ? 'ESRB/RatedNone.png' : 'missing-cover.svg'}';" />`
-    : `<span class="metadata-batch-lookup-preview-empty${previewClass}">${escapeHtml(preview.emptyText)}</span>`;
+    ? `<img class="metadata-batch-lookup-preview-img" src="${escapeForAttribute(preview.imageUrl)}" alt="${escapeForAttribute(preview.alt)}" loading="lazy" onerror="this.onerror=null;this.src='/assets/missing-cover.svg';" />`
+    : `<span class="metadata-batch-lookup-preview-empty">${escapeHtml(preview.emptyText)}</span>`;
   return `<div class="metadata-batch-cover-compare">
     <figure><img class="metadata-batch-gv-cover" src="${escapeForAttribute(currentCover)}" alt="${escapeForAttribute(title)} cover" loading="lazy" onerror="this.onerror=null;this.src='/assets/missing-cover.svg';" /><figcaption>GV</figcaption></figure>
     <figure>${previewImg}<figcaption>${escapeHtml(preview.label)}</figcaption></figure>
@@ -18184,7 +17826,7 @@ function metadataBatchRowStatus(row, built) {
 
 function metadataBatchResultSummary(sourceKey, entry) {
   if (!entry) return 'Not run';
-  const label = sourceKey === 'openLibrary' ? 'Open Library' : sourceKey === 'igdb' ? 'IGDB' : 'ESRB';
+  const label = sourceKey === 'openLibrary' ? 'Open Library' : 'IGDB';
   if (entry.status === 'found') return `${label}: ${entry.message || 'Found'}${entry.confidence ? ` (${entry.confidence})` : ''}`;
   if (entry.status === 'error') return `${label}: Error - ${entry.message || 'Unknown error'}`;
   return `${label}: ${entry.message || entry.status || 'No match'}`;
@@ -18199,14 +17841,11 @@ function metadataBatchResultDetail(sourceKey, entry) {
   if (sourceKey === 'igdb') {
     return [igdbListLabel(result.developers), igdbListLabel(result.publishers), result.gameReleaseYear, igdbListLabel(result.associatedPlatforms)].filter(Boolean).join(' - ');
   }
-  if (sourceKey === 'esrb') {
-    return [result.ratingShort || result.rating, result.platform].filter(Boolean).join(' - ');
-  }
   return '';
 }
 
 function metadataBatchSourceSummaryHtml(row) {
-  const order = ['openLibrary', 'igdb', 'esrb'];
+  const order = ['openLibrary', 'igdb'];
   return order
     .filter(source => row?.sources?.[source])
     .map(source => {
@@ -18225,7 +17864,7 @@ function metadataBatchGuideCellHtml(item, row) {
 }
 
 function metadataBatchSourceLabels(sources = metadataBatchSelectedSources()) {
-  const labels = { openLibrary: 'Open Library', igdb: 'IGDB', esrb: 'ESRB' };
+  const labels = { openLibrary: 'Open Library', igdb: 'IGDB' };
   return sources.map(source => labels[source] || source).join(', ');
 }
 
@@ -18277,13 +17916,13 @@ async function metadataManagerRunBatchSourceLookup() {
   const items = metadataBatchGameMetadataItems();
   if (!items.length) { metadataManagerSetStatus('Select one or more Manual or Strategy Guide rows first.', 'error'); return; }
   const selectedSources = metadataBatchSelectedSources();
-  if (!selectedSources.length) { metadataManagerSetStatus('Select one lookup source: Open Library, IGDB, or ESRB.', 'error'); return; }
+  if (!selectedSources.length) { metadataManagerSetStatus('Select one lookup source: Open Library or IGDB.', 'error'); return; }
   const previousWasRunning = !!state.metadataSourceBatch?.running;
   metadataBatchCancelActiveRun();
   const runId = metadataBatchNextRunId();
   const abortController = new AbortController();
   const signal = abortController.signal;
-  const resolvers = { openLibrary: metadataBatchResolveOpenLibrary, igdb: metadataBatchResolveIgdb, esrb: metadataBatchResolveEsrb };
+  const resolvers = { openLibrary: metadataBatchResolveOpenLibrary, igdb: metadataBatchResolveIgdb };
   state.metadataSourceBatch = { results: [], running: true, applied: 0, blockedSources: {}, activeSource: selectedSources[0] || '', runId, abortController };
   renderMetadataBatchSourceResults();
   metadataManagerSetStatus(`${previousWasRunning ? 'Canceled the previous batch lookup. ' : ''}Checking ${metadataBatchSourceLabels(selectedSources)} batch lookup source...`, '');
@@ -20065,9 +19704,6 @@ function manualOverviewHtml(item) {
   const manualType = gameManualTypeLabel(item.manualType);
   const systemLabel = detailSystemLabelForItem(item);
   const identityTags = [manualType, systemLabel, item.gameReleaseYear || item.year].filter(Boolean);
-  const rating = String(item?.rating || '').trim();
-  const esrbLabel = esrbDisplayLabel(rating);
-  const esrbHtml = '';
   return `
     <div class="manual-hero-overview">
       <div class="manual-hero-copy">
@@ -20075,7 +19711,6 @@ function manualOverviewHtml(item) {
         <h2>${escapeHtml(manualTitle || gameTitle || 'Game Manual')}</h2>
         <p>${escapeHtml(item.summary || descriptionFor(item))}</p>
       </div>
-      ${esrbHtml}
     </div>
     <div class="manual-overview-board">
       <section class="overview-card manual-identity-card">
@@ -20123,20 +19758,13 @@ function strategyOverviewHtml(item) {
   const gameTitle = strategyGameTitleForItem(item);
   const systemLabel = detailSystemLabelForItem(item);
   const identityTags = [item.guideType || 'Strategy Guide', systemLabel, item.year].filter(Boolean);
-  const rating = String(item?.rating || '').trim();
-  const showEsrb = isEsrbIconEligible(item);
-  const esrbLabel = esrbDisplayLabel(rating);
-  const esrbHtml = showEsrb
-    ? `<img class="strategy-hero-esrb" src="${escapeHtml(esrbIconUrl(rating))}" alt="${escapeHtml(esrbLabel)}" title="${escapeHtml(esrbLabel)}" onerror="this.onerror=null;this.src='/assets/ESRB/RatedNone.png';" />`
-    : '';
   return `
-    <div class="strategy-hero-overview${showEsrb ? ' has-hero-esrb' : ''}">
+    <div class="strategy-hero-overview">
       <div class="strategy-hero-copy">
         <div class="strategy-hero-kicker">Strategy Guide</div>
         <h2>${escapeHtml(guideTitle || gameTitle || 'Strategy Guide')}</h2>
         <p>${escapeHtml(item.summary || descriptionFor(item))}</p>
       </div>
-      ${esrbHtml}
     </div>
     <div class="strategy-overview-board">
       <section class="overview-card strategy-quick-card">
@@ -20517,80 +20145,6 @@ function handleMetadataCoverPickerClick(e) {
   }
 }
 
-function isEsrbIconEligible(item) {
-  return false;
-}
-
-function normalizeEsrbRating(value) {
-  const raw = String(value || '').trim().toLowerCase();
-  if (!raw) return 'none';
-  const compact = raw.replace(/[^a-z0-9+]/g, '');
-  if (!compact || ['none', 'na', 'n/a', 'nr', 'notrated', 'unrated', 'norating', 'ratingnone'].includes(raw) || ['none','na','nr','notrated','unrated','norating','ratingnone'].includes(compact)) return 'none';
-  if (compact === 'e' || compact === 'everyone') return 'e';
-  if (compact === 'e10' || compact === 'e10+' || compact === 'everyone10' || compact === 'everyone10+') return 'e10';
-  if (compact === 't' || compact === 'teen') return 't';
-  if (compact === 'm' || compact === 'mature' || compact === 'mature17' || compact === 'mature17+') return 'm';
-  if (compact === 'ao' || compact === 'adultsonly' || compact === 'adultsonly18' || compact === 'adultsonly18+') return 'ao';
-  if (compact === 'rp' || compact === 'ratingpending') return 'rp';
-  if (compact === 'ec' || compact === 'earlychildhood') return 'ec';
-  if (compact === 'ka' || compact === 'kidstoadults' || compact === 'kidsadults') return 'ka';
-  return 'none';
-}
-
-function esrbIconUrl(value) {
-  const key = normalizeEsrbRating(value);
-  const file = {
-    e: 'ratede.png',
-    e10: 'ratede10.png',
-    t: 'ratedt.png',
-    m: 'ratedm.png',
-    ao: 'ratedao.png',
-    rp: 'ratedrp.png',
-    ec: 'ratedec.png',
-    ka: 'ratedka.png',
-    none: 'RatedNone.png'
-  }[key] || 'RatedNone.png';
-  return `/assets/ESRB/${file}`;
-}
-
-function esrbDisplayLabel(value) {
-  const key = normalizeEsrbRating(value);
-  const labels = {
-    e: 'Everyone',
-    e10: 'Everyone 10+',
-    t: 'Teen',
-    m: 'Mature 17+',
-    ao: 'Adults Only 18+',
-    rp: 'Rating Pending',
-    ec: 'Early Childhood',
-    ka: 'Kids to Adults',
-    none: 'Not Rated'
-  };
-  return labels[key] || 'Not Rated';
-}
-
-function updateDetailEsrbIcon(item) {
-  const icon = $('detailEsrbIcon');
-  const panel = $('overviewPanel');
-  if (!icon) return;
-  const show = isEsrbIconEligible(item);
-  const useHeroIcon = ['strategy guide', 'manual'].includes(String(item?.kind || '').trim().toLowerCase());
-  icon.classList.toggle('hidden', !show || useHeroIcon);
-  if (panel) panel.classList.toggle('has-esrb-icon', show && !useHeroIcon);
-  if (!show) {
-    icon.removeAttribute('src');
-    icon.removeAttribute('title');
-    return;
-  }
-  const rating = String(item?.rating || '').trim();
-  icon.src = esrbIconUrl(rating);
-  icon.title = esrbDisplayLabel(rating);
-  icon.onerror = () => {
-    if (!icon.src.endsWith('/RatedNone.png')) icon.src = '/assets/ESRB/RatedNone.png';
-  };
-}
-
-
 function syncPreferredPlatformEditorState() {
   const kind = $('editKind')?.value || state.selected?.kind || '';
   const categoryInput = $('editCategory');
@@ -20914,7 +20468,6 @@ function renderDetails(item) {
   $('description').textContent = item.summary || descriptionFor(item);
   $('description').classList.toggle('hidden', item.kind === 'Magazine' || item.kind === 'Strategy Guide' || item.kind === 'Manual');
   $('tagList').innerHTML = (item.tags || []).map(t => `<span class="tag">${escapeHtml(t)}</span>`).join('');
-  updateDetailEsrbIcon(item);
   const webLink = normalizeWebLink(item.webLink);
   if ($('editAssociatedPlatformsLabel')) $('editAssociatedPlatformsLabel').classList.toggle('hidden', item.kind !== 'Strategy Guide');
   if ($('editPlatformMatchLabel')) $('editPlatformMatchLabel').classList.toggle('hidden', item.kind !== 'Strategy Guide');
@@ -20963,8 +20516,6 @@ function renderDetails(item) {
   if ($('editAssociatedPlatforms')) $('editAssociatedPlatforms').value = platformListText(item);
   syncPreferredPlatformEditorState();
   if ($('editPlatformMatchTitle')) $('editPlatformMatchTitle').value = item.platformMatchTitle || '';
-  if ($('editEsrbRating')) $('editEsrbRating').value = item.kind === 'Magazine' ? '' : (item.rating || '');
-  if ($('editEsrbRatingLabel')) $('editEsrbRatingLabel').classList.toggle('hidden', item.kind === 'Magazine');
   $('editSeries').value = item.series || '';
   const isMagazine = item.kind === 'Magazine';
   const isStrategyGuide = item.kind === 'Strategy Guide';
@@ -21028,7 +20579,6 @@ function renderDetails(item) {
   updateMetadataExportButtonLabel(item.kind || '');
   ensureOpenLibraryMetadataUi();
   ensureIgdbMetadataUi();
-  ensureEsrbMetadataUi();
   addMetadataFieldLockButtons();
   refreshMetadataLockButtons();
   updateMetadataSourceActionVisibility();
@@ -21151,7 +20701,7 @@ async function saveSelectedMetadata(extra = {}, options = {}) {
       pageCount: numericInput('editPageCount'),
       metadataPageCount: numericInput('editPageCount'),
       writer: $('editWriter').value,
-      rating: state.selected?.rating || '', // Preserve legacy access-control metadata; no ESRB editor.
+      rating: state.selected?.rating || '', // Preserve legacy access-control metadata; no rating editor.
       summary: $('editSummary').value,
       tags,
       notes: $('notesText').value,
@@ -26618,29 +26168,6 @@ document.addEventListener('click', e => {
   if (all) { e.preventDefault(); importOpenLibraryMetadata('all'); }
 });
 
-document.addEventListener('click', e => {
-  const esrb = e.target.closest?.('#esrbSearchBtn');
-  if (esrb) {
-    e.preventDefault();
-    if (!metadataSourceLookupAllowedForSelectedItem('esrb')) { setStatus(metadataSourceLookupUnavailableMessage('ESRB rating lookup')); return; }
-    openEsrbMetadataDialog();
-    return;
-  }
-  const close = e.target.closest?.('#esrbCloseBtn, #esrbCancelBtn');
-  if (close) { e.preventDefault(); closeEsrbDialog(); return; }
-  const run = e.target.closest?.('#esrbRunSearchBtn');
-  if (run) { e.preventDefault(); runEsrbMetadataSearch(false); return; }
-  const select = e.target.closest?.('.esrb-select-result');
-  if (select) { e.preventDefault(); selectEsrbSearchResult(select.dataset.resultIndex || '0'); return; }
-  const back = e.target.closest?.('#esrbBackToResultsBtn');
-  if (back) { e.preventDefault(); renderEsrbDialog('search'); return; }
-  const selected = e.target.closest?.('#esrbImportSelectedBtn');
-  if (selected) { e.preventDefault(); importEsrbMetadata('selected'); return; }
-  const empty = e.target.closest?.('#esrbImportEmptyBtn');
-  if (empty) { e.preventDefault(); importEsrbMetadata('empty'); return; }
-  const all = e.target.closest?.('#esrbImportAllBtn');
-  if (all) { e.preventDefault(); importEsrbMetadata('all'); }
-});
 document.addEventListener('click', e => {
   const igdb = e.target.closest?.('#igdbSearchBtn');
   if (igdb) {

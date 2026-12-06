@@ -1,6 +1,6 @@
 # Metadata sources
 
-Guidevault uses separate lookup lanes for book/guide metadata, game metadata, and rating metadata.
+Guidevault uses separate lookup lanes for book/guide metadata and game metadata.
 
 ## Open Library
 
@@ -36,14 +36,6 @@ Use IGDB for game metadata:
 IGDB lookup should search by game title first, then use platform and year as hints.
 
 IGDB credentials are configured from Guidevault settings.
-
-## ESRB.org
-
-Use ESRB.org for game rating lookup:
-
-- ESRB rating
-
-ESRB lookup should use the game title, not the strategy guide title.
 
 ## Platform normalization
 

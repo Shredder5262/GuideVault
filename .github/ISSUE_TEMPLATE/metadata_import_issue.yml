@@ -57,7 +57,7 @@ body:
         - Wrong game/platform association
         - Wrong magazine series grouping
         - Missing fields
-        - Open Library / IGDB / ESRB lookup problem
+        - Open Library / IGDB lookup problem
         - Cover/preview problem
         - Other
     validations:

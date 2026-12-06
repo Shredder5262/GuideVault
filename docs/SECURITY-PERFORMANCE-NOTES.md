@@ -29,6 +29,6 @@ The legacy LaunchBox browser-login bridge still accepts the existing username/em
 
 ## Source packaging
 
-Run `package-source.ps1` in PowerShell to create a ZIP without generated `bin`, `obj`, runtime `data`, editor, backup, release, or Git directories.
+Use `git archive --format=zip --output=guidevault-source.zip HEAD` to package committed source files. Review tracked files for sensitive information before distribution.
 
 The source attachment did not contain the `wwwroot/assets` files referenced by the HTML. Those original image, icon, and background assets must be restored from the project repository before a complete production publish.
