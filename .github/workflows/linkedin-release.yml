@@ -6,9 +6,17 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: Existing published release tag to preview (e.g. v1.4.0)
+        description: Existing published release tag (e.g. v1.4.0)
         required: true
         type: string
+      mode:
+        description: Preview or publish to your personal LinkedIn profile
+        required: true
+        type: choice
+        default: preview
+        options:
+          - preview
+          - publish
 
 permissions:
   contents: read
@@ -19,7 +27,7 @@ concurrency:
 
 jobs:
   preview:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && inputs.mode == 'preview'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -34,7 +42,9 @@ jobs:
         run: python3 .github/scripts/linkedin-release.py
 
   publish:
-    if: github.event_name == 'release' && !github.event.release.draft && !github.event.release.prerelease
+    if: >-
+      (github.event_name == 'release' && !github.event.release.draft && !github.event.release.prerelease) ||
+      (github.event_name == 'workflow_dispatch' && inputs.mode == 'publish')
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -48,7 +58,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           LINKEDIN_ACCESS_TOKEN: ${{ secrets.LINKEDIN_ACCESS_TOKEN }}
           LINKEDIN_PERSON_URN: ${{ secrets.LINKEDIN_PERSON_URN }}
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
           MODE: publish
         run: python3 .github/scripts/linkedin-release.py
-
