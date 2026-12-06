@@ -214,6 +214,13 @@ public static class GuidevaultLaunchBoxControlledManualScanner
             list.Add(item);
         }
 
+        var primaryOwners = selectedGames.GroupBy(g => NormalizeGameName(g.Title, false), StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.ToArray(), StringComparer.OrdinalIgnoreCase);
+        var savedPairs = (savedMatches ?? Array.Empty<GuidevaultLaunchBoxMatch>())
+            .Where(m => string.Equals(m.MatchType, "Manual", StringComparison.OrdinalIgnoreCase))
+            .GroupBy(m => m.LaunchBoxGameId + "\u001f" + m.GuideVaultItemId, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.First().MatchStatus, StringComparer.OrdinalIgnoreCase);
+        int suppressedAliases = 0;
         var strongRows = new List<object>();
         var reviewRows = new List<object>();
         var excludedExamples = new List<object>();
@@ -283,17 +290,32 @@ public static class GuidevaultLaunchBoxControlledManualScanner
                             reason = explicitlyOther ? "Manual declares a different primary platform" : "Only other platforms are identified" });
                     continue;
                 }
+                var savedStatus = savedPairs.TryGetValue(game.Id + "\u001f" + item.Id, out var decision) ? decision : string.Empty;
+                var hasExactOwner = primaryOwners.TryGetValue(primaryManualName, out var owners) &&
+                    owners.Any(owner => !string.Equals(owner.Id, game.Id, StringComparison.OrdinalIgnoreCase));
+                // Keep saved history visible; suppress only new alias proposals when a primary-title game exists.
+                if (!samePrimaryGame && hasExactOwner && (string.IsNullOrEmpty(savedStatus) ||
+                    string.Equals(savedStatus, "Ambiguous", StringComparison.OrdinalIgnoreCase)))
+                { suppressedAliases++; continue; }
                 eligible = true;
-
+                var titleMetadataConflict = displayedManualName != primaryManualName && primaryOwners.ContainsKey(displayedManualName) ||
+                    manualTitleName.Length > 0 && manualTitleName != primaryManualName && primaryOwners.ContainsKey(manualTitleName);
+                var regionConflict = RegionsConflict(game.Region, item.Region);
+                var competingRelease = samePrimaryGame && owners is not null && owners.Length > 1 &&
+                    (!RegionsOverlap(game.Region, item.Region) || owners.Count(owner => RegionsOverlap(owner.Region, item.Region)) != 1);
                 var yearConflict = int.TryParse(game.ReleaseYear, out var gameYear) &&
                     int.TryParse(item.GameReleaseYear, out var itemYear) && Math.Abs(gameYear - itemYear) > 1;
                 var contradictoryPrimary = primaryIsTarget && primary.Any(p => !string.Equals(p, targetPlatform, StringComparison.OrdinalIgnoreCase));
                 // Broad associated-platform tags cannot prove a release-specific manual.
                 var verifiedPlatform = primaryIsTarget && !contradictoryPrimary;
-                var strongCandidate = verifiedPlatform && !yearConflict && samePrimaryGame;
+                var strongCandidate = verifiedPlatform && !yearConflict && !regionConflict && !competingRelease && !titleMetadataConflict && samePrimaryGame;
                 var classification = strongCandidate ? "Strong candidate" : "Needs review";
                 var reason = !samePrimaryGame
-                    ? "Matched through LaunchBox sort/alternate name, not primary game title; verify the alias"
+                    ? $"Primary game title '{game.Title}' differs from manual identity '{rawManualGameName}'. " +
+                        (hasExactOwner ? "A separate primary-title game exists; inspect saved relationship." : "Sort/alternate name only; verify the physical release.")
+                    : titleMetadataConflict ? "Manual display title and game-title metadata identify separate catalog games; verify metadata"
+                    : regionConflict ? "Explicit game and manual regions differ; verify the release"
+                    : competingRelease ? "Multiple LaunchBox releases share this primary title; verify region and edition"
                     : contradictoryPrimary
                     ? "Conflicting primary manual platform fields; verify the edition"
                     : yearConflict
@@ -303,10 +325,6 @@ public static class GuidevaultLaunchBoxControlledManualScanner
                             : associatedIsTarget
                                 ? "Target platform appears only in associated/covered tags; verify manual's actual system"
                                 : "Manual platform missing; verify the edition before linking";
-                var savedStatus = savedMatches?.FirstOrDefault(m =>
-                    string.Equals(m.LaunchBoxGameId, game.Id, StringComparison.OrdinalIgnoreCase)
-                    && string.Equals(m.GuideVaultItemId, item.Id, StringComparison.OrdinalIgnoreCase)
-                    && string.Equals(m.MatchType, "Manual", StringComparison.OrdinalIgnoreCase))?.MatchStatus ?? string.Empty;
                 var isApproved = string.Equals(savedStatus, "Confirmed", StringComparison.OrdinalIgnoreCase)
                     || string.Equals(savedStatus, "AutoMatched", StringComparison.OrdinalIgnoreCase);
                 var isRejected = string.Equals(savedStatus, "Rejected", StringComparison.OrdinalIgnoreCase);
@@ -326,7 +344,8 @@ public static class GuidevaultLaunchBoxControlledManualScanner
                 if (!show) continue;
                 if (strongCandidate) strong++; else review++;
                 var row = new { gameId = game.Id, gameTitle = game.Title, gamePlatform = game.Platform,
-                    gameBoxFrontUrl = "/api/integrations/launchbox/games/" + Uri.EscapeDataString(game.Id) + "/box-front",
+                    gameRegion = game.Region, gameReleaseYear = game.ReleaseYear, publicationRegion = item.Region,
+                    gameBoxFrontUrl = "/api/integrations/launchbox/games/" + Uri.EscapeDataString(game.Id) + "/box-front?v=2&w=360",
                     publicationId = item.Id, publicationTitle = item.Title,
                     publicationSystem = string.Join(", ", declared), classification, reason,
                     matchBasis = samePrimaryGame ? "Primary game title" : "Sort/alternate name",
@@ -346,7 +365,7 @@ public static class GuidevaultLaunchBoxControlledManualScanner
             games = selectedGames.Length, manualsInLibrary = manuals.Length,
             candidatePairs = includedCount, strongCandidates = strong, needsReview = review,
             statusFilter, pendingPairs, approvedPairs, rejectedPairs, metadataPairs,
-            conflicts = 0, excludedByPlatform = excluded, excludedByIdentity,
+            conflicts = 0, excludedByPlatform = excluded, excludedByIdentity, suppressedAliases,
             excludedExamples = excludedExamples.ToArray(), identityExclusions = identityExclusions.ToArray(),
             gamesWithNoExactTitleCandidate = withoutExactTitle,
             gamesWithNoEligibleCandidate = withoutEligible,
@@ -472,6 +491,48 @@ public static class GuidevaultLaunchBoxControlledManualScanner
         };
     }
 
+    public static string PrimaryManualName(LibraryItem item) => NormalizeGameName(
+        !string.IsNullOrWhiteSpace(item.GameTitle) ? item.GameTitle :
+        !string.IsNullOrWhiteSpace(item.ManualTitle) ? item.ManualTitle : item.Title, true);
+    public static string PrimaryGameName(GuidevaultLaunchBoxGame game) => NormalizeGameName(game.Title, false);
+    public static string DisplayedManualName(LibraryItem item) => NormalizeGameName(item.Title, true);
+    public static string IdentityKey(string platform, string name) => NormalizePlatform(platform) + "\u001f" + name;
+
+    // Only recognized geographic labels are evidence. Unknown or ambiguous labels do not prove a match.
+    private static HashSet<string> RegionKeys(string? text)
+    {
+        var keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var part in (text ?? "").Split(new[] { ',', ';', '/', '|', '+' }, StringSplitOptions.RemoveEmptyEntries))
+        {
+            var key = Regex.Replace(part.ToLowerInvariant(), @"[^a-z0-9]+", " ").Trim();
+            var region = key switch
+            {
+                "us" or "usa" or "united states" or "north america" or "ntsc u" or "ntsc u c" => "na",
+                "europe" or "pal europe" => "eu", "uk" or "united kingdom" => "uk",
+                "france" => "fr", "germany" => "de", "spain" => "es", "italy" => "it",
+                "japan" or "jp" or "ntsc j" => "jp",
+                "australia" or "au" => "au", "brazil" or "br" => "br",
+                "korea" or "south korea" => "kr", "china" or "cn" => "cn",
+                "asia" => "asia", "mexico" => "mx", "canada" => "ca", _ => ""
+            };
+            if (region.Length > 0) keys.Add(region);
+            else return new HashSet<string>(); // mixed unknown scope must not be treated as a conflict
+        }
+        return keys;
+    }
+    public static bool RegionsOverlap(string? left, string? right) => RegionKeys(left).Overlaps(RegionKeys(right));
+    public static bool RegionsConflict(string? left, string? right)
+    {
+        var a = RegionKeys(left); var b = RegionKeys(right);
+        // Broad geographic labels and individual countries can overlap; only clear differences are conflicts.
+        if (a.Contains("na")) { a.Add("ca"); a.Add("mx"); }
+        if (b.Contains("na")) { b.Add("ca"); b.Add("mx"); }
+        if (a.Contains("eu")) a.UnionWith(new[] { "uk", "fr", "de", "es", "it" });
+        if (b.Contains("eu")) b.UnionWith(new[] { "uk", "fr", "de", "es", "it" });
+        if (a.Contains("asia")) { a.Add("jp"); a.Add("kr"); a.Add("cn"); }
+        if (b.Contains("asia")) { b.Add("jp"); b.Add("kr"); b.Add("cn"); }
+        return a.Count > 0 && b.Count > 0 && !a.Overlaps(b);
+    }
     private static string NormalizeGameName(string? name, bool publication)
     {
         var text = (name ?? string.Empty).Trim().ToLowerInvariant();

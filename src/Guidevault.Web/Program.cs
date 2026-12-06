@@ -37,7 +37,7 @@ builder.Services.AddResponseCompression(responseCompression =>
         "image/svg+xml"
     });
 });
-const string GuidevaultVersion = "1.4.0";
+const string GuidevaultVersion = "1.4.1";
 var app = builder.Build();
 var metadataJsonOptions = new JsonSerializerOptions(JsonSerializerDefaults.Web) { PropertyNameCaseInsensitive = true };
 var options = app.Configuration.GetSection("Guidevault").Get<GuidevaultOptions>() ?? new GuidevaultOptions();
@@ -874,14 +874,22 @@ app.MapPost("/api/integrations/launchbox/catalog/import", (GuidevaultLaunchBoxSc
 });
 
 // Read-only, game-ID-addressed box-front image. Never accepts a filesystem path from the browser.
-app.MapGet("/api/integrations/launchbox/games/{gameId}/box-front", (string gameId) =>
+app.MapGet("/api/integrations/launchbox/games/{gameId}/box-front", async (string gameId, int? w, HttpResponse response) =>
 {
     try
     {
-        var game = launchBoxIntegrationStore.FindGameForBoxFront(gameId);
+        var game = launchBoxIntegrationStore.FindGameForBoxFront(gameId, out var requireRegion);
         if (game is null) return (IResult)Results.NotFound();
-        var image = GuidevaultLaunchBoxBoxFronts.Resolve(launchBoxSourceSettingsStore.Get().RootPath, game);
+        var image = GuidevaultLaunchBoxBoxFronts.Resolve(launchBoxSourceSettingsStore.Get().RootPath, game, requireRegion);
         if (image is null) return (IResult)Results.NotFound();
+        if (w.HasValue)
+        {
+            var thumb = await GuidevaultLaunchBoxBoxFronts.ThumbnailAsync(game.Id, image, w.Value);
+            if (thumb is null) return (IResult)Results.NotFound();
+            response.Headers.CacheControl = "private, max-age=300";
+            return (IResult)Results.File(thumb, "image/jpeg");
+        }
+        response.Headers.CacheControl = "private, max-age=300";
         return (IResult)Results.File(image, GuidevaultLaunchBoxBoxFronts.ContentType(image));
     }
     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
@@ -1020,6 +1028,9 @@ app.MapGet("/api/integrations/launchbox/scans/manual/unmatched-counts", () =>
     Results.Ok(GuidevaultLaunchBoxManualRecovery.UnmatchedByPlatform(
         launchBoxIntegrationStore.GetSnapshot(), cache.GetItemsSnapshot())));
 
+app.MapGet("/api/integrations/launchbox/scans/manual/identity-audit", (string? platform) =>
+    Results.Ok(GuidevaultLaunchBoxManualRecovery.Audit(launchBoxIntegrationStore.GetSnapshot(), cache.GetItemsSnapshot(), platform)));
+
 app.MapGet("/api/integrations/launchbox/scans/manual/correction/manuals", (string platform, string? q) =>
 {
     try { return (IResult)Results.Ok(GuidevaultLaunchBoxManualRecovery.SearchManuals(platform, q, cache.GetItemsSnapshot())); }
@@ -1065,7 +1076,7 @@ app.MapPost("/api/integrations/launchbox/scans/manual/decision", (GuidevaultManu
         && string.Equals(m.MatchType, "Manual", StringComparison.OrdinalIgnoreCase));
     if (action == "undo")
     {
-        if (prior is null || prior.MatchStatus is not ("Confirmed" or "Rejected" or "NeedsMetadata"))
+        if (prior is null || prior.MatchStatus is not ("Confirmed" or "AutoMatched" or "Rejected" or "NeedsMetadata"))
             return (IResult)Results.BadRequest(new { error = "There is no manual review decision to undo." });
     }
     else
@@ -1472,7 +1483,9 @@ app.MapGet("/api/integrations/launchbox/manual-match/games", (string? q, string?
         .Where(g => GuidevaultLaunchBoxTextMatches(new[] { g.Title, g.SortTitle, g.Platform, g.Region, g.ReleaseYear, g.Developer, g.Publisher, g.Series, g.DatabaseId }
             .Concat(g.AlternateNames ?? new List<string>())
             .Concat((g.CustomFields ?? new Dictionary<string, string>()).SelectMany(kv => new[] { kv.Key, kv.Value })), query))
-        .OrderBy(g => string.IsNullOrWhiteSpace(g.SortTitle) ? g.Title : g.SortTitle, StringComparer.OrdinalIgnoreCase)
+        .OrderByDescending(g => string.Equals(g.Title, query, StringComparison.OrdinalIgnoreCase))
+        .ThenByDescending(g => g.Title.Contains(query, StringComparison.OrdinalIgnoreCase))
+        .ThenBy(g => string.IsNullOrWhiteSpace(g.SortTitle) ? g.Title : g.SortTitle, StringComparer.OrdinalIgnoreCase)
         .ThenBy(g => g.Platform, StringComparer.OrdinalIgnoreCase)
         .ToList();
 
@@ -1488,6 +1501,10 @@ app.MapGet("/api/integrations/launchbox/manual-match/games", (string? q, string?
             platform = g.Platform,
             region = g.Region,
             releaseYear = g.ReleaseYear,
+            boxFrontUrl = "/api/integrations/launchbox/games/" + Uri.EscapeDataString(g.Id) + "/box-front?v=2&w=180",
+            searchBasis = string.Equals(g.Title, query, StringComparison.OrdinalIgnoreCase) ? "Exact primary title" :
+                g.Title.Contains(query, StringComparison.OrdinalIgnoreCase) ? "Primary title" :
+                (g.AlternateNames ?? new List<string>()).Any(n => n.Contains(query, StringComparison.OrdinalIgnoreCase)) ? "Alternate name" : "Other metadata",
             developer = g.Developer,
             publisher = g.Publisher,
             series = g.Series,
@@ -9313,14 +9330,23 @@ public sealed class GuidevaultLaunchBoxIntegrationStore
 
     // Returns only artwork identity fields; avoids serializing/cloning the full 16k+ game catalog
     // on every lazy-loaded box-front request.
-    public GuidevaultLaunchBoxGame? FindGameForBoxFront(string gameId)
+    public GuidevaultLaunchBoxGame? FindGameForBoxFront(string gameId, out bool requireRegion)
     {
+        requireRegion = false;
         if (string.IsNullOrWhiteSpace(gameId)) return null;
         lock (_gate)
         {
             var game = _data.Games.FirstOrDefault(g =>
                 string.Equals(g.Id, gameId, StringComparison.OrdinalIgnoreCase));
-            return game is null ? null : new GuidevaultLaunchBoxGame
+            if (game is null) return null;
+            var peers = _data.Games.Where(g => !string.Equals(g.Id, game.Id, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(g.Platform, game.Platform, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(g.Title, game.Title, StringComparison.OrdinalIgnoreCase)).ToArray();
+            requireRegion = peers.Length > 0;
+            if (requireRegion && (string.IsNullOrWhiteSpace(game.Region) || peers.Any(g =>
+                string.Equals(g.Region, game.Region, StringComparison.OrdinalIgnoreCase) ||
+                GuidevaultLaunchBoxControlledManualScanner.RegionsOverlap(g.Region, game.Region)))) return null;
+            return new GuidevaultLaunchBoxGame
             {
                 Id = game.Id, Title = game.Title, SortTitle = game.SortTitle,
                 Platform = game.Platform, Region = game.Region,
@@ -10603,6 +10629,9 @@ public static class GuidevaultLaunchBoxMatcher
         if (matchTypesToRun.Count == 0)
             matchTypesToRun = new List<string> { "Manual", "Strategy Guide", "Magazine" };
         var index = BuildCandidateIndex(guidevaultItems ?? Array.Empty<LibraryItem>());
+        var primaryOwners = safeGames.GroupBy(g => GuidevaultLaunchBoxControlledManualScanner.IdentityKey(g.Platform,
+            GuidevaultLaunchBoxControlledManualScanner.PrimaryGameName(g)), StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.ToArray(), StringComparer.OrdinalIgnoreCase);
         var total = safeGames.Count;
         var processed = 0;
         PublishMatchProgress(progress, processed, total, matches, includeMatches: false);
@@ -10617,9 +10646,13 @@ public static class GuidevaultLaunchBoxMatcher
                 if (isManual && confirmedManualKindKeys.Contains($"{game.Id}|{matchType}")) continue;
 
                 var scoredCandidates = GetLikelyCandidates(game, index, matchType)
+                    .Where(item => !isManual || !primaryOwners.TryGetValue(
+                        GuidevaultLaunchBoxControlledManualScanner.IdentityKey(game.Platform, GuidevaultLaunchBoxControlledManualScanner.PrimaryManualName(item)), out var exactOwners)
+                        || exactOwners.Any(owner => string.Equals(owner.Id, game.Id, StringComparison.OrdinalIgnoreCase)))
                     .Select(item => ScoreCandidate(game, item, matchType))
                     .Where(candidate => candidate.Score > 0 && !blockedKeys.Contains(MatchId(game.Id, candidate.Item.Id, matchType)))
-                    .OrderByDescending(candidate => candidate.Score)
+                    .OrderByDescending(candidate => isManual && GuidevaultLaunchBoxControlledManualScanner.PrimaryGameName(game) == GuidevaultLaunchBoxControlledManualScanner.PrimaryManualName(candidate.Item))
+                    .ThenByDescending(candidate => candidate.Score)
                     .ThenBy(candidate => candidate.Item.Title, StringComparer.OrdinalIgnoreCase)
                     .ToList();
 
@@ -10627,7 +10660,14 @@ public static class GuidevaultLaunchBoxMatcher
                 {
                     var best = scoredCandidates.FirstOrDefault();
                     if (best is null || best.Score < 55) continue;
-                    var status = best.Score >= 75 ? "AutoMatched" : "Ambiguous";
+                    var multipleReleases = primaryOwners.TryGetValue(GuidevaultLaunchBoxControlledManualScanner.IdentityKey(game.Platform,
+                        GuidevaultLaunchBoxControlledManualScanner.PrimaryGameName(game)), out var editions) && editions.Length > 1 &&
+                        (!GuidevaultLaunchBoxControlledManualScanner.RegionsOverlap(game.Region, best.Item.Region) ||
+                        editions.Count(e => GuidevaultLaunchBoxControlledManualScanner.RegionsOverlap(e.Region, best.Item.Region)) != 1);
+                    var displayedName = GuidevaultLaunchBoxControlledManualScanner.DisplayedManualName(best.Item);
+                    var metadataConflict = displayedName != GuidevaultLaunchBoxControlledManualScanner.PrimaryManualName(best.Item) &&
+                        primaryOwners.ContainsKey(GuidevaultLaunchBoxControlledManualScanner.IdentityKey(game.Platform, displayedName));
+                    var status = best.Score >= 75 && !multipleReleases && !metadataConflict ? "AutoMatched" : "Ambiguous";
                     matches.RemoveAll(m => string.Equals(m.LaunchBoxGameId, game.Id, StringComparison.OrdinalIgnoreCase)
                         && string.Equals(m.MatchType, matchType, StringComparison.OrdinalIgnoreCase)
                         && !string.Equals(m.MatchStatus, "Rejected", StringComparison.OrdinalIgnoreCase));
@@ -11754,6 +11794,13 @@ public static class GuidevaultLaunchBoxMatcher
         if (!string.Equals(matchType, "Magazine", StringComparison.OrdinalIgnoreCase) &&
             platformScore <= 0 && !exactPath)
             score = Math.Min(score, 74);
+        if (string.Equals(matchType, "Manual", StringComparison.OrdinalIgnoreCase))
+        {
+            if (GuidevaultLaunchBoxControlledManualScanner.PrimaryGameName(game) != GuidevaultLaunchBoxControlledManualScanner.PrimaryManualName(item))
+            { score = Math.Min(score, 74); reasons.Add("Primary title differs; review release"); }
+            if (GuidevaultLaunchBoxControlledManualScanner.RegionsConflict(game.Region, item.Region))
+            { score = Math.Min(score, 74); reasons.Add("Explicit region conflict"); }
+        }
         if (score > 100) score = 100;
         return new GuidevaultLaunchBoxCandidateScore(item, score, reasons.Count == 0 ? "No strong match signals." : string.Join(" + ", reasons.Distinct(StringComparer.OrdinalIgnoreCase)));
     }
@@ -23012,7 +23059,7 @@ static class GuidevaultLibraryIoGate
 
 static class GuidevaultBuildInfo
 {
-    public const string Version = "1.4.0";
+    public const string Version = "1.4.1";
 }
 
 // GUIDEVAULT_SETTINGS_POLISH_V1

@@ -1,0 +1,11 @@
+# GuideVault 1.4.1 — Matching and game identification
+
+- Resolve LaunchBox artwork by game ID, exact primary-title filename and known region; never fall back to an alternate or sort title. Unresolvable artwork displays a placeholder. LaunchBox XML and artwork are read-only.
+- Suppress new manual alias proposals when a separate primary-title game exists on the same platform. Explicit region conflicts, ambiguous same-title releases and contradictory manual title metadata require review. Legacy automatic scoring also prioritizes primary titles and limits alias-only matches to review.
+- Existing saved relationships are not rewritten on upgrade. Approved/rejected/metadata review history remains available. The audit lists potentially incorrect saved active and ambiguous manual relationships; flags are not proof of an error. Existing AutoMatched relationships can be explicitly undone from the review history when visible.
+- Replace the manual correction selectors with keyboard-operable image result lists. Manual results show cover, title, platform, region, year and language where available; game results show front box, title, platform, region, release year and search basis. Search remains scoped to the selected platform; stale responses and selections are cleared on input/platform changes. Game thumbnails use a bounded in-memory cache keyed by ID, file and timestamp; browser caching is short-lived.
+- Select a platform, expand Correct a manual link, and click Audit saved manual links to export a JSON report. No database or manual files are changed by this action.
+
+Known limitations: existing LaunchBox filenames are not a definitive per-release image-ID manifest; missing or unrecognized filenames/regions intentionally return no cover. The existing PDF cover API uses a generic PDF icon. Region metadata is a hint, not a translation or language inference. No saved relationships are changed merely by installing the patch or running the audit. Do not run a legacy full rematch solely to audit existing decisions.
+
+Validation: `node --check src/Guidevault.Web/wwwroot/app.js`; `dotnet run --project tests/GuideVault.IdentitySmoke/GuideVault.IdentitySmoke.csproj` (requires .NET 8 and the repository's configured ImageSharp license). Build via the existing candidate workflow before tagging the release.

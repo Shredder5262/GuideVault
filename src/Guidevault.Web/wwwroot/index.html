@@ -6,7 +6,7 @@
   <title>Guidevault</title>
   <link rel="icon" type="image/x-icon" href="/assets/favicon.ico?v=0.9.228" />
   <link rel="shortcut icon" type="image/x-icon" href="/assets/favicon.ico?v=0.9.228" />
-  <link rel="stylesheet" href="/styles.css?v=1.4.0" />
+  <link rel="stylesheet" href="/styles.css?v=1.4.1" />
 <style id="gv-magazine-scan-workspace-v1">
 #detailMagazineScanHost .gv-scan-workspace{display:grid;gap:12px;min-width:0;padding:0}
 #detailMagazineScanHost .gv-scan-card{border:1px solid var(--border,rgba(139,157,205,.25));border-radius:12px;padding:16px;background:var(--panel,rgba(128,145,190,.055));min-width:0}
@@ -1956,20 +1956,22 @@ body.colorscape-active #detailMagazineScanHost .gv-verify-evidence{background:rg
                     <section class="launchbox-recovery-step"><h4><span>1</span> GuideVault manual</h4>
                       <label for="launchBoxCorrectionManualQuery">Find document</label>
                       <div class="launchbox-recovery-searchbox"><input id="launchBoxCorrectionManualQuery" type="search" placeholder="Search manual title"><button id="launchBoxCorrectionSearchManuals" type="button">Search</button></div>
-                      <label for="launchBoxCorrectionManual">Select manual</label>
-                      <select id="launchBoxCorrectionManual" aria-label="GuideVault manual to correct"><option value="">Search first</option></select>
+                      <span class="gv-correction-label" id="launchBoxCorrectionManualLabel">Select manual</span>
+                      <input type="hidden" id="launchBoxCorrectionManual" value="">
+                      <details id="launchBoxCorrectionManualPicker" class="gv-correction-picker"><summary>Search first</summary><div class="gv-correction-options" role="group" aria-label="GuideVault manual to correct"></div></details>
                     </section>
                     <section class="launchbox-recovery-step"><h4><span>2</span> LaunchBox game</h4>
                       <label for="launchBoxCorrectionGameQuery">Find correct game</label>
                       <div class="launchbox-recovery-searchbox"><input id="launchBoxCorrectionGameQuery" type="search" placeholder="Search game title"><button id="launchBoxCorrectionSearchGames" type="button">Search</button></div>
-                      <label for="launchBoxCorrectionGame">Select game</label>
-                      <select id="launchBoxCorrectionGame" aria-label="Correct LaunchBox target"><option value="">Search first</option></select>
+                      <span class="gv-correction-label" id="launchBoxCorrectionGameLabel">Select game</span>
+                      <input type="hidden" id="launchBoxCorrectionGame" value="">
+                      <details id="launchBoxCorrectionGamePicker" class="gv-correction-picker"><summary>Search first</summary><div class="gv-correction-options" role="group" aria-label="Correct LaunchBox target"></div></details>
                     </section>
                   </div>
                   <div class="launchbox-recovery-footer">
                     <label for="launchBoxCorrectionNote">Verification note</label>
                     <textarea id="launchBoxCorrectionNote" maxlength="240" rows="2" placeholder="How did you verify this relationship? (8–240 characters)"></textarea>
-                    <div class="launchbox-recovery-actions"><button id="launchBoxCorrectionApprove" class="primary" type="button">Link selected manual</button><p class="sub" id="launchBoxCorrectionStatus" role="status" aria-live="polite"></p></div>
+                    <div class="launchbox-recovery-actions"><button id="launchBoxCorrectionApprove" class="primary" type="button">Link selected manual</button><button id="launchBoxCorrectionAudit" class="ghost" type="button">Audit saved manual links</button><p class="sub" id="launchBoxCorrectionStatus" role="status" aria-live="polite"></p></div>
                   </div>
                 </div>
               </details>
@@ -3825,7 +3827,7 @@ body.colorscape-active #detailMagazineScanHost .gv-verify-evidence{background:rg
   </dialog>
 
 
-  <script src="/app.js?v=1.4.0"></script>
+  <script src="/app.js?v=1.4.1"></script>
 </body>
 </html>
 

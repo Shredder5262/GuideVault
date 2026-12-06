@@ -126,7 +126,7 @@ const GUIDEVAULT_GRID_VIRTUAL_MAX_CARDS = 180;
 const GUIDEVAULT_STARTUP_STATUS_HIDE_MS = 2400;
 const GUIDEVAULT_LIBRARY_SEARCH_DEBOUNCE_MS = 180;
 const GUIDEVAULT_SORT_COLLATOR = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
-const GUIDEVAULT_APP_VERSION = '1.4.0';
+const GUIDEVAULT_APP_VERSION = '1.4.1';
 const GUIDEVAULT_FILENAME_SCHEMA_KEY = 'guidevault.filenameRename.schema.v1';
 const GUIDEVAULT_FILE_ORGANIZATION_TEMPLATE_PRESETS_KEY = 'guidevault.fileOrganization.templatePresets.v2';
 const GUIDEVAULT_FILE_ORGANIZATION_TEMPLATE_PRESETS_LEGACY_KEY = 'guidevault.fileOrganization.templatePresets.v1';
@@ -5004,7 +5004,11 @@ function bindLaunchBoxCoverageActions() {
 
   $('launchBoxScanPlatform')?.addEventListener('change', invalidateLaunchBoxPublicationReview);
   updateLaunchBoxMatchingDocumentTypeUI();
-  $('launchBoxCorrectionSearchManuals')?.addEventListener('click', searchLaunchBoxCorrectionManuals);
+  $('launchBoxCorrectionSearchManuals')?.addEventListener('click', () => searchLaunchBoxCorrectionManuals());
+  $('launchBoxCorrectionAudit')?.addEventListener('click', downloadLaunchBoxIdentityAudit);
+  for (const kind of ['Manual', 'Game']) {
+    $('launchBoxCorrection' + kind + 'Query')?.addEventListener('input', () => clearLaunchBoxCorrectionPicker(kind));
+  }
   $('launchBoxCorrectionSearchGames')?.addEventListener('click', searchLaunchBoxCorrectionGames);
   $('launchBoxCorrectionApprove')?.addEventListener('click', approveLaunchBoxCorrection);
   $('launchBoxCorrectionManualQuery')?.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); searchLaunchBoxCorrectionManuals(); } });
@@ -28487,6 +28491,7 @@ syncRightToggleLabels();
 installLibraryCardDelegates();
 installGlobalDetailDelegate();
 syncEmailTemplatePreview();
+const launchBoxCorrectionRequests = {Manual: 0, Game: 0};
 initializeGuidevaultAuthAndApp();
 
 
@@ -28642,6 +28647,8 @@ async function refreshLaunchBoxCurrentPlatformCounts() {
     ? refreshLaunchBoxStrategyPlatformCounts() : refreshLaunchBoxManualPlatformCounts();
 }
 function invalidateLaunchBoxPublicationReview() {
+  clearLaunchBoxCorrectionPicker('Manual');
+  clearLaunchBoxCorrectionPicker('Game');
   ++launchBoxManualScanRequestId;
   launchBoxStrategyStatusFilter = 'pending';
   launchBoxStrategyCurrentPage = 1;
@@ -28733,17 +28740,17 @@ async function runLaunchBoxControlledScan(page = 1) {
             `<img data-launchbox-scan-image src="${escapeForAttribute(r.gameBoxFrontUrl || '')}" alt="LaunchBox box front for ${escapeForAttribute(r.gameTitle)}" loading="lazy" decoding="async">` +
             `<span class="launchbox-controlled-no-cover">Box front unavailable</span></div>` +
           `<div class="launchbox-controlled-sourceinfo"><small>LAUNCHBOX GAME</small>` +
-            `<strong>${escapeHtml(r.gameTitle)}</strong><span>${escapeHtml(r.gamePlatform)}</span></div></div>` +
+            `<strong>${escapeHtml(r.gameTitle)}</strong><span>${escapeHtml(r.gamePlatform)}</span><span>${escapeHtml([r.gameRegion, r.gameReleaseYear].filter(Boolean).join(' · '))}</span></div></div>` +
         `<div class="launchbox-controlled-sourcecard">` +
           `<a class="launchbox-publication-cover-link" href="/?detail=${encodeURIComponent(r.publicationId)}" target="_blank" rel="noopener noreferrer" aria-label="Open GuideVault manual details: ${escapeForAttribute(r.publicationTitle)}">` +
           `<div class="launchbox-controlled-cover">` +
             `<img data-launchbox-scan-image src="${escapeForAttribute(r.coverUrl)}" alt="Manual cover for ${escapeForAttribute(r.publicationTitle)}" loading="lazy" decoding="async">` +
             `<span class="launchbox-controlled-no-cover">Manual cover unavailable</span></div></a>` +
           `<div class="launchbox-controlled-sourceinfo"><small>GUIDEVAULT MANUAL</small>` +
-            `<a class="launchbox-publication-title-link" href="/?detail=${encodeURIComponent(r.publicationId)}" target="_blank" rel="noopener noreferrer" aria-label="Open GuideVault manual details: ${escapeForAttribute(r.publicationTitle)}"><strong>${escapeHtml(r.publicationTitle)}</strong></a><span>${escapeHtml(r.publicationSystem || 'Platform unknown')}</span></div></div>` +
+            `<a class="launchbox-publication-title-link" href="/?detail=${encodeURIComponent(r.publicationId)}" target="_blank" rel="noopener noreferrer" aria-label="Open GuideVault manual details: ${escapeForAttribute(r.publicationTitle)}"><strong>${escapeHtml(r.publicationTitle)}</strong></a><span>${escapeHtml(r.publicationSystem || 'Platform unknown')}</span><span>${escapeHtml(r.publicationRegion || '')}</span></div></div>` +
         `<div class="launchbox-controlled-evidence"><strong>${escapeHtml(r.classification)}</strong><span>${escapeHtml(r.reason)}</span>` +
-        `<small>${escapeHtml(r.matchBasis || '')}</small>` +
-        (['Confirmed','Rejected','NeedsMetadata'].includes(r.savedStatus) ?
+        `<small>${escapeHtml(r.matchBasis || '')}${r.manualGameTitle && r.manualGameTitle !== r.publicationTitle ? ' · Manual identity: ' + escapeHtml(r.manualGameTitle) : ''}</small>` +
+        (['Confirmed','AutoMatched','Rejected','NeedsMetadata'].includes(r.savedStatus) ?
           `<div class="launchbox-scan-decision"><b>${escapeHtml(r.savedStatus === 'NeedsMetadata' ? 'Needs Metadata' : r.savedStatus)}</b>` +
           `<button type="button" data-manual-review-action="undo" data-game-id="${escapeForAttribute(r.gameId)}" data-manual-id="${escapeForAttribute(r.publicationId)}">Undo</button>` +
           (r.savedStatus === 'Rejected' ? `<button type="button" data-manual-repair-id="${escapeForAttribute(r.publicationId)}" data-manual-repair-title="${escapeForAttribute(r.publicationTitle)}">Find correct game</button>` : '') +
@@ -28946,35 +28953,100 @@ function launchBoxCorrectionStatus(message, success = false) {
   const node = $('launchBoxCorrectionStatus');
   if (node) { node.textContent = message; node.classList.toggle('success', !!success); }
 }
+// Native buttons and disclosure preserve keyboard access; each result is a unique ID.
+function clearLaunchBoxCorrectionPicker(kind) {
+  ++launchBoxCorrectionRequests[kind];
+  const root = $('launchBoxCorrection' + kind + 'Picker');
+  const selected = $('launchBoxCorrection' + kind);
+  if (selected) selected.value = '';
+  if (root) {
+    root.open = false;
+    root.querySelector('summary').textContent = 'Search first';
+    root.querySelector('.gv-correction-options').replaceChildren();
+  }
+}
+function renderLaunchBoxCorrectionPicker(kind, items, selectId = '') {
+  const root = $('launchBoxCorrection' + kind + 'Picker');
+  const selected = $('launchBoxCorrection' + kind);
+  if (!root || !selected) return;
+  const summary = root.querySelector('summary');
+  const list = root.querySelector('.gv-correction-options');
+  const manual = kind === 'Manual';
+  selected.value = '';
+  list.replaceChildren();
+  const content = item => {
+    const row = document.createElement('span'); row.className = 'gv-correction-result';
+    const imageBox = document.createElement('span'); imageBox.className = 'gv-correction-thumb';
+    const placeholder = document.createElement('span'); placeholder.textContent = 'No cover';
+    imageBox.append(placeholder);
+    const url = manual ? item.coverUrl : item.boxFrontUrl;
+    if (url && url.startsWith('/api/')) {
+      const img = document.createElement('img'); img.alt = ''; img.loading = 'lazy'; img.decoding = 'async';
+      img.addEventListener('error', () => img.remove()); img.src = url; imageBox.append(img);
+    }
+    const info = document.createElement('span'); info.className = 'gv-correction-info';
+    const title = document.createElement('strong'); title.textContent = item.title || 'Untitled'; info.append(title);
+    const platform = document.createElement('small'); platform.textContent = (manual ? item.system : item.platform) || 'Platform unknown'; info.append(platform);
+    const metadata = document.createElement('small');
+    metadata.textContent = [item.region || 'Region unknown', (manual ? item.year : item.releaseYear) || 'Year unknown', manual ? item.language : ''].filter(Boolean).join(' · '); info.append(metadata);
+    if (!manual && item.searchBasis && item.searchBasis !== 'Exact primary title') {
+      const basis = document.createElement('small'); basis.textContent = item.searchBasis; info.append(basis);
+    }
+    row.append(imageBox, info); return row;
+  };
+  function choose(item, focus = false) {
+    selected.value = item.id; summary.replaceChildren(content(item));
+    list.querySelectorAll('button').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.id === item.id)));
+    root.open = false; if (focus) summary.focus();
+  }
+  for (const item of items) {
+    const button = document.createElement('button'); button.type = 'button'; button.dataset.id = item.id;
+    button.className = 'gv-correction-option'; button.setAttribute('aria-pressed', 'false'); button.append(content(item));
+    button.addEventListener('click', () => choose(item, true)); list.append(button);
+  }
+  root.onkeydown = event => { if (event.key === 'Escape' && root.open) { event.preventDefault(); root.open = false; summary.focus(); } };
+  const preferred = items.find(item => item.id === selectId) || (items.length === 1 ? items[0] : null);
+  if (preferred) choose(preferred);
+  else { summary.textContent = items.length ? `Select ${manual ? 'GuideVault manual' : 'LaunchBox game'} (${items.length})` : 'No results'; root.open = items.length > 0; }
+}
 async function searchLaunchBoxCorrectionManuals(selectId = '') {
   const platform = $('launchBoxScanPlatform')?.value || '';
   const q = ($('launchBoxCorrectionManualQuery')?.value || '').trim();
+  clearLaunchBoxCorrectionPicker('Manual');
   if (!platform || q.length < 2) return launchBoxCorrectionStatus('Select a platform and enter at least two characters of the manual title.');
+  const request = launchBoxCorrectionRequests.Manual;
+  launchBoxCorrectionStatus('Searching manuals…');
   try {
-    const r = await launchBoxControlledApi('/api/integrations/launchbox/scans/manual/correction/manuals?' +
-      new URLSearchParams({ platform, q }));
-    const select = $('launchBoxCorrectionManual');
-    if (select) {
-      select.innerHTML = '<option value="">Select GuideVault manual</option>' +
-        (r.items || []).map(i => `<option value="${escapeForAttribute(i.id)}">${escapeHtml(i.title)}${i.gameTitle && i.gameTitle !== i.title ? ' · ' + escapeHtml(i.gameTitle) : ''}</option>`).join('');
-      if (selectId && (r.items || []).some(i => i.id === selectId)) select.value = selectId;
-      else if ((r.items || []).length === 1) select.value = r.items[0].id;
-    }
-    launchBoxCorrectionStatus((r.items || []).length === 1 ? 'Manual selected. Find the correct game next.' : `${(r.items || []).length} manuals found. Select the correct document.`);
-  } catch (err) { launchBoxCorrectionStatus(err.message); }
+    const r = await launchBoxControlledApi('/api/integrations/launchbox/scans/manual/correction/manuals?' + new URLSearchParams({platform, q}));
+    if (request !== launchBoxCorrectionRequests.Manual || platform !== $('launchBoxScanPlatform')?.value) return;
+    renderLaunchBoxCorrectionPicker('Manual', r.items || [], selectId);
+    launchBoxCorrectionStatus(`${(r.items || []).length} manuals found. Select the correct document.`);
+  } catch (err) { if (request === launchBoxCorrectionRequests.Manual) launchBoxCorrectionStatus(err.message); }
 }
 async function searchLaunchBoxCorrectionGames() {
   const platform = $('launchBoxScanPlatform')?.value || '';
   const q = ($('launchBoxCorrectionGameQuery')?.value || '').trim();
+  clearLaunchBoxCorrectionPicker('Game');
   if (!platform || q.length < 2) return launchBoxCorrectionStatus('Select a platform and enter at least two characters of the correct game title.');
+  const request = launchBoxCorrectionRequests.Game;
+  launchBoxCorrectionStatus('Searching games…');
   try {
-    const r = await launchBoxControlledApi('/api/integrations/launchbox/manual-match/games?' +
-      new URLSearchParams({ platform, q, limit: 50 }));
-    const select = $('launchBoxCorrectionGame');
-    if (select) select.innerHTML = '<option value="">Select correct LaunchBox game</option>' +
-      (r.items || []).map(g => `<option value="${escapeForAttribute(g.id)}">${escapeHtml(g.title)}${g.region ? ' · ' + escapeHtml(g.region) : ''}</option>`).join('');
-    launchBoxCorrectionStatus((r.items || []).length === 1 ? 'One game found. Select it, add a note, and link.' : `${(r.items || []).length} games found. Select the exact LaunchBox game.`);
+    const r = await launchBoxControlledApi('/api/integrations/launchbox/manual-match/games?' + new URLSearchParams({platform, q, limit: 50}));
+    if (request !== launchBoxCorrectionRequests.Game || platform !== $('launchBoxScanPlatform')?.value) return;
+    renderLaunchBoxCorrectionPicker('Game', r.items || []);
+    launchBoxCorrectionStatus(`${(r.items || []).length} games found. Select the exact release.`);
+  } catch (err) { if (request === launchBoxCorrectionRequests.Game) launchBoxCorrectionStatus(err.message); }
+}
+async function downloadLaunchBoxIdentityAudit() {
+  const button = $('launchBoxCorrectionAudit'); if (button) button.disabled = true;
+  const platform = $('launchBoxScanPlatform')?.value || '';
+  try {
+    launchBoxCorrectionStatus('Inspecting saved manual relationships…');
+    const result = await launchBoxControlledApi('/api/integrations/launchbox/scans/manual/identity-audit?' + new URLSearchParams({platform}));
+    downloadJsonFile('guidevault-manual-identity-audit.json', result);
+    launchBoxCorrectionStatus(`Audit: ${result.flagged} flagged of ${result.inspected} saved relationships. No changes made.`, true);
   } catch (err) { launchBoxCorrectionStatus(err.message); }
+  finally { if (button) button.disabled = false; }
 }
 function openLaunchBoxManualCorrection(id, title) {
   const panel = $('launchBoxManualRecoveryPanel');

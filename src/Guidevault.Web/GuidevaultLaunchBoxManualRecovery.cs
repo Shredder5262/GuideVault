@@ -69,10 +69,55 @@ public static class GuidevaultLaunchBoxManualRecovery
                  i.ManualTitle.Contains(q, StringComparison.OrdinalIgnoreCase)))
             .GroupBy(i => i.Id, StringComparer.OrdinalIgnoreCase)
             .Select(g => g.First())
-            .OrderBy(i => i.Title, StringComparer.OrdinalIgnoreCase).Take(50)
+            .OrderByDescending(i => string.Equals(i.Title, q, StringComparison.OrdinalIgnoreCase))
+            .ThenBy(i => i.Title, StringComparer.OrdinalIgnoreCase).Take(50)
             .Select(i => new { id = i.Id, title = i.Title, gameTitle = i.GameTitle,
-                system = i.System, coverUrl = "/api/items/" + Uri.EscapeDataString(i.Id) + "/cover-thumb?w=360" })
+                system = string.Join(" · ", new[] { i.System, i.PrimarySystem, i.PlatformFocus }.Where(v => !string.IsNullOrWhiteSpace(v)).Distinct(StringComparer.OrdinalIgnoreCase)),
+                region = i.Region, language = i.LanguageTag, year = i.Year,
+                coverUrl = "/api/items/" + Uri.EscapeDataString(i.Id) + "/cover-thumb?w=180" })
             .ToArray();
         return new { platform, query = q, items = result };
     }
+    public static object Audit(GuidevaultLaunchBoxIntegrationData snapshot, IReadOnlyList<LibraryItem> items, string? platform)
+    {
+        var games = snapshot.Games.GroupBy(g => g.Id, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+        var docs = items.Where(i => string.Equals(i.Kind, "Manual", StringComparison.OrdinalIgnoreCase))
+            .GroupBy(i => i.Id, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+        var owners = snapshot.Games.GroupBy(g => GuidevaultLaunchBoxControlledManualScanner.IdentityKey(g.Platform,
+            GuidevaultLaunchBoxControlledManualScanner.PrimaryGameName(g)), StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.ToArray(), StringComparer.OrdinalIgnoreCase);
+        var rows = new List<object>(); int inspected = 0;
+        foreach (var m in snapshot.Matches.Where(m => string.Equals(m.MatchType, "Manual", StringComparison.OrdinalIgnoreCase)
+            && (GuidevaultLaunchBoxMatcher.IsActiveMatchStatus(m.MatchStatus) || string.Equals(m.MatchStatus, "Ambiguous", StringComparison.OrdinalIgnoreCase))))
+        {
+            games.TryGetValue(m.LaunchBoxGameId, out var game); docs.TryGetValue(m.GuideVaultItemId, out var item);
+            if (!string.IsNullOrWhiteSpace(platform) && !string.Equals(game?.Platform ?? m.LaunchBoxPlatform, platform, StringComparison.OrdinalIgnoreCase)) continue;
+            inspected++;
+            var issues = new List<string>(); GuidevaultLaunchBoxGame[] exact = Array.Empty<GuidevaultLaunchBoxGame>();
+            if (game is null) issues.Add("LaunchBox game missing");
+            if (item is null) issues.Add("Manual missing");
+            if (game is not null && item is not null)
+            {
+                var name = GuidevaultLaunchBoxControlledManualScanner.PrimaryManualName(item);
+                if (name != GuidevaultLaunchBoxControlledManualScanner.PrimaryGameName(game))
+                {
+                    issues.Add("Primary titles differ");
+                    if (owners.TryGetValue(GuidevaultLaunchBoxControlledManualScanner.IdentityKey(game.Platform, name), out var candidates))
+                    { exact = candidates; issues.Add("Separate primary-title game exists"); }
+                }
+                var safety = GuidevaultLaunchBoxControlledManualScanner.CorrectionSafetyIssue(game, item);
+                if (safety is not null) issues.Add(safety);
+                if (GuidevaultLaunchBoxControlledManualScanner.RegionsConflict(game.Region, item.Region)) issues.Add("Explicit region conflict");
+                if (int.TryParse(game.ReleaseYear, out var gy) && int.TryParse(item.GameReleaseYear, out var iy) && Math.Abs(gy - iy) > 1) issues.Add("Explicit game-release year conflict");
+            }
+            if (issues.Count > 0) rows.Add(new { m.Id, m.LaunchBoxGameId, gameTitle = game?.Title ?? m.LaunchBoxGameTitle,
+                platform = game?.Platform ?? m.LaunchBoxPlatform, gameRegion = game?.Region, m.GuideVaultItemId,
+                manualTitle = item?.Title ?? m.GuideVaultItemTitle, manualRegion = item?.Region, m.MatchStatus, m.Source,
+                issues, exactTitleGames = exact.Select(g => new { g.Id, g.Title, g.Region, g.ReleaseYear }).ToArray() });
+        }
+        return new { platform, inspected, flagged = rows.Count, changedRecords = 0, rows,
+            note = "Read-only diagnostic; flags are not proof of incorrect links. Confirmed matches are never changed." };
+    }
+
 }

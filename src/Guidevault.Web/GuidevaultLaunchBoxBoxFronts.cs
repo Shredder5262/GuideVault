@@ -2,6 +2,10 @@
 // Strict, read-only LaunchBox game-cover resolver. Never uses machine-specific game paths as match keys.
 using System.Collections.Concurrent;
 using System.Text.RegularExpressions;
+using Microsoft.Extensions.Caching.Memory;
+using SixLabors.ImageSharp;
+using SixLabors.ImageSharp.Formats.Jpeg;
+using SixLabors.ImageSharp.Processing;
 
 public static class GuidevaultLaunchBoxBoxFronts
 {
@@ -10,6 +14,8 @@ public static class GuidevaultLaunchBoxBoxFronts
     private static readonly ConcurrentDictionary<string, FolderIndex> Indexes =
         new(StringComparer.OrdinalIgnoreCase);
     private static readonly object RebuildGate = new();
+    private static readonly MemoryCache Thumbnails = new(new MemoryCacheOptions { SizeLimit = 32 * 1024 * 1024 });
+    private static readonly SemaphoreSlim ThumbnailGate = new(3);
     private static readonly TimeSpan IndexLifetime = TimeSpan.FromMinutes(10);
     private static readonly HashSet<string> ImageExtensions =
         new(StringComparer.OrdinalIgnoreCase) { ".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp" };
@@ -32,7 +38,7 @@ public static class GuidevaultLaunchBoxBoxFronts
             return "LaunchBox box fronts are unavailable: set a read-only LaunchBox root under Settings → Integrations and expose its Images folder to the GuideVault container.";
         if (FrontFolder(root, platform) is null)
             return $"LaunchBox box fronts are unavailable: expected Images/{platform}/Box - Front inside the configured container-visible LaunchBox root. Confirm the network mount includes Images.";
-        return "LaunchBox box fronts are resolved by game title from the configured Images/<Platform>/Box - Front folder. Individual missing images are labeled; no artwork files are changed.";
+        return "LaunchBox box fronts are resolved by primary game title and region (no alternate-title fallback) from the configured Images/<Platform>/Box - Front folder. Individual missing images are labeled; no artwork files are changed.";
     }
 
     private static string NormalizeTitle(string? value)
@@ -84,26 +90,59 @@ public static class GuidevaultLaunchBoxBoxFronts
         }
     }
 
-    public static string? Resolve(string? launchBoxRoot, GuidevaultLaunchBoxGame game)
+    public static string? Resolve(string? launchBoxRoot, GuidevaultLaunchBoxGame game, bool requireRegion = false)
     {
         var folder = FrontFolder(launchBoxRoot, game.Platform);
         if (folder is null) return null;
         var index = GetIndex(folder);
-        var names = new[] { game.Title, game.SortTitle }
-            .Concat(game.AlternateNames ?? Enumerable.Empty<string>());
-        foreach (var key in names.Select(NormalizeTitle).Where(n => n.Length > 0).Distinct())
+        var key = NormalizeTitle(game.Title);
+        if (key.Length == 0 || !index.FilesByTitle.TryGetValue(key, out var paths)) return null;
+        // File names are LaunchBox's available artwork identity; no alias or sort-title fallback.
+        // Prefer exact sanitized stems over punctuation-normalized collisions.
+        var exactStem = Regex.Replace(game.Title.Trim(), @"[<>:\x22/\\|?*]", "_");
+        var exact = paths.Where(path => string.Equals(
+            Regex.Replace(Path.GetFileNameWithoutExtension(path), @"-\d{2,3}$", ""),
+            exactStem, StringComparison.OrdinalIgnoreCase) || string.Equals(
+            Regex.Replace(Path.GetFileNameWithoutExtension(path), @"-\d{2,3}$", ""), game.Title.Trim(), StringComparison.OrdinalIgnoreCase)).ToList();
+        if (exact.Count > 0) paths = exact;
+        else return null; // A punctuation-normalized collision alone is not reliable artwork identity.
+        var regionPaths = paths.Where(path =>
         {
-            if (!index.FilesByTitle.TryGetValue(key, out var paths)) continue;
-            // Prefer the game's region when there are several region-specific covers.
-            var region = (game.Region ?? string.Empty).Trim();
-            var selected = !string.IsNullOrWhiteSpace(region)
-                ? paths.FirstOrDefault(path => path.Split(Path.DirectorySeparatorChar)
-                    .Any(part => part.Equals(region, StringComparison.OrdinalIgnoreCase)))
-                : null;
-            selected ??= paths.FirstOrDefault();
-            if (selected is not null && File.Exists(selected)) return selected;
+            var relative = Path.GetRelativePath(folder, path);
+            var parts = relative.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            return parts.Length > 1 && GuidevaultLaunchBoxControlledManualScanner.RegionsOverlap(game.Region, parts[0]);
+        }).ToList();
+        var neutral = paths.Where(path => string.Equals(Path.GetDirectoryName(path), folder, StringComparison.OrdinalIgnoreCase));
+        // Never substitute another region's artwork, even when it is the only image present.
+        // Duplicate primary-title releases require an explicit regional image.
+        return regionPaths.Concat(requireRegion ? Enumerable.Empty<string>() : neutral).FirstOrDefault(File.Exists);
+
+    }
+
+    public static async Task<byte[]?> ThumbnailAsync(string gameId, string path, int width)
+    {
+        width = Math.Clamp(width, 120, 480);
+        var file = new FileInfo(path);
+        var key = $"{gameId}|{path}|{file.Length}|{file.LastWriteTimeUtc.Ticks}|{width}";
+        if (Thumbnails.TryGetValue<byte[]>(key, out var cached)) return cached;
+        await ThumbnailGate.WaitAsync();
+        try
+        {
+            if (Thumbnails.TryGetValue<byte[]>(key, out cached)) return cached;
+            if (file.Length > 32 * 1024 * 1024) return null;
+            var info = await Image.IdentifyAsync(path);
+            if (info is null || (long)info.Width * info.Height > 32_000_000) return null;
+            using var image = await Image.LoadAsync(path);
+            var scale = Math.Min(1d, width / (double)Math.Max(image.Width, image.Height));
+            if (scale < 1) image.Mutate(x => x.Resize(Math.Max(1, (int)Math.Round(image.Width * scale)), Math.Max(1, (int)Math.Round(image.Height * scale))));
+            using var output = new MemoryStream();
+            await image.SaveAsJpegAsync(output, new JpegEncoder { Quality = 80 });
+            var bytes = output.ToArray();
+            Thumbnails.Set(key, bytes, new MemoryCacheEntryOptions { Size = bytes.Length, AbsoluteExpirationRelativeToNow = TimeSpan.FromMinutes(10) });
+            return bytes;
         }
-        return null;
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or UnknownImageFormatException or InvalidImageContentException or ArgumentException) { return null; }
+        finally { ThumbnailGate.Release(); }
     }
 
     public static string ContentType(string path) => Path.GetExtension(path).ToLowerInvariant() switch
