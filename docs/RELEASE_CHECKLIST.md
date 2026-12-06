@@ -83,7 +83,7 @@ Plugins\GuideVault\
 ThirdParty\GuideVaultReaderLauncher\
 Images\Media Packs\Overrides\Badges\
 README_INSTALL.txt
-RELEASE_NOTES_0.4.28.md
+releases/0.4.28.md
 LICENSE
 THIRD-PARTY-NOTICES.md
 CHECKSUMS.txt

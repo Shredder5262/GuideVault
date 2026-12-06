@@ -29,4 +29,4 @@ This folder contains user-facing and maintainer-facing documentation for Guideva
 These historical documents describe the separate LaunchBox Connector, not the GuideVault server.
 
 - [Connector changelog](CHANGELOG.md)
-- [Connector 0.4.28 release notes](RELEASE_NOTES_0.4.28.md)
+- [Connector 0.4.28 release notes](releases/0.4.28.md)
