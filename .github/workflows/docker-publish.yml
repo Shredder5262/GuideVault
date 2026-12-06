@@ -60,6 +60,30 @@ jobs:
           printf 'version=%s\ntags=%s\n' "$version" "$tags" >> "$GITHUB_OUTPUT"
           printf 'Application version: %s\nImage tags: %s\n' "$version" "$tags"
 
+      - name: Set up .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Run GuideVault identity smoke tests
+        shell: bash
+        timeout-minutes: 10
+        env:
+          SIXLABORS_LICENSE_B64: ${{ secrets.SIXLABORS_LICENSE_B64 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          license_file=$(mktemp "$RUNNER_TEMP/guidevault-sixlabors.XXXXXX")
+          trap 'rm -f -- "$license_file"' EXIT
+          if [[ -z "$SIXLABORS_LICENSE_B64" ]]; then
+            echo '::error::The ImageSharp license secret is missing.'
+            exit 1
+          fi
+          printf '%s' "$SIXLABORS_LICENSE_B64" | base64 --decode > "$license_file"
+          unset SIXLABORS_LICENSE_B64
+          export SixLaborsLicenseFile="$license_file"
+          dotnet run --project tests/GuideVault.IdentitySmoke/GuideVault.IdentitySmoke.csproj --configuration Release
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
