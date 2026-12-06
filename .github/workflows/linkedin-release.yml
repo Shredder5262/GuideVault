@@ -31,7 +31,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.release_tag }}
           MODE: preview
-        run: python3 scripts/linkedin-release.py
+        run: python3 .github/scripts/linkedin-release.py
 
   publish:
     if: github.event_name == 'release' && !github.event.release.draft && !github.event.release.prerelease
@@ -50,4 +50,5 @@ jobs:
           LINKEDIN_PERSON_URN: ${{ secrets.LINKEDIN_PERSON_URN }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
           MODE: publish
-        run: python3 scripts/linkedin-release.py
+        run: python3 .github/scripts/linkedin-release.py
+
