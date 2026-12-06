@@ -56,6 +56,53 @@ public static class GuidevaultLaunchBoxManualRecovery
             definition = "Pending means undecided game/manual candidate pairs shown by a platform's manual scan. Unlinked manuals without eligible candidates are not counted as pending. Unlinked document totals remain available separately." };
     }
 
+    // Coverage views are based on live saved relationships, not generated candidates.
+    // A stale relationship to a missing game/document is not a valid link.
+    public static object Unlinked(string platform, GuidevaultLaunchBoxIntegrationData snapshot,
+        IReadOnlyList<LibraryItem> items, string statusFilter, int page = 1, int pageSize = 100)
+    {
+        var comparer = StringComparer.OrdinalIgnoreCase;
+        var normalized = GuidevaultLaunchBoxControlledManualScanner.NormalizedPlatform(platform);
+        if (string.IsNullOrWhiteSpace(normalized)) throw new ArgumentException("Select a specific platform.");
+        if (statusFilter is not ("unlinked-manuals" or "games-without-manuals")) throw new ArgumentException("Invalid coverage view.");
+        if (page < 1 || pageSize < 25 || pageSize > 500) throw new ArgumentException("Invalid page or page size.");
+        var games = snapshot.Games.Where(g => !string.IsNullOrWhiteSpace(g.Id))
+            .GroupBy(g => g.Id, comparer).Select(g => g.First()).ToDictionary(g => g.Id, comparer);
+        var manuals = items.Where(i => string.Equals(i.Kind, "Manual", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(i.Id))
+            .GroupBy(i => i.Id, comparer).Select(g => g.First()).ToDictionary(i => i.Id, comparer);
+        var linkedGames = new HashSet<string>(comparer);
+        var linkedManuals = new HashSet<string>(comparer);
+        foreach (var match in snapshot.Matches)
+        {
+            if (!string.Equals(match.MatchType, "Manual", StringComparison.OrdinalIgnoreCase) ||
+                !GuidevaultLaunchBoxMatcher.IsActiveMatchStatus(match.MatchStatus) ||
+                !games.ContainsKey(match.LaunchBoxGameId) || !manuals.ContainsKey(match.GuideVaultItemId)) continue;
+            linkedGames.Add(match.LaunchBoxGameId);
+            linkedManuals.Add(match.GuideVaultItemId);
+        }
+        var orphanManuals = manuals.Values.Where(i => !linkedManuals.Contains(i.Id) &&
+            GuidevaultLaunchBoxControlledManualScanner.PrimaryManualPlatforms(i).Contains(normalized, comparer))
+            .OrderBy(i => i.Title, comparer).ThenBy(i => i.Id, comparer).ToArray();
+        var orphanGames = games.Values.Where(g => comparer.Equals(g.Platform, platform) && !linkedGames.Contains(g.Id))
+            .OrderBy(g => g.Title, comparer).ThenBy(g => g.Region, comparer).ThenBy(g => g.Id, comparer).ToArray();
+        var manualView = statusFilter == "unlinked-manuals";
+        var total = manualView ? orphanManuals.Length : orphanGames.Length;
+        var pageCount = Math.Max(1, (int)Math.Ceiling(total / (double)pageSize));
+        var actualPage = Math.Min(page, pageCount);
+        var offset = (actualPage - 1) * pageSize;
+        object rows = manualView
+            ? orphanManuals.Skip(offset).Take(pageSize).Select(i => new { id = i.Id, title = i.Title, gameTitle = i.GameTitle,
+                system = string.Join(" · ", new[] { i.System, i.PrimarySystem, i.PlatformFocus }.Where(v => !string.IsNullOrWhiteSpace(v)).Distinct(comparer)),
+                region = i.Region, language = i.LanguageTag, year = i.Year,
+                coverUrl = "/api/items/" + Uri.EscapeDataString(i.Id) + "/cover-thumb?w=180" }).ToArray()
+            : (object)orphanGames.Skip(offset).Take(pageSize).Select(g => new { id = g.Id, title = g.Title, platform = g.Platform,
+                region = g.Region, releaseYear = g.ReleaseYear,
+                boxFrontUrl = "/api/integrations/launchbox/games/" + Uri.EscapeDataString(g.Id) + "/box-front?v=2&w=180" }).ToArray();
+        return new { platform, statusFilter, total, unlinkedManuals = orphanManuals.Length, gamesWithoutManuals = orphanGames.Length,
+            page = actualPage, pageSize, pageCount, firstRow = total == 0 ? 0 : offset + 1,
+            lastRow = Math.Min(total, offset + pageSize), rows, changedRecords = 0 };
+    }
+
     public static object SearchManuals(string platform, string? query, IReadOnlyList<LibraryItem> items)
     {
         var normalized = GuidevaultLaunchBoxControlledManualScanner.NormalizedPlatform(platform);

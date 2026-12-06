@@ -23439,3 +23439,7 @@ body.colorscape-active.detail-page-mode #detailMagazineScanHost input[type=check
 .gv-correction-info>strong{font-size:.88rem;color:#e9f2fc}
 .gv-correction-info>small,.gv-correction-label{font-size:.78rem;color:#adc4da}
 .launchbox-recovery-searchbox>button{background:#1b3550;color:#e0efff;border:1px solid #42698e;border-radius:6px;padding:6px 12px}
+
+/* Read-only unlinked manual/game coverage rows. */
+.launchbox-controlled-pair.gv-unlinked-row { padding-left:16px; }
+.gv-unlinked-empty { opacity:.65; padding:12px; }

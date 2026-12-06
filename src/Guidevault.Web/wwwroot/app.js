@@ -126,7 +126,7 @@ const GUIDEVAULT_GRID_VIRTUAL_MAX_CARDS = 180;
 const GUIDEVAULT_STARTUP_STATUS_HIDE_MS = 2400;
 const GUIDEVAULT_LIBRARY_SEARCH_DEBOUNCE_MS = 180;
 const GUIDEVAULT_SORT_COLLATOR = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
-const GUIDEVAULT_APP_VERSION = '1.4.1';
+const GUIDEVAULT_APP_VERSION = '1.4.2';
 const GUIDEVAULT_FILENAME_SCHEMA_KEY = 'guidevault.filenameRename.schema.v1';
 const GUIDEVAULT_FILE_ORGANIZATION_TEMPLATE_PRESETS_KEY = 'guidevault.fileOrganization.templatePresets.v2';
 const GUIDEVAULT_FILE_ORGANIZATION_TEMPLATE_PRESETS_LEGACY_KEY = 'guidevault.fileOrganization.templatePresets.v1';
@@ -28666,6 +28666,62 @@ let launchBoxManualScanPageSize = 100;
 let launchBoxManualScanCurrentPage = 1;
 let launchBoxManualScanStatusFilter = 'pending';
 let launchBoxManualScanRequestId = 0;
+function launchBoxManualFilterOptions() {
+  return [
+    ['pending', 'Pending'], ['approved', 'Approved history'],
+    ['rejected', 'Not a Match history'], ['metadata', 'Needs Metadata history'], ['all', 'All proposals'],
+    ['unlinked-manuals', 'Manuals without links'], ['games-without-manuals', 'Games without manuals']
+  ].map(([value, label]) => `<option value="${value}"${value === launchBoxManualScanStatusFilter ? ' selected' : ''}>${label}</option>`).join('');
+}
+async function runLaunchBoxUnlinkedView(platform, page, requestId, host) {
+  const statusFilter = launchBoxManualScanStatusFilter;
+  const manual = statusFilter === 'unlinked-manuals';
+  const noun = manual ? 'unlinked manuals' : 'games without manuals';
+  launchBoxControlledMessage('launchBoxControlledScanStatus', `Loading ${platform} → ${noun}...`);
+  const data = await launchBoxControlledApi('/api/integrations/launchbox/scans/manual/unlinked?' +
+    new URLSearchParams({platform, statusFilter, page, pageSize: launchBoxManualScanPageSize}));
+  if (requestId !== launchBoxManualScanRequestId || !host) return;
+  const currentPage = Number(data.page || 1), pageCount = Number(data.pageCount || 1), total = Number(data.total || 0);
+  launchBoxManualScanCurrentPage = currentPage;
+  const pageSizeOptions = [100,250,500].map(n => `<option value="${n}"${n === Number(data.pageSize) ? ' selected' : ''}>${n} per page</option>`).join('');
+  const pager = `<nav class="launchbox-scan-pagination" aria-label="Coverage result pages"><span>Showing ${Number(data.firstRow || 0).toLocaleString()}–${Number(data.lastRow || 0).toLocaleString()} of ${total.toLocaleString()} ${noun} · Page ${currentPage} of ${pageCount}</span>` +
+    `<div class="launchbox-scan-page-actions"><button type="button" data-launchbox-scan-page="${currentPage - 1}" ${currentPage <= 1 ? 'disabled' : ''}>Previous</button>` +
+    `<button type="button" data-launchbox-scan-page="${currentPage + 1}" ${currentPage >= pageCount ? 'disabled' : ''}>Next</button></div></nav>`;
+  const rows = data.rows || [];
+  host.innerHTML = `<div class="launchbox-scan-queuebar"><label>Show <select id="launchBoxManualStatusFilter" aria-label="Manual matching review queue">${launchBoxManualFilterOptions()}</select></label>` +
+    `<span>${Number(data.unlinkedManuals || 0).toLocaleString()} manuals without links · ${Number(data.gamesWithoutManuals || 0).toLocaleString()} games without manuals</span></div>` +
+    `<div class="launchbox-controlled-summary">${manual ? 'Game manuals with no active saved game link, including manuals that have no proposals.' : 'Games with no active saved manual link. Strategy guides and magazines do not count.'} Missing catalog records do not count as links.</div>` +
+    `<div class="launchbox-scan-page-toolbar"><label>Results per page: <select id="launchBoxScanPageSize">${pageSizeOptions}</select></label></div>` + pager +
+    `<div class="launchbox-controlled-table">` + rows.map((r,i) => {
+      const title = escapeHtml(r.title || 'Untitled');
+      const cover = `<div class="launchbox-controlled-cover"><img data-launchbox-scan-image src="${escapeForAttribute((manual ? r.coverUrl : r.boxFrontUrl) || '')}" alt="${escapeForAttribute(r.title || '')}" loading="lazy" decoding="async"><span class="launchbox-controlled-no-cover">Artwork unavailable</span></div>`;
+      const href = '/?detail=' + encodeURIComponent(r.id);
+      const card = `<div class="launchbox-controlled-sourcecard">${manual ? `<a class="launchbox-publication-cover-link" href="${href}" target="_blank" rel="noopener noreferrer">${cover}</a>` : cover}` +
+        `<div class="launchbox-controlled-sourceinfo"><small>${manual ? 'GUIDEVAULT MANUAL' : 'LAUNCHBOX GAME'}</small>${manual ? `<a class="launchbox-publication-title-link" href="${href}" target="_blank" rel="noopener noreferrer"><strong>${title}</strong></a>` : `<strong>${title}</strong>`}<span>${escapeHtml((manual ? r.system : r.platform) || 'Platform unknown')}</span><span>${escapeHtml([r.region, manual ? r.year : r.releaseYear, manual ? r.language : ''].filter(Boolean).join(' · '))}</span></div></div>`;
+      const missing = `<div class="launchbox-controlled-sourceinfo gv-unlinked-empty"><small>${manual ? 'LAUNCHBOX GAME' : 'GUIDEVAULT MANUAL'}</small><span>${manual ? 'No linked game' : 'No linked manual'}</span></div>`;
+      return `<article class="launchbox-controlled-pair gv-unlinked-row">${manual ? missing + card : card + missing}<div class="launchbox-controlled-evidence"><strong>${manual ? 'Unlinked manual' : 'No manual linked'}</strong><div class="launchbox-scan-decision"><button type="button" data-unlinked-index="${i}">${manual ? 'Find correct game' : 'Find manual'}</button></div></div></article>`;
+    }).join('') + (rows.length ? '' : `<p class="sub">No ${noun} for this platform.</p>`) + '</div>' + pager;
+  host.querySelector('#launchBoxManualStatusFilter')?.addEventListener('change', e => { launchBoxManualScanStatusFilter = e.target.value; runLaunchBoxControlledScan(1); });
+  host.querySelector('#launchBoxScanPageSize')?.addEventListener('change', e => { const size = Number(e.target.value); if ([100,250,500].includes(size)) { launchBoxManualScanPageSize = size; runLaunchBoxControlledScan(1); } });
+  host.querySelectorAll('[data-launchbox-scan-page]').forEach(button => button.addEventListener('click', () => { const next = Number(button.dataset.launchboxScanPage); if (next >= 1 && next <= pageCount) runLaunchBoxControlledScan(next); }));
+  host.querySelectorAll('[data-unlinked-index]').forEach(button => button.addEventListener('click', () => {
+    const item = rows[Number(button.dataset.unlinkedIndex)]; if (!item || launchBoxCorrectionBusy) return;
+    clearLaunchBoxCorrectionPicker('Manual'); clearLaunchBoxCorrectionPicker('Game');
+    const panel = $('launchBoxManualRecoveryPanel'); if (panel) { panel.open = true; panel.scrollIntoView({behavior:'smooth',block:'start'}); }
+    const title = item.title || '';
+    $('launchBoxCorrectionManualQuery').value = title.slice(0, 100);
+    $('launchBoxCorrectionGameQuery').value = (manual ? item.gameTitle || title : title).slice(0, 100);
+    $('launchBoxCorrectionNote').value = '';
+    renderLaunchBoxCorrectionPicker(manual ? 'Manual' : 'Game', [item], item.id);
+    launchBoxCorrectionStatus(manual ? 'Manual selected. Search for the exact LaunchBox game and verify the relationship.' : 'Game selected. Search for a matching manual and verify the relationship.');
+    if (manual) searchLaunchBoxCorrectionGames(); else searchLaunchBoxCorrectionManuals();
+  }));
+  host.querySelectorAll('img[data-launchbox-scan-image]').forEach(img => {
+    const missing = () => { img.closest('.launchbox-controlled-cover')?.classList.add('is-missing'); img.remove(); };
+    img.addEventListener('error', missing, {once:true}); if (img.complete && !img.naturalWidth) missing();
+  });
+  launchBoxControlledMessage('launchBoxControlledScanStatus', `Coverage loaded — 0 links changed. Page ${currentPage} of ${pageCount}.`, true);
+}
 async function runLaunchBoxControlledScan(page = 1) {
   const platform = $('launchBoxScanPlatform')?.value || '';
   const kind = $('launchBoxScanKind')?.value || 'Manual';
@@ -28676,6 +28732,9 @@ async function runLaunchBoxControlledScan(page = 1) {
   if (host) host.innerHTML = '';
   launchBoxControlledMessage('launchBoxControlledScanStatus', `Loading read-only ${platform} → Manuals proposals (page ${page})...`);
   try {
+    if (['unlinked-manuals','games-without-manuals'].includes(launchBoxManualScanStatusFilter)) {
+      await runLaunchBoxUnlinkedView(platform, page, requestId, host); return;
+    }
     const data = await launchBoxControlledApi('/api/integrations/launchbox/scans/preview', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ platform, matchType: kind, page, pageSize: launchBoxManualScanPageSize,
@@ -28694,10 +28753,7 @@ async function runLaunchBoxControlledScan(page = 1) {
       `<button type="button" data-launchbox-scan-page="${currentPage - 1}" ${currentPage <= 1 ? 'disabled' : ''}>Previous</button>` +
       `<button type="button" data-launchbox-scan-page="${currentPage + 1}" ${currentPage >= pageCount ? 'disabled' : ''}>Next</button>` +
       `</div></nav>`;
-    const statusFilterOptions = [
-      ['pending', 'Pending'], ['approved', 'Approved history'],
-      ['rejected', 'Not a Match history'], ['metadata', 'Needs Metadata history'], ['all', 'All proposals']
-    ].map(([value, label]) => `<option value="${value}"${value === launchBoxManualScanStatusFilter ? ' selected' : ''}>${label}</option>`).join('');
+    const statusFilterOptions = launchBoxManualFilterOptions();
     if (host) host.innerHTML = `<div class="launchbox-scan-queuebar">` +
       `<label>Show <select id="launchBoxManualStatusFilter" aria-label="Manual matching review queue">${statusFilterOptions}</select></label>` +
       `<span>${Number(data.pendingPairs || 0).toLocaleString()} pending · ` +

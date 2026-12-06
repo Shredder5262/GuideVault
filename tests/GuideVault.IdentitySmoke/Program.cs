@@ -23,6 +23,25 @@ var duplicateScan = JsonSerializer.SerializeToElement(GuidevaultLaunchBoxControl
 Require(duplicateScan.GetProperty("strongCandidates").GetInt32() == 1, "Only one known regional release should be strong");
 var unknownScan = JsonSerializer.SerializeToElement(GuidevaultLaunchBoxControlledManualScanner.Preview(platform, "Manual", duplicate, new[] { Manual("d", "Same Title", "") }, null));
 Require(unknownScan.GetProperty("strongCandidates").GetInt32() == 0, "Unknown-region duplicate should not be strong");
+// Coverage is a set difference over active manual links, not the proposal queue.
+var coverageGames = games.Concat(new[] { Game("never", "No candidate", ""), Game("other", "Other platform", "") }).ToList();
+coverageGames[^1].Platform = "Sega Dreamcast";
+var coverageManuals = manuals.Concat(new[] { Manual("orphan", "No title match"), Manual("otherManual", "Other platform") with { System = "Sega Dreamcast", PrimarySystem = "Sega Dreamcast" }, Manual("guide", "A guide") with { Kind = "Strategy Guide" } }).ToArray();
+GuidevaultLaunchBoxMatch Link(string game, string doc, string status, string kind = "Manual") => new() { LaunchBoxGameId = game, GuideVaultItemId = doc, MatchStatus = status, MatchType = kind };
+var coverageSnapshot = new GuidevaultLaunchBoxIntegrationData { Games = coverageGames, Matches = new() {
+    Link("a", "ma", "Confirmed"), Link("b", "mb", "AutoMatched"), Link("c", "mc", "Rejected"),
+    Link("d", "md", "Ambiguous"), Link("e", "me", "NeedsMetadata"), Link("f", "missing", "Confirmed"),
+    Link("missing", "mf", "Confirmed"), Link("never", "guide", "Confirmed", "Strategy Guide") } };
+var beforeCoverage = JsonSerializer.Serialize(coverageSnapshot);
+var manualCoverage = JsonSerializer.SerializeToElement(GuidevaultLaunchBoxManualRecovery.Unlinked(platform, coverageSnapshot, coverageManuals, "unlinked-manuals"));
+var gameCoverage = JsonSerializer.SerializeToElement(GuidevaultLaunchBoxManualRecovery.Unlinked(platform, coverageSnapshot, coverageManuals, "games-without-manuals"));
+string[] RowIds(JsonElement data) => data.GetProperty("rows").EnumerateArray().Select(r => r.GetProperty("id").GetString()!).OrderBy(x => x, StringComparer.Ordinal).ToArray();
+Require(RowIds(manualCoverage).SequenceEqual(new[] { "mc", "md", "me", "mf", "orphan" }), "Unlinked manuals must include inactive/stale matches and no candidates, excluding other platforms and non-manuals");
+Require(RowIds(gameCoverage).SequenceEqual(new[] { "c", "d", "e", "f", "never" }), "Games without manuals must ignore guides and inactive/stale matches");
+Require(JsonSerializer.Serialize(coverageSnapshot) == beforeCoverage, "Coverage modified saved links");
+var many = Enumerable.Range(0, 26).Select(i => Manual("page" + i, "Page " + i.ToString("D2"))).ToArray();
+var last = JsonSerializer.SerializeToElement(GuidevaultLaunchBoxManualRecovery.Unlinked(platform, new GuidevaultLaunchBoxIntegrationData(), many, "unlinked-manuals", 9, 25));
+Require(last.GetProperty("page").GetInt32() == 2 && last.GetProperty("total").GetInt32() == 26 && RowIds(last).SequenceEqual(new[] { "page25" }), "Coverage pagination did not clamp the requested page");
 var root = Path.Combine(Path.GetTempPath(), "gv-identity-" + Guid.NewGuid().ToString("N"));
 try
 {
