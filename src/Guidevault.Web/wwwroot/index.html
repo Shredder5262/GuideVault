@@ -183,13 +183,13 @@ body.colorscape-active #detailMagazineScanHost .gv-verify-evidence{background:rg
           <button id="settingsInsightDevicesNav" class="settings-subnav" data-settings-tab="insights-devices" type="button">Devices</button>
           <button id="settingsStatisticsNav" class="settings-subnav" data-settings-tab="statistics" type="button">Statistics</button>
         </div>
-        <button class="settings-nav settings-nav-group collapsed" data-settings-tab="files-organize" data-settings-group="file-management" aria-expanded="false" aria-controls="settingsSubmenuFileManagement" type="button"><span class="settings-nav-icon">&#x1F5C2;</span><span class="settings-nav-text">Library Tools</span><span class="settings-nav-chevron" aria-hidden="true">&#x203A;</span></button>
+        <button class="settings-nav settings-nav-group collapsed" data-settings-tab="files-convert" data-settings-group="file-management" aria-expanded="false" aria-controls="settingsSubmenuFileManagement" type="button"><span class="settings-nav-icon">&#x1F5C2;</span><span class="settings-nav-text">Library Tools</span><span class="settings-nav-chevron" aria-hidden="true">&#x203A;</span></button>
         <div id="settingsSubmenuFileManagement" class="settings-submenu hidden collapsed" data-settings-parent="file-management" aria-label="Library tools subsections">
-          <button id="settingsFilesOrganizeNav" class="settings-subnav" data-settings-tab="files-organize" type="button">Organize Files</button>
-          <button id="settingsFilesWriteBackNav" class="settings-subnav" data-settings-tab="files-writeback" type="button">JSON Write-Back</button>
           <button id="settingsFilesConvertNav" class="settings-subnav" data-settings-tab="files-convert" type="button">Format Conversion</button>
           <button id="settingsMetadataManagerNav" class="settings-subnav" data-settings-tab="metadata-manager" type="button">Metadata Manager</button>
           <button id="settingsLaunchBoxMatchReviewNav" class="settings-subnav" data-settings-tab="launchbox-match-review" type="button">LaunchBox Match Review</button>
+          <button id="settingsFilesWriteBackNav" class="settings-subnav" data-settings-tab="files-writeback" type="button">JSON Write-Back</button>
+          <button id="settingsFilesOrganizeNav" class="settings-subnav" data-settings-tab="files-organize" type="button">Organize Files</button>
         </div>
         <button class="settings-nav settings-nav-group collapsed" data-settings-tab="server" data-settings-group="server" aria-expanded="false" aria-controls="settingsSubmenuServer" type="button"><span class="settings-nav-icon">&#x2699;</span><span class="settings-nav-text">Server</span><span class="settings-nav-chevron" aria-hidden="true">&#x203A;</span></button>
         <div id="settingsSubmenuServer" class="settings-submenu hidden collapsed" data-settings-parent="server" aria-label="Server settings subsections">
@@ -303,6 +303,11 @@ body.colorscape-active #detailMagazineScanHost .gv-verify-evidence{background:rg
             <div id="detailNavControls" class="detail-nav-controls" aria-label="Sequential item navigation">
               <button id="detailPrevBtn" class="ghost detail-nav-button hidden" type="button">Previous</button>
               <button id="detailNextBtn" class="ghost detail-nav-button hidden" type="button">Next</button>
+              <details id="detailCollectionMenu" class="gv-detail-collection-menu">
+                <summary class="ghost detail-nav-button">Add to Collection &#x25BE;</summary>
+                <div id="detailCollectionOptions" class="gv-detail-collection-options"></div>
+              </details>
+              <span id="detailCollectionStatus" class="gv-detail-collection-status" role="status" aria-live="polite"></span>
             </div>
           </div>
           <div id="detailsContent" class="detail-page-grid">
@@ -851,51 +856,30 @@ body.colorscape-active #detailMagazineScanHost .gv-verify-evidence{background:rg
             </article>
             <article id="customizeCollectionsPanel" class="settings-card customize-tab-panel hidden collections-customize-card">
               <div class="customize-home-header collections-title-row">
-                <div>
-                  <h2>Collections & Curated Shelves</h2>
-                  <p class="sub">Create your own mixed shelves of manuals, strategy guides, and magazines without adding extra search filters.</p>
-                </div>
+                <div><h2>Collections</h2><p class="sub">Create a keyword collection that updates automatically, or hand-pick your own shelf.</p></div>
               </div>
-              <div class="collections-layout-grid">
-                <section class="collection-builder-card">
-                  <div class="side-nav-card-heading">
-                    <span class="side-nav-card-icon">&#x25A3;</span>
-                    <div>
-                      <h3>Create Collection</h3>
-                      <p class="sub">Name a curated group, then add items from details or the collection manager.</p>
+              <div class="collections-layout-grid gv-collections-workspace">
+                <div class="gv-collections-sidebar">
+                  <section class="collection-builder-card">
+                    <h3>Create Collection</h3>
+                    <div class="collection-builder-grid">
+                      <label>Collection Name<input id="collectionNameInput" type="text" placeholder="The Legend of Zelda" /></label>
+                      <label>Collection Type<select id="collectionModeInput"><option value="keyword">Keyword (automatic)</option><option value="manual" selected>Manual (hand-picked)</option></select></label>
+                      <label id="collectionKeywordRow" class="hidden">Keyword<input id="collectionKeywordInput" type="text" placeholder="Zelda" /><span class="sub">Matches titles; magazines use covered, featured and mentioned games.</span></label>
+                      <label>Description<input id="collectionDescriptionInput" type="text" placeholder="Optional description" /></label>
+                      <label>Home Placement<select id="collectionHomeDisplayInput"><option value="shelf" selected>Full item shelf</option><option value="card">Compact collection card</option><option value="hidden">Hide from Home</option></select></label>
                     </div>
-                  </div>
-                  <div class="collection-builder-grid">
-                    <label for="collectionNameInput">Collection Name<input id="collectionNameInput" type="text" placeholder="Zelda Guides, NES Favorites, Arcade Manuals" /></label>
-                    <label for="collectionDescriptionInput">Description<input id="collectionDescriptionInput" type="text" placeholder="Optional shelf description" /></label>
-                    <label for="collectionHomeDisplayInput">Home Placement<select id="collectionHomeDisplayInput">
-                      <option value="shelf" selected>Full item shelf</option>
-                      <option value="card">Compact collection card</option>
-                      <option value="hidden">Hide from Home</option>
-                    </select></label>
-                  </div>
-                  <div class="settings-actions inline-actions">
-                    <button id="collectionCreateButton" class="primary" type="button">&#xFF0B; Create Collection</button>
-                  </div>
-                  <p id="collectionsStatus" class="sub account-status" aria-live="polite"></p>
-                </section>
+                    <div class="settings-actions inline-actions"><button id="collectionCreateButton" class="primary" type="button">&#xFF0B; Create Collection</button></div>
+                  </section>
+                  <section class="collection-builder-card"><h3>Your Collections</h3><div id="collectionsList" class="collections-list"></div></section>
+                </div>
                 <section class="collection-builder-card collection-manager-card">
-                  <div class="side-nav-card-heading">
-                    <span class="side-nav-card-icon">&#x2637;</span>
-                    <div>
-                      <h3>Collection Items</h3>
-                      <p class="sub">Pick a collection from the list below, then add, remove, or reorder its items.</p>
-                    </div>
-                  </div>
-                  <select id="collectionManageSelect" class="hidden" aria-label="Selected collection"></select>
+                  <h3>Manage Collection</h3>
+                  <label>Selected Collection<select id="collectionManageSelect" aria-label="Selected collection"></select></label>
                   <div id="collectionEditPanel" class="collection-edit-panel"></div>
                 </section>
               </div>
-              <div class="collections-list-heading">
-                <h3>Your Collections</h3>
-                <p class="sub">Use Manage Items to choose which collection appears in the item manager. Delete removes only the collection, not library items.</p>
-              </div>
-              <div id="collectionsList" class="collections-list"></div>
+              <p id="collectionsStatus" class="sub account-status" aria-live="polite"></p>
             </article>
             <article id="customizeSideNavPanel" class="settings-card customize-tab-panel hidden side-nav-customize-card">
               <div class="customize-home-header side-nav-title-row">

@@ -14175,6 +14175,8 @@ public sealed class GuidevaultCustomizeSettingsStore
             Name = name,
             Title = name,
             Description = (collection.Description ?? string.Empty).Trim(),
+            Mode = string.Equals(collection.Mode, "keyword", StringComparison.OrdinalIgnoreCase) ? "keyword" : "manual",
+            Keyword = (collection.Keyword ?? string.Empty).Trim(),
             HomeDisplay = homeDisplay,
             ShowOnHome = homeDisplay != "hidden",
             CoverItemId = (collection.CoverItemId ?? string.Empty).Trim(),
@@ -14221,6 +14223,8 @@ public sealed class GuidevaultCustomizeSettingsStore
             Name = collection.Name,
             Title = collection.Title,
             Description = collection.Description,
+            Mode = collection.Mode,
+            Keyword = collection.Keyword,
             HomeDisplay = collection.HomeDisplay,
             ShowOnHome = collection.ShowOnHome,
             CoverItemId = collection.CoverItemId,
@@ -14261,6 +14265,8 @@ public sealed class GuidevaultUserCollection
     public string Name { get; set; } = string.Empty;
     public string? Title { get; set; }
     public string Description { get; set; } = string.Empty;
+    public string Mode { get; set; } = "manual";
+    public string Keyword { get; set; } = string.Empty;
     public string HomeDisplay { get; set; } = "shelf";
     public bool ShowOnHome { get; set; } = true;
     public string CoverItemId { get; set; } = string.Empty;

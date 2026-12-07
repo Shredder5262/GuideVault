@@ -23322,3 +23322,32 @@ body.colorscape-active.detail-page-mode #detailMagazineScanHost input[type=check
 /* Read-only unlinked manual/game coverage rows. */
 .launchbox-controlled-pair.gv-unlinked-row { padding-left:16px; }
 .gv-unlinked-empty { opacity:.65; padding:12px; }
+
+/* Collection workspace: keyword and manual shelves */
+.collections-customize-card .gv-collections-workspace{grid-template-columns:minmax(270px,.8fr) minmax(0,1.4fr);gap:18px;align-items:start;}
+.gv-collections-sidebar{display:grid;gap:16px;min-width:0;}
+.gv-collections-sidebar .collection-builder-card,.gv-collections-workspace .collection-manager-card{min-width:0;padding:16px;}
+.gv-collections-workspace h3{margin:0 0 12px;}
+.gv-collections-workspace .collection-builder-grid,.gv-collections-workspace .collection-edit-grid{gap:10px;margin-top:0;}
+.gv-collections-workspace #collectionKeywordRow.hidden{display:none!important;}
+.gv-collections-workspace .collections-list{margin-top:8px;}
+.gv-collections-workspace .collection-summary-row{grid-template-columns:minmax(0,1fr) auto;gap:8px;padding:10px;}
+.gv-collections-workspace .collection-summary-row strong{overflow-wrap:anywhere;}
+.gv-collections-workspace .collection-summary-row>button{min-width:0;}
+.gv-collections-workspace .gv-collection-members{max-height:460px;overflow:auto;padding-right:4px;}
+.gv-collections-workspace .collection-member-row{grid-template-columns:auto minmax(0,1fr) auto auto auto;}
+.gv-collections-workspace .gv-auto-member{grid-template-columns:auto minmax(0,1fr);}
+.gv-collections-workspace .collection-member-row strong{overflow-wrap:anywhere;}
+.gv-collections-workspace .gv-collection-picker,.gv-collection-rule{margin:16px 0;}
+.gv-collections-workspace .gv-collection-picker label{display:flex;flex-direction:column;gap:6px;}
+.gv-collections-workspace .collection-add-row{margin:8px 0;}
+.gv-detail-collection-menu{position:relative;flex:0 0 auto;}
+.gv-detail-collection-menu>summary{display:flex;align-items:center;justify-content:center;cursor:pointer;list-style:none;}
+.gv-detail-collection-menu>summary::-webkit-details-marker{display:none;}
+.gv-detail-collection-menu:not([open]) .gv-detail-collection-options{display:none;}
+.gv-detail-collection-options{position:absolute;top:calc(100% + 8px);right:0;z-index:100;min-width:220px;max-width:min(340px,80vw);max-height:320px;overflow:auto;display:grid;gap:6px;padding:10px;border:1px solid rgba(111,171,255,.35);border-radius:12px;background:#101c2b;box-shadow:0 12px 30px rgba(0,0,0,.45);}
+.gv-detail-collection-options button{text-align:left;white-space:normal;overflow-wrap:anywhere;}
+.gv-detail-collection-status{font-size:12px;color:#9fd6a9;max-width:180px;overflow-wrap:anywhere;}
+.gv-detail-collection-status:empty{display:none;}
+.detail-nav-controls{flex-wrap:wrap;}
+@media(max-width:1050px){.collections-customize-card .gv-collections-workspace{grid-template-columns:1fr;}.gv-collections-workspace .collection-member-row{grid-template-columns:auto minmax(0,1fr);}.gv-collections-workspace .collection-member-row>button{grid-column:auto;}}

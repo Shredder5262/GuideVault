@@ -9395,7 +9395,8 @@ function applyFilters() {
   state.filtered.sort((a, b) => compareItemsForLibrarySort(a, b, sort));
   if (state.customFilter?.sortMode && state.customFilter.sortMode !== 'default') {
     if (state.customFilter.type === 'collection' && state.customFilter.sortMode === 'sequence') {
-      const order = new Map((state.customFilter.itemIds || []).map((id, index) => [String(id), index]));
+      const collection = state.customFilter.collectionId ? collectionById(state.customFilter.collectionId) : null;
+      const order = new Map((collection?.itemIds || state.customFilter.itemIds || []).map((id, index) => [String(id), index]));
       state.filtered.sort((a,b) => (order.get(String(a.id || a.Id || '')) ?? 999999) - (order.get(String(b.id || b.Id || '')) ?? 999999));
     } else if (state.customFilter.sortMode === 'title') state.filtered.sort((a,b) => compareTextForSort(displayTitle(a), displayTitle(b)));
     else if (state.customFilter.sortMode === 'sequence') state.filtered.sort(itemSequenceThenTitle);
@@ -10398,19 +10399,9 @@ function categoryPreviewStripHtml(items, name, cardIndex = 0, kind = '') {
 function renderGroupGrid(id, viewMode) {
   clearVirtualGridIfHost(id);
   const def = groupDefinition(viewMode);
-  const axis = groupAxisLabelForKind(def.kind);
   const currentSort = $('sort')?.value || defaultLibrarySortForCurrentView();
   const { allKindItems, groupMap, groups } = getCachedGroupGridData(def.kind, currentSort);
   renderAlphaRail(groups);
-  const overview = groups.length ? `<section class="group-hub-panel">
-      <div class="group-hub-copy">
-        <span>${escapeHtml(def.kind)} Library</span>
-        <h2>Browse by ${escapeHtml(axis === 'publication' ? 'publication' : 'platform')}</h2>
-        <p>${escapeHtml(def.kind === 'Magazine'
-          ? 'Magazine runs are grouped by publication so issues stay together and remain easier to scan.'
-          : 'Content is grouped by platform so each library tile opens a focused shelf of related entries.')}</p>
-      </div>
-    </section>` : '';
   const cards = groups.map((name, cardIndex) => {
     const bucket = groupMap.get(sidebarCategoryCountKey(name));
     const items = [...(bucket?.items || [])].sort(def.kind === 'Manual' ? ((a,b)=>compareTextForSort(displayTitle(a), displayTitle(b))) : itemSequenceThenTitle);
@@ -10441,7 +10432,7 @@ function renderGroupGrid(id, viewMode) {
   host.classList.remove('user-collections-grid', 'game-dossiers-grid');
   host.classList.add('grid');
   cancelCoverLoadsForRoot(host);
-  host.innerHTML = overview + (cards || `<div class="empty-message">${def.empty} Set a Library Root folder in Settings and scan your collection.</div>`);
+  host.innerHTML = (cards || `<div class="empty-message">${def.empty} Set a Library Root folder in Settings and scan your collection.</div>`);
   initializeCoverImages(host);
   attachCoverPrimeScrollHandler();
   scheduleApplyColorscapeToGroupCards(def.kind);
@@ -11076,6 +11067,8 @@ function normalizeCollection(value = {}, index = 0) {
     name,
     title: name,
     description: String(value.description || '').trim(),
+    mode: String(value.mode || '').toLowerCase() === 'keyword' ? 'keyword' : 'manual',
+    keyword: String(value.keyword || '').trim(),
     homeDisplay,
     showOnHome: homeDisplay !== 'hidden',
     coverItemId: String(value.coverItemId || '').trim(),
@@ -11115,7 +11108,19 @@ function getHomeShelfOptions(settings = state.customize || loadCustomizeSettings
 function homeShelfOptionFor(id, settings = state.customize || loadCustomizeSettings()) {
   return getHomeShelfOptions(settings).find(o => o.id === id) || HOME_SHELF_OPTIONS.find(o => o.id === id) || HOME_SHELF_OPTIONS[0];
 }
+function collectionKeywordMatches(item, keyword) {
+  const query = String(keyword || '').trim().toLowerCase();
+  if (!query || !item) return false;
+  const fields = item.kind === 'Magazine'
+    ? [...itemArray(item.coveredGames), ...itemArray(item.featuredGames), ...itemArray(item.mentionedGames)]
+    : [displayTitle(item), item.title, item.manualTitle, item.gameTitle];
+  return fields.some(value => String(value || '').toLowerCase().includes(query));
+}
 function collectionItems(collection, items = state.items) {
+  if (collection?.mode === 'keyword') {
+    return (Array.isArray(items) ? items : []).filter(item => collectionKeywordMatches(item, collection.keyword))
+      .sort((a,b) => compareTextForSort(displayTitle(a), displayTitle(b)));
+  }
   const ids = new Set((collection?.itemIds || collection?.items || []).map(v => String(v || '').trim()).filter(Boolean));
   if (!ids.size) return [];
   const lookup = new Map((Array.isArray(items) ? items : []).map(item => [String(item.id || item.Id || '').trim(), item]));
@@ -11579,7 +11584,10 @@ function customSideNavItemMatches(item, custom = state.customFilter) {
   const scope = custom.kindScope || 'all';
   if (scope !== 'all' && item.kind !== scope) return false;
   if (custom.type === 'collection') {
-    const collectionIds = (custom.itemIds || custom.items || [])
+    const collection = custom.collectionId ? collectionById(custom.collectionId) : null;
+    if (custom.collectionId && !collection) return false;
+    if (collection?.mode === 'keyword') return collectionKeywordMatches(item, collection.keyword);
+    const collectionIds = (collection?.itemIds || custom.itemIds || custom.items || [])
       .map(id => String(id || '').trim())
       .filter(Boolean);
     if (!collectionIds.length) return false;
@@ -11717,18 +11725,19 @@ function renderCollectionsSettings() {
   if (select) {
     const current = select.value || collections[0]?.id || '';
     select.innerHTML = collections.length
-      ? collections.map(collection => `<option value="${escapeForAttribute(collection.id)}">${escapeHtml(collection.name)} (${collection.itemIds?.length || 0})</option>`).join('')
+      ? collections.map(collection => `<option value="${escapeForAttribute(collection.id)}">${escapeHtml(collection.name)} (${collectionItems(collection).length})</option>`).join('')
       : '<option value="">No collections yet</option>';
     if (collections.some(collection => collection.id === current)) select.value = current;
   }
+  if ($('countCollections')) $('countCollections').textContent = String(visibleUserCollections().length);
   const list = $('collectionsList');
   if (list) {
     const activeId = selectedCollectionId();
     list.innerHTML = collections.map(collection => {
-      const count = collection.itemIds?.length || 0;
+      const count = collectionItems(collection).length;
       const homeLabel = collection.homeDisplay === 'card' ? 'Compact Home card' : collection.homeDisplay === 'shelf' ? 'Full Home shelf' : 'Hidden from Home';
       const isActive = collection.id === activeId;
-      return `<div class="collection-summary-row ${isActive ? 'active' : ''}" data-collection-id="${escapeForAttribute(collection.id)}"><div><strong>${escapeHtml(collection.name)}</strong><p class="sub">${homeLabel}</p></div><span>${count} item${count === 1 ? '' : 's'}</span><button class="ghost" type="button" data-collection-action="select">Manage Items</button><button class="danger" type="button" data-collection-action="delete">Delete</button></div>`;
+      return `<div class="collection-summary-row ${isActive ? 'active' : ''}" data-collection-id="${escapeForAttribute(collection.id)}"><div><strong>${escapeHtml(collection.name)}</strong><p class="sub">${collection.mode === 'keyword' ? 'Keyword' : 'Manual'} &middot; ${homeLabel}</p></div><span>${count} item${count === 1 ? '' : 's'}</span><button class="ghost" type="button" data-collection-action="select">Manage</button><button class="danger" type="button" data-collection-action="delete">Delete</button></div>`;
     }).join('') || '<p class="sub">No user-defined collections yet.</p>';
   }
   renderCollectionEditPanel();
@@ -11741,24 +11750,40 @@ function renderCollectionEditPanel() {
     panel.innerHTML = '<div class="collection-manager-empty"><strong>No collection selected</strong><p class="sub">Create a collection or choose Manage Items from Your Collections below.</p></div>';
     return;
   }
-  const itemOptions = (state.items || []).slice().sort((a,b) => compareTextForSort(displayTitle(a), displayTitle(b))).map(item => {
-    const id = String(item.id || item.Id || '').trim();
-    return `<option value="${escapeForAttribute(id)}">${escapeHtml(displayTitle(item))} \u2014 ${escapeHtml(item.kind || 'Item')}</option>`;
-  }).join('');
   const members = collectionItems(collection, state.items);
+  const automatic = collection.mode === 'keyword';
   const homeLabel = collection.homeDisplay === 'card' ? 'Compact Home card' : collection.homeDisplay === 'shelf' ? 'Full Home shelf' : 'Hidden from Home';
   panel.innerHTML = `<div class="collection-active-summary">
-    <div>
-      <strong>${escapeHtml(collection.name || 'Untitled Collection')}</strong>
-      <p class="sub">${members.length} item${members.length === 1 ? '' : 's'} \u00B7 ${escapeHtml(homeLabel)}</p>
-    </div>
+    <div><strong>${escapeHtml(collection.name || 'Untitled Collection')}</strong><p class="sub">${members.length} item${members.length === 1 ? '' : 's'} &middot; ${escapeHtml(homeLabel)} &middot; ${automatic ? 'Keyword' : 'Manual'}</p></div>
     <button class="ghost" type="button" data-open-collection="${escapeForAttribute(collection.id)}">Open Collection</button>
   </div>
-  <div class="collection-add-row"><select id="collectionItemAddSelect">${itemOptions}</select><button id="collectionAddItemButton" class="ghost" type="button">Add Item</button></div>
-  <div class="collection-member-list">${members.map((item, index) => {
-    const itemId = String(item.id || item.Id || '').trim();
-    return `<div class="collection-member-row" data-item-id="${escapeForAttribute(itemId)}"><span class="collection-member-order">${index + 1}</span><div><strong>${escapeHtml(displayTitle(item))}</strong><p class="sub">${escapeHtml(item.kind || 'Item')} \u00B7 ${escapeHtml(preferredPlatformOf(item) || categoryOf(item) || 'Unsorted')}</p></div><button class="ghost" type="button" data-collection-item-action="up" ${index === 0 ? 'disabled' : ''}>Up</button><button class="ghost" type="button" data-collection-item-action="down" ${index === members.length - 1 ? 'disabled' : ''}>Down</button><button class="danger" type="button" data-collection-item-action="remove">Remove</button></div>`;
-  }).join('') || '<p class="sub">No items in this collection yet. Add from this panel or from an item details page.</p>'}</div>`;
+  <div class="collection-edit-grid">
+    <label>Name<input id="collectionEditName" type="text" value="${escapeForAttribute(collection.name)}" /></label>
+    <label>Description<input id="collectionEditDescription" type="text" value="${escapeForAttribute(collection.description)}" /></label>
+    ${automatic ? `<label>Keyword<input id="collectionEditKeyword" type="text" value="${escapeForAttribute(collection.keyword)}" /></label>` : ''}
+    <label>Home Placement<select id="collectionEditHomeDisplay">${[['shelf','Full item shelf'],['card','Compact collection card'],['hidden','Hide from Home']].map(([value,label]) => `<option value="${value}" ${collection.homeDisplay === value ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
+  </div><div class="settings-actions inline-actions"><button id="collectionSaveButton" class="primary" type="button">Save Changes</button></div>
+  ${automatic ? '<p class="sub gv-collection-rule">Membership updates automatically from titles and magazine game coverage. Edit the keyword to change the results.</p>' : '<div class="gv-collection-picker"><label>Find a library item<input id="collectionItemSearch" type="text" placeholder="Search by title, platform or content type" /></label><div class="collection-add-row"><select id="collectionItemAddSelect" aria-label="Matching library items"></select><button id="collectionAddItemButton" class="ghost" type="button">Add Item</button></div><p id="collectionItemSearchHint" class="sub"></p></div>'}
+  <h4>${automatic ? 'Matching items' : 'Collection items'} (${members.length})</h4>
+  <div class="collection-member-list gv-collection-members">${(automatic ? members.slice(0,100) : members).map((item, index) => {
+    const itemId = itemIdOf(item);
+    return `<div class="collection-member-row ${automatic ? 'gv-auto-member' : ''}" data-item-id="${escapeForAttribute(itemId)}"><span class="collection-member-order">${index + 1}</span><div><strong>${escapeHtml(displayTitle(item))}</strong><p class="sub">${escapeHtml(item.kind || 'Item')} &middot; ${escapeHtml(preferredPlatformOf(item) || categoryOf(item) || 'Unsorted')}</p></div>${automatic ? '' : `<button class="ghost" type="button" data-collection-item-action="up" ${index === 0 ? 'disabled' : ''}>Up</button><button class="ghost" type="button" data-collection-item-action="down" ${index === members.length - 1 ? 'disabled' : ''}>Down</button><button class="danger" type="button" data-collection-item-action="remove">Remove</button>`}</div>`;
+  }).join('') || '<p class="sub">No matching items yet.</p>'}</div>${automatic && members.length > 100 ? '<p class="sub">Showing the first 100 matches. Open Collection to see all items.</p>' : ''}`;
+  if (!automatic) updateCollectionItemOptions();
+}
+
+function updateCollectionItemOptions() {
+  const select = $('collectionItemAddSelect');
+  if (!select) return;
+  const collection = collectionById(selectedCollectionId());
+  if (!collection || collection.mode === 'keyword') return;
+  const existing = new Set(collection.itemIds || []);
+  const q = String($('collectionItemSearch')?.value || '').trim().toLowerCase();
+  const matches = (state.items || []).filter(item => !existing.has(itemIdOf(item)) && (!q || [displayTitle(item), item.kind, preferredPlatformOf(item), categoryOf(item)].some(v => String(v || '').toLowerCase().includes(q))))
+    .sort((a,b) => compareTextForSort(displayTitle(a), displayTitle(b)));
+  select.innerHTML = '<option value="">Select a library item</option>' + matches.slice(0,100).map(item => `<option value="${escapeForAttribute(itemIdOf(item))}">${escapeHtml(displayTitle(item))} &mdash; ${escapeHtml(item.kind || 'Item')} &middot; ${escapeHtml(preferredPlatformOf(item) || categoryOf(item) || 'Unsorted')}</option>`).join('');
+  if ($('collectionItemSearchHint')) $('collectionItemSearchHint').textContent = matches.length > 100 ? `Showing 100 of ${matches.length} items. Search to narrow the list.` : `${matches.length} available item${matches.length === 1 ? '' : 's'}.`;
+  if ($('collectionAddItemButton')) $('collectionAddItemButton').disabled = !select.value;
 }
 
 function collectionFilterFor(collection) {
@@ -11766,9 +11791,10 @@ function collectionFilterFor(collection) {
     id: `collection-${collection.id}`,
     label: collection.name || 'Collection',
     type: 'collection',
+    collectionId: collection.id,
     kindScope: 'all',
     matchMode: 'contains',
-    sortMode: 'sequence',
+    sortMode: collection.mode === 'keyword' ? 'title' : 'sequence',
     itemIds: (collection.itemIds || collection.items || []).map(String)
   };
 }
@@ -11831,9 +11857,12 @@ function renderCollectionsLibraryView(gridId = 'grid') {
 function createCollection() {
   const name = String($('collectionNameInput')?.value || '').trim();
   if (!name) { setCollectionsStatus('Enter a collection name first.', 'error'); return; }
+  const mode = $('collectionModeInput')?.value === 'keyword' ? 'keyword' : 'manual';
+  const keyword = String($('collectionKeywordInput')?.value || '').trim();
+  if (mode === 'keyword' && !keyword) { setCollectionsStatus('Enter a keyword first.', 'error'); return; }
   const settings = state.customize || loadCustomizeSettings();
   const collection = normalizeCollection({
-    name,
+    name, mode, keyword: mode === 'keyword' ? keyword : '',
     description: $('collectionDescriptionInput')?.value || '',
     homeDisplay: $('collectionHomeDisplayInput')?.value || 'shelf'
   }, settings.collections?.length || 0);
@@ -11841,19 +11870,25 @@ function createCollection() {
   state.customize = settings;
   ensureCollectionShelfState(collection);
   saveCustomizeSettings();
-  ['collectionNameInput','collectionDescriptionInput'].forEach(id => { if ($(id)) $(id).value = ''; });
+  ['collectionNameInput','collectionDescriptionInput','collectionKeywordInput'].forEach(id => { if ($(id)) $(id).value = ''; });
   if ($('collectionHomeDisplayInput')) $('collectionHomeDisplayInput').value = 'shelf';
   renderCustomizeSettings();
   renderHomeShelves();
   renderHomeCollections();
   renderCustomSideNavItems();
   updateNavActive();
+  if ($('collectionManageSelect')) $('collectionManageSelect').value = collection.id;
+  renderCollectionsSettings();
+  if ($('countCollections')) $('countCollections').textContent = String(visibleUserCollections().length);
   setCollectionsStatus('Collection created.', 'success');
 }
 function saveSelectedCollection() {
   const settings = state.customize || loadCustomizeSettings();
   const collection = settings.collections.find(c => c.id === selectedCollectionId());
   if (!collection) return;
+  const keyword = String($('collectionEditKeyword')?.value || '').trim();
+  if (collection.mode === 'keyword' && !keyword) { setCollectionsStatus('Enter a keyword first.', 'error'); return; }
+  if (collection.mode === 'keyword') collection.keyword = keyword;
   collection.name = String($('collectionEditName')?.value || collection.name).trim() || collection.name;
   collection.title = collection.name;
   collection.description = String($('collectionEditDescription')?.value || '').trim();
@@ -11889,7 +11924,8 @@ async function deleteCollection(id) {
 function addItemToCollection(collectionId, itemId) {
   const settings = state.customize || loadCustomizeSettings();
   const collection = settings.collections.find(c => c.id === collectionId);
-  if (!collection || !itemId) return false;
+  if (!collection || collection.mode === 'keyword' || !itemId) return false;
+  if (!(state.items || []).some(item => itemIdOf(item) === itemId)) return false;
   collection.itemIds = collection.itemIds || collection.items || [];
   if (!collection.itemIds.includes(itemId)) collection.itemIds.push(itemId);
   collection.items = collection.itemIds;
@@ -11903,7 +11939,7 @@ function addItemToCollection(collectionId, itemId) {
 function removeItemFromCollection(collectionId, itemId) {
   const settings = state.customize || loadCustomizeSettings();
   const collection = settings.collections.find(c => c.id === collectionId);
-  if (!collection) return;
+  if (!collection || collection.mode === 'keyword') return;
   collection.itemIds = (collection.itemIds || collection.items || []).filter(id => id !== itemId);
   collection.items = collection.itemIds;
   saveCustomizeSettings();
@@ -11915,7 +11951,7 @@ function removeItemFromCollection(collectionId, itemId) {
 function moveCollectionItem(collectionId, itemId, direction) {
   const settings = state.customize || loadCustomizeSettings();
   const collection = settings.collections.find(c => c.id === collectionId);
-  if (!collection) return;
+  if (!collection || collection.mode === 'keyword') return;
   const ids = (collection.itemIds || collection.items || []).slice();
   const index = ids.indexOf(itemId);
   const target = index + direction;
@@ -11936,7 +11972,7 @@ async function handleCollectionListClick(e) {
   const id = row?.dataset.collectionId || '';
   if (btn.dataset.collectionAction === 'select') {
     if ($('collectionManageSelect')) $('collectionManageSelect').value = id;
-    renderCollectionEditPanel();
+    renderCollectionsSettings();
   } else if (btn.dataset.collectionAction === 'delete') await deleteCollection(id);
 }
 function handleCollectionEditClick(e) {
@@ -12110,7 +12146,7 @@ function recordReadingActivity(item, action = 'view') {
 }
 function shelfItemsFor(id, items = state.items, limit = HOME_SHELF_MAX_ITEMS) {
   const all = Array.isArray(items) ? items : [];
-  const cacheable = id !== 'recently-viewed';
+  const cacheable = id !== 'recently-viewed' && !collectionIdFromShelfId(id);
   const cacheKey = `${Number(state.libraryCategoryCacheVersion || 0)}|${id}|${limit}|${all.length}`;
   if (cacheable && guidevaultHomeShelfCacheKey !== `${Number(state.libraryCategoryCacheVersion || 0)}|${all.length}`) {
     guidevaultHomeShelfCacheKey = `${Number(state.libraryCategoryCacheVersion || 0)}|${all.length}`;
@@ -12231,9 +12267,9 @@ function closeCardActionMenu() {
 }
 
 function cardActionMenuCollectionsHtml(itemId) {
-  const collections = ((state.customize || loadCustomizeSettings()).collections || []);
+  const collections = ((state.customize || loadCustomizeSettings()).collections || []).filter(c => c.mode !== 'keyword');
   if (!collections.length) {
-    return `<button type="button" class="card-action-empty" data-card-action="manage-collections">Create a collection first</button>`;
+    return `<button type="button" class="card-action-empty" data-card-action="manage-collections">Create a manual collection first</button>`;
   }
   return collections.map(collection => {
     const ids = collection.itemIds || collection.items || [];
@@ -12388,6 +12424,8 @@ function installCardActionMenuDelegates() {
         }
       } else if (name === 'manage-collections') {
         closeCardActionMenu();
+        state.customize = state.customize || loadCustomizeSettings();
+        state.customize.activeTab = 'collections';
         showSettingsScreen('customize');
       } else if (name === 'add-dossier') {
         action.disabled = true;
@@ -20268,7 +20306,10 @@ function updateDetailNavigationButtons(item) {
   const adjacent = adjacentDetailItems(item);
   prev.classList.toggle('hidden', !adjacent.previous);
   next.classList.toggle('hidden', !adjacent.next);
-  if (wrap) wrap.classList.toggle('hidden', !adjacent.previous && !adjacent.next);
+  if (wrap) wrap.classList.toggle('hidden', !item);
+  if ($('detailCollectionMenu')) $('detailCollectionMenu').open = false;
+  if ($('detailCollectionStatus')) $('detailCollectionStatus').textContent = '';
+  renderDetailCollectionMenu(item);
 
   if (adjacent.previous) {
     prev.dataset.itemId = itemIdOf(adjacent.previous);
@@ -20285,6 +20326,18 @@ function updateDetailNavigationButtons(item) {
     next.removeAttribute('data-item-id');
     next.removeAttribute('title');
   }
+}
+
+function renderDetailCollectionMenu(item = state.selected) {
+  const host = $('detailCollectionOptions');
+  if (!host) return;
+  const id = itemIdOf(item);
+  const collections = ((state.customize || loadCustomizeSettings()).collections || []).filter(c => c.mode !== 'keyword');
+  host.innerHTML = collections.map(collection => {
+    const included = (collection.itemIds || []).includes(id);
+    return `<button class="ghost" type="button" data-detail-collection-id="${escapeForAttribute(collection.id)}" ${included || !id ? 'disabled' : ''}>${included ? '&#x2713; ' : '+ '}${escapeHtml(collection.name)}</button>`;
+  }).join('') || '<p class="sub">No manual collections yet.</p>';
+  if (currentUserIsAdmin()) host.innerHTML += '<button class="ghost" type="button" data-detail-collection-manage>Manage Collections</button>';
 }
 
 function navigateDetailAdjacent(direction) {
@@ -25333,7 +25386,7 @@ function updateSettingsInsights() {
 const GUIDEVAULT_SETTINGS_GROUPS = {
   account: ['account', 'preferences', 'keybinds', 'reading-profiles', 'dossiers', 'customize', 'devices'],
   insights: ['insights', 'insights-devices', 'statistics'],
-  'file-management': ['files-organize', 'files-writeback', 'files-convert', 'metadata-manager', 'launchbox-match-review'],
+  'file-management': ['files-convert', 'metadata-manager', 'launchbox-match-review', 'files-writeback', 'files-organize'],
   server: ['server', 'integrations', 'opds', 'media', 'email', 'users', 'tasks'],
   info: ['info', 'events']
 };
@@ -26379,7 +26432,37 @@ if ($('opdsEnabledToggle')) $('opdsEnabledToggle').addEventListener('change', as
   catch (err) { console.error(err); setOpdsStatus('Unable to update OPDS enabled state on the backend.', 'error'); renderOpdsSettings(); }
 });
 if ($('collectionCreateButton')) $('collectionCreateButton').addEventListener('click', e => { e.preventDefault(); createCollection(); });
-if ($('collectionManageSelect')) $('collectionManageSelect').addEventListener('change', renderCollectionEditPanel);
+if ($('collectionModeInput')) $('collectionModeInput').addEventListener('change', () => {
+  $('collectionKeywordRow')?.classList.toggle('hidden', $('collectionModeInput').value !== 'keyword');
+});
+if ($('collectionManageSelect')) $('collectionManageSelect').addEventListener('change', renderCollectionsSettings);
+if ($('collectionEditPanel')) {
+  $('collectionEditPanel').addEventListener('input', e => { if (e.target.id === 'collectionItemSearch') updateCollectionItemOptions(); });
+  $('collectionEditPanel').addEventListener('change', e => { if (e.target.id === 'collectionItemAddSelect' && $('collectionAddItemButton')) $('collectionAddItemButton').disabled = !e.target.value; });
+}
+if ($('detailCollectionMenu')) {
+  const menu = $('detailCollectionMenu');
+  menu.addEventListener('toggle', () => { if (menu.open) renderDetailCollectionMenu(); });
+  menu.addEventListener('click', e => {
+    const action = e.target.closest?.('[data-detail-collection-id], [data-detail-collection-manage]');
+    if (!action) return;
+    if (action.hasAttribute('data-detail-collection-manage')) {
+      menu.open = false;
+      state.customize = state.customize || loadCustomizeSettings();
+      state.customize.activeTab = 'collections';
+      showSettingsScreen('customize');
+      return;
+    }
+    const collection = collectionById(action.dataset.detailCollectionId);
+    if (collection && addItemToCollection(collection.id, itemIdOf(state.selected))) {
+      menu.open = false;
+      $('detailCollectionStatus').textContent = `Added to ${collection.name}`;
+      renderDetailCollectionMenu();
+    }
+  });
+  document.addEventListener('click', e => { if (menu.open && !menu.contains(e.target)) menu.open = false; });
+  menu.addEventListener('keydown', e => { if (e.key === 'Escape' && menu.open) { menu.open = false; menu.querySelector('summary')?.focus(); } });
+}
 if ($('collectionsList')) $('collectionsList').addEventListener('click', handleCollectionListClick);
 if ($('collectionEditPanel')) $('collectionEditPanel').addEventListener('click', handleCollectionEditClick);
 if ($('customSideNavAdd')) $('customSideNavAdd').addEventListener('click', e => { e.preventDefault(); addCustomSideNavItem(); });
