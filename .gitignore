@@ -1,14 +1,18 @@
-# Build output
+# Build artifacts
 **/bin/
 **/obj/
+*.pdb
 
-# IDE / editor
+# IDE and operating system files
 .vs/
 .vscode/
 *.user
 *.suo
+.DS_Store
+Thumbs.db
+desktop.ini
 
-# Temp / logs
+# Temporary files and logs
 *.tmp
 *.temp
 *.log
@@ -16,25 +20,35 @@
 *.orig
 *.rej
 
-# OS junk
-.DS_Store
-Thumbs.db
-desktop.ini
+# Private runtime data and caches
+data/
+guidevault-data/
+library/
+cache/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite*
 
-# GuideVault runtime/user data - never commit personal runtime state
-src/Guidevault.Web/data/
-/data/
-/guidevault-data/
-/library/
+# Environment configuration and credentials
+.env
+.env.*
+*.pfx
+*.key
+*.pem
 
-# Local backup/source snapshot folders
+# Local Docker configuration
+docker-compose.yml
+
+# Backup repositories and source snapshots
 _backup/
 _repo/
 _packaged/
 Guidevault-source-clean/
 src-before-clean-sync-*/
+.guidevault-patch-backups/
 
-# Generated release/package artifacts
+# Generated release artifacts
 _releases/
 *.zip
 *.7z
@@ -43,23 +57,16 @@ _releases/
 *.tar.gz
 *.tgz
 
-# Local Docker/runtime files
-docker-compose.yml
-.env
-.env.*
+# Private development utilities
+/scripts/
+/vision/local-fixtures/
+/vision/local-fixtures-disabled/
+/Package-GuideVault-Source.ps1
+/Cleanup-GuideVault-Local-Artifacts.ps1
 
-# Personal/local-only files
-.env.example
-scripts/release/
-
-# Local database/cache/runtime files
-*.db
-*.db-shm
-*.db-wal
-*.sqlite
-*.sqlite3
-cache/
-# Local update packages and installer artifacts
+# Local patch and installer artifacts
+update/
+Update/
 /Payload/
 /ThemeBackups/
 /SourceBackups/
@@ -67,53 +74,18 @@ cache/
 /Install-GuideVault-*.ps1
 /BUILD_REQUIRED.txt
 
-# Generated package manifests
-/manifest.json
-
-
-# Local patch staging and installer outputs (not project source)
-/Cleanup-GuideVault-Local-Artifacts.ps1
-
-# Local patch installers
-/update/
-
-# Local source-review artifacts, never part of releases.
-/.guidevault-patch-backups/
-/publish-test/
+# Source review and publishing artifacts
+publish-test/
 /build-errors.txt
+/manifest.json
 /SOURCE-REVIEW-MANIFEST.json
 /REVIEW-PACKAGE-README.txt
 
-# Local source packaging script
-/Package-GuideVault-Source.ps1
-
-/scripts/
-
-# Generated Python bytecode (including the local vision subsystem)
-**/__pycache__/
+# Python-generated files
+__pycache__/
 *.py[cod]
 
-# Release privacy guards
-**/__pycache__/
-**/*.pyc
-**/*.pyo
-**/*.db
-**/*.db-shm
-**/*.db-wal
-**/*.sqlite*
-**/cache/
-**/.env
-**/.env.*
-**/data/
-**/guidevault-data/
-**/library/
-**/Update/
-**/update/
-**/.guidevault-patch-backups/
-**/publish-test/
-**/*.pfx
-**/*.key
-**/*.pem
-**/*.cbz
-**/*.cbr
-**/*.pdf
+# Private literature files
+*.cbz
+*.cbr
+*.pdf

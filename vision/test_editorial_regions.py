@@ -1,16 +1,20 @@
 import json
+from functools import lru_cache
 import pathlib
 import tempfile
 import time
 import unittest
+from fixture_support import require_fixture
 from types import SimpleNamespace
 import content_intelligence as ci
 from editorial_regions import discover
 from reading_plan import plan_reading
 
-CASES=json.loads((pathlib.Path(__file__).parent/'fixtures/editorial_region_cases.json').read_text(encoding='utf-8'))
+@lru_cache(maxsize=1)
+def cases():
+    return json.loads(require_fixture('editorial_region_cases.json').read_text(encoding='utf-8'))
 
-def case(prefix):return next(c for c in CASES if c['label'].startswith(prefix))
+def case(prefix):return next(c for c in cases() if c['label'].startswith(prefix))
 def read(prefix):
     c=case(prefix);return discover(c['pages'],c['total'])
 def pairs(rows):return {(r['heading'],r['printed_start']) for r in rows}

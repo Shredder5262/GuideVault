@@ -1,17 +1,23 @@
 import pathlib
+from functools import cached_property
 import tempfile
 import unittest
+from fixture_support import require_fixture
 import test_content_intelligence_v35 as v35
 ci=v35.ci
 ROOT=pathlib.Path(__file__).resolve().parents[1]
-FIXTURE=ROOT/'vision/fixtures/total_saturn_003_ocr.json'
+FIXTURE=ROOT/'vision/local-fixtures/total_saturn_003_ocr.json'
 SATURN='Sega Saturn'
 TITLES=['Blast Chamber','Blazing Dragons','Command & Conquer','Die Hard Trilogy','Earthworm Jim 2','Fighting Vipers','Mighty Hits','Soviet Strike','Spot Goes to Hollywood','Tempest 2000']
 
 class NumberedContentsTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.evidence=ci.read(FIXTURE);cls.pages=cls.evidence['source_pages']
+    @cached_property
+    def evidence(self):
+        return ci.read(require_fixture(FIXTURE.name))
+
+    @property
+    def pages(self):
+        return self.evidence['source_pages']
     def replay(self, extra=(), platform=SATURN, records=(), document_key=None, base_key=None):
         catalog=[dict(id=str(i),title=t,platform=SATURN) for i,t in enumerate(TITLES)]+list(extra)
         with tempfile.TemporaryDirectory() as temp:

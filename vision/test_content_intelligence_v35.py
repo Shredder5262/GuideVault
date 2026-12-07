@@ -1,15 +1,22 @@
 import pathlib
+from functools import cached_property
 import tempfile
 import unittest
+from fixture_support import require_fixture
 import test_content_intelligence_v34 as v34
 ci=v34.ci
-FIXTURE=pathlib.Path(__file__).parent/'fixtures'/'turboplay_014_ocr.json'
+FIXTURE=pathlib.Path(__file__).parent/'local-fixtures'/'turboplay_014_ocr.json'
 DEPARTMENTS=['TURBOMAIL','TURBONEWS','TOKYO TOY SHOW 1992','TURBOTIPS','CLOSER LOOK','GAMES AROUND THE WORLD','COMING SOON','CONTEST PAGE']
 CAT=[('Shapeshifter','NEC TurboGrafx-CD'),('Order of the Griffon','NEC TurboGrafx-16'),('Dead Moon','NEC TurboGrafx-16'),("Jackie Chan’s Action Kung Fu",'NEC TurboGrafx-16'),('Splash Lake','NEC TurboGrafx-CD'),('It Came From the Desert','NEC TurboGrafx-CD'),("Yo' Bro",'NEC TurboGrafx-16'),('Blazing Lazers','NEC TurboGrafx-16')]
 
 class EditorialStructureTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):cls.evidence=ci.read(FIXTURE);cls.pages=cls.evidence['source_pages']
+    @cached_property
+    def evidence(self):
+        return ci.read(require_fixture(FIXTURE.name))
+
+    @property
+    def pages(self):
+        return self.evidence['source_pages']
     def replay(self, extra=()):
         cat=[dict(id=str(i),title=t,platform=p) for i,(t,p) in enumerate(CAT)]+list(extra)
         with tempfile.TemporaryDirectory() as tmp:

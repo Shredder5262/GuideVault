@@ -1,7 +1,9 @@
 import pathlib
+from functools import cached_property
 import tempfile
 import time
 import unittest
+from fixture_support import require_fixture
 import copy
 import test_content_intelligence_v36 as v36
 ci=v36.ci
@@ -9,10 +11,13 @@ ROOT=v36.ROOT
 SATURN=v36.SATURN
 
 class TargetedRowTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.evidence=ci.read(v36.FIXTURE)
-        cls.crop=ci.read(ROOT/'vision/fixtures/total_saturn_003_row_recovery.json')
+    @cached_property
+    def evidence(self):
+        return ci.read(require_fixture(v36.FIXTURE.name))
+
+    @cached_property
+    def crop(self):
+        return ci.read(require_fixture('total_saturn_003_row_recovery.json'))
     def replay(self, crop=True, extras=(), records=(), crop_override=None):
         catalog=[dict(id=str(i),title=t,platform=SATURN) for i,t in enumerate(v36.TITLES)]
         catalog += [dict(id='sat-'+t,title=t,platform=SATURN) for t in ['Reloaded','Return Fire','Hardcore 4x4','Tunnel B1','Virtua Cop 2','Casper','Guardian Heroes','The Horde','Virtua Fighter 2','Nights into Dreams']]

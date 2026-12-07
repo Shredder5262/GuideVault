@@ -1,8 +1,10 @@
 import copy
+from functools import cached_property
 import json
 import pathlib
 import tempfile
 import unittest
+from fixture_support import require_fixture
 from types import SimpleNamespace
 from unittest.mock import patch
 import content_intelligence as ci
@@ -10,10 +12,21 @@ import layout_discovery as ld
 
 
 class IndependentLayoutTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.fixture=json.loads((pathlib.Path(__file__).parent/'fixtures/total_saturn_004_layout.json').read_text(encoding='utf-8'))
-        cls.pages=cls.fixture['pages'];cls.observations=cls.fixture['observations'];cls.total=cls.fixture['total_pages']
+    @cached_property
+    def fixture(self):
+        return json.loads(require_fixture('total_saturn_004_layout.json').read_text(encoding='utf-8'))
+
+    @property
+    def pages(self):
+        return self.fixture['pages']
+
+    @property
+    def observations(self):
+        return self.fixture['observations']
+
+    @property
+    def total(self):
+        return self.fixture['total_pages']
 
     def test_actual_ocr_columns_and_page_evidence(self):
         rows=ld.validated_columns(self.observations)

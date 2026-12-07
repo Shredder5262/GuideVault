@@ -2,16 +2,17 @@ import importlib.util
 import pathlib
 import tempfile
 import unittest
+from fixture_support import require_fixture
 
 spec=importlib.util.spec_from_file_location('ci_v29',pathlib.Path(__file__).with_name('content_intelligence.py'))
 ci=importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ci)
-FIXTURE=pathlib.Path(__file__).parent/'fixtures'/'turboplay_001_ocr.json'
+FIXTURE=pathlib.Path(__file__).parent/'local-fixtures'/'turboplay_001_ocr.json'
 LABEL='TurboPlay | 001 | June/July 1990'
 
 class RealOcrRegressionTests(unittest.TestCase):
     def setUp(self):
-        self.evidence=ci.read(FIXTURE)
+        self.evidence=ci.read(require_fixture(FIXTURE.name))
         self.pages=self.evidence['source_pages']
 
     def test_mixed_toc_from_actual_ocr(self):

@@ -2,15 +2,16 @@ import importlib.util
 import pathlib
 import tempfile
 import unittest
+from fixture_support import require_fixture
 
 spec=importlib.util.spec_from_file_location('ci_v30',pathlib.Path(__file__).with_name('content_intelligence.py'))
 ci=importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ci)
-FIXTURE=pathlib.Path(__file__).parent/'fixtures'/'turboplay_001_ocr.json'
+FIXTURE=pathlib.Path(__file__).parent/'local-fixtures'/'turboplay_001_ocr.json'
 
 class TocReviewTests(unittest.TestCase):
     def replay(self, neutopia):
-        ev=ci.read(FIXTURE)
+        ev=ci.read(require_fixture(FIXTURE.name))
         titles=['Sidearms','R-Type','Ordyne','Cratermaze','Vigilante','Klax','Cyber Core','Double Dungeons',"Devil's Crush",'Bloody Wolf','Splatterhouse','TV Sports Football']
         cat=[dict(id=str(i),title=t,platform='NEC TurboGrafx-16') for i,t in enumerate(titles)]+neutopia
         with tempfile.TemporaryDirectory() as tmp:

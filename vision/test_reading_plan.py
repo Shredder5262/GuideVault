@@ -3,6 +3,7 @@ import pathlib
 import tempfile
 import time
 import unittest
+from fixture_support import require_fixture
 from types import SimpleNamespace
 from unittest.mock import patch
 import content_intelligence as ci
@@ -49,9 +50,8 @@ class ReadingPlanTests(unittest.TestCase):
         self.assertTrue(set(range(31,41))<=set(plan['selected_pages']))
 
     def test_actual_fixtures_keep_existing_opening_contents(self):
-        directory=pathlib.Path(__file__).parent/'fixtures'
         for name,label,year in [('turboplay_001_ocr.json','TurboPlay | 001 | 1990',1990),('turboplay_014_ocr.json','TurboPlay | 014 | 1992',1992),('total_saturn_003_ocr.json','Total Saturn | 003 | 1996',1996)]:
-            obj=json.loads((directory/name).read_text(encoding='utf-8'))
+            obj=json.loads(require_fixture(name).read_text(encoding='utf-8'))
             pages=obj.get('source_pages',obj.get('pages'))
             with self.subTest(name=name),tempfile.TemporaryDirectory() as d:
                 out=pathlib.Path(d)

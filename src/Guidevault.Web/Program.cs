@@ -7712,7 +7712,7 @@ public sealed class GuidevaultHomeAssistantConnector
         var baseUrl = settings.HomeAssistantUrl?.Trim() ?? string.Empty;
         if (primary.StatusCode == 404)
         {
-            return new(false, primary.StatusCode, $"Home Assistant API returned 404 at {baseUrl}/api/. Guidevault reached the server, but not the Home Assistant REST API. Use the Home Assistant base URL only, for example http://homeassistant.local:8123 or http://192.168.1.217:8123.");
+            return new(false, primary.StatusCode, $"Home Assistant API returned 404 at {baseUrl}/api/. Guidevault reached the server, but not the Home Assistant REST API. Use the Home Assistant base URL only, for example http://homeassistant.local:8123 or http://192.0.2.10:8123.");
         }
 
         return primary;

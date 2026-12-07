@@ -30,35 +30,36 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
 
-      - name: Validate version and resolve Docker tags
-        id: vars
+      - name: Validate repository privacy policy
         shell: bash
         run: |
           set -euo pipefail
-          version=$(sed -nE 's/^[[:space:]]*const string GuidevaultVersion = "([0-9]+\.[0-9]+\.[0-9]+)";[[:space:]]*$/\1/p' src/Guidevault.Web/Program.cs)
-          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo '::error::Could not determine a unique semantic application version.'
+
+          violations=$(git ls-files -ci --exclude-standard)
+
+          if [[ -n "$violations" ]]; then
+            echo "::error::Tracked files violate repository ignore policies."
+            printf '%s\n' "$violations"
             exit 1
           fi
-          grep -Fq "<Version>$version</Version>" src/Guidevault.Web/Guidevault.Web.csproj
-          grep -Fq "const GUIDEVAULT_APP_VERSION = '$version';" src/Guidevault.Web/wwwroot/app.js
 
-          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/tags/* ]]; then
-            if [[ "$GITHUB_REF_NAME" != "v$version" ]]; then
-              echo '::error::Release tag does not match the application version.'
-              exit 1
-            fi
-            tags="$IMAGE_NAME:$version,$IMAGE_NAME:v$version,$IMAGE_NAME:latest"
-          else
-            tags="$IMAGE_NAME:sha-${GITHUB_SHA:0:7}"
-            if [[ "$GITHUB_REF" == refs/heads/main ]]; then
-              tags="$IMAGE_NAME:candidate,$tags"
-            fi
-          fi
+          echo "Repository privacy policy passed."
 
-          printf 'version=%s\ntags=%s\n' "$version" "$tags" >> "$GITHUB_OUTPUT"
-          printf 'Application version: %s\nImage tags: %s\n' "$version" "$tags"
+      - name: Scan repository for exposed credentials
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          docker run --rm \
+            --user "$(id -u):$(id -g)" \
+            --env HOME=/tmp \
+            --volume "$GITHUB_WORKSPACE:/repo:ro" \
+            --workdir /repo \
+            ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f \
+            git --log-opts="--all" --redact=100 --no-banner .
 
       - name: Set up .NET 8 SDK
         uses: actions/setup-dotnet@v4

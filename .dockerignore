@@ -1,59 +1,79 @@
-# Build artifacts should never be part of the Docker build context.
+# Deny everything by default
+**
+
+# Required Docker build files
+!Dockerfile
+!.dockerignore
+
+# Application source
+!src/
+!src/Guidevault.Web/
+!src/Guidevault.Web/**
+
+# Required vision runtime modules
+!vision/
+!vision/visual_comprehension.py
+!vision/editorial_regions.py
+!vision/reading_plan.py
+!vision/layout_discovery.py
+!vision/recognition_benchmark.py
+!vision/cover_ocr.py
+!vision/florence_model.py
+!vision/content_intelligence.py
+!vision/publication_probe.py
+!vision/publication_interpret.py
+!vision/publication_metadata.py
+
+# Exclusions within allowed source directories
 **/bin/
 **/obj/
-
-# GuideVault runtime data is user-specific and must stay out of Docker images.
-# This includes uploaded reader backgrounds, local settings, caches, histories,
-# LaunchBox sync state, and generated library data.
 **/data/
-
-# Extra explicit guard for uploaded reader backgrounds if data layout changes later.
+**/cache/
+**/library/
+**/guidevault-data/
 **/reader/backgrounds/
-**/data/reader/backgrounds/
-
-# Local/editor noise.
-.git/
-.vs/
-.vscode/
-*.user
-*.suo
-*.tmp
-*.log
-
-# Local source-review artifacts, never part of releases.
-/.guidevault-patch-backups/
-/publish-test/
-/build-errors.txt
-/SOURCE-REVIEW-MANIFEST.json
-/REVIEW-PACKAGE-README.txt
-guidevault-data/
-library/
-.env
-.env.*
-docker-compose.yml
-**/*.zip
-
-# Release privacy guards
+**/.git/
+**/.vs/
+**/.vscode/
 **/__pycache__/
-**/*.pyc
-**/*.pyo
+**/update/
+**/Update/
+**/_backup/
+**/_repo/
+**/_releases/
+**/_packaged/
+**/.guidevault-patch-backups/
+**/publish-test/
+
+# Credentials and private configuration
+**/.env
+**/.env.*
+**/*.pfx
+**/*.key
+**/*.pem
+
+# Generated and private files
 **/*.db
 **/*.db-shm
 **/*.db-wal
 **/*.sqlite*
-**/cache/
-**/.env
-**/.env.*
-**/data/
-**/guidevault-data/
-**/library/
-**/Update/
-**/update/
-**/.guidevault-patch-backups/
-**/publish-test/
-**/*.pfx
-**/*.key
-**/*.pem
+**/*.pyc
+**/*.pyo
+**/*.pdb
+**/*.tmp
+**/*.temp
+**/*.log
+**/*.bak
+**/*.orig
+**/*.rej
+**/*.user
+**/*.suo
+**/*.zip
+**/*.7z
+**/*.rar
+**/*.tar
+**/*.tar.gz
+**/*.tgz
 **/*.cbz
 **/*.cbr
 **/*.pdf
