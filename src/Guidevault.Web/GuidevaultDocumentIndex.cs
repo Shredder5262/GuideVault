@@ -154,8 +154,9 @@ public static class GuidevaultDocumentIndex
     private static bool IncompletePublisher(string value)=>Regex.IsMatch(value.TrimEnd(' ','.'),@"\b(?:of|the|and|for|by|in|at|de|du|des|van|von|&)\s*$",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant)||value.TrimEnd().EndsWith("&",StringComparison.Ordinal)||Regex.IsMatch(value,@"\b(?:in\s+(?:conj\w*|associat\w*|cooperat\w*|partnership)|together with|on behalf of)\b",RegexOptions.IgnoreCase);
     public sealed record PublicationEvidence(string Field, string Value, int? Page, string Source, string Evidence);
     private static string Key(string? value) => Regex.Replace((value ?? "").ToLowerInvariant(), @"[^\p{L}\p{N}]", "");
-    private static bool PublicationTitleNear(string a,string b)
+    private static bool PublicationTitleNear(string a,string? b)
     {
+        if (b is null) return false;
         var x=Regex.Matches(a.ToLowerInvariant(),@"[\p{L}\p{N}]+").Select(m=>m.Value).ToArray();var y=Regex.Matches(b.ToLowerInvariant(),@"[\p{L}\p{N}]+").Select(m=>m.Value).ToArray();
         if(x.Length!=y.Length||x.Length<2||!x.SelectMany(w=>Regex.Matches(w,@"\d+").Select(m=>m.Value)).SequenceEqual(y.SelectMany(w=>Regex.Matches(w,@"\d+").Select(m=>m.Value))))return false;
         int total=0;
@@ -179,7 +180,7 @@ public static class GuidevaultDocumentIndex
         if(field=="primarySystem") return key switch {"mastersystem"=>"segamastersystem", "gamegear"=>"segagamegear", "megadrive" or "segamegadrive" or "genesis"=>"segagenesis", "snes"=>"supernintendoentertainmentsystem", "supernintendo"=>"supernintendoentertainmentsystem", _=>key};
         return key;
     }
-    private static bool ContainsTitle(string text,string title)
+    private static bool ContainsTitle(string text,string? title)
     {
         var words=Regex.Matches(title??"",@"[\p{L}\p{N}]+").Select(m=>Regex.Escape(m.Value)).ToArray();
         return words.Length>0 && Key(title).Length>=4 && Regex.IsMatch(text,@"(?<![\p{L}\p{N}])"+string.Join(@"[^\p{L}\p{N}]+",words)+@"(?![\p{L}\p{N}])",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant);
@@ -213,8 +214,9 @@ public static class GuidevaultDocumentIndex
         var contactOrganizations = new List<(string Name,int Page,string Proof)>();
         var footerDates = new List<(string Date,int Page,string Proof)>();
         string? coverMarket=null;
-        void Add(string field,string value,int? page,string source,string proof)
+        void Add(string field,string? value,int? page,string source,string proof)
         {
+            if (value is null) return;
             value=Regex.Replace(value.Trim(),@"\s+"," ").Trim(' ',':',';','–','—');
             if(field=="coverDate"||field=="publicationDate")value=Regex.Replace(value,@",\s*"," ");
             // Do not offer a clipped organization name as authoritative metadata.
@@ -1119,7 +1121,7 @@ public static class GuidevaultDocumentIndex
         string? guidePlatform=GuidePlatform(coverText);
         string? reviewPlatform=PrintedReviewPlatform(coverText);
         var earlySystems=pages.Where(p=>p.Page<=8&&!SubscriptionAdvertisement(p.Text)).SelectMany(p=>EditorialPlatformContext(p.Text,new[]{"Nintendo Entertainment System","Super Nintendo Entertainment System","Sega Genesis","Sega Saturn","Sega Game Gear","Sega Master System","Nintendo Game Boy","Sega CD","3DO Interactive Multiplayer"})).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        string? issueScope=reviewPlatform??(guidePlatform is null&&earlySystems.Length==1&& !Regex.IsMatch(item.PlatformFocus??"",@"multi[ -]?platform",RegexOptions.IgnoreCase)&&Meaningful(item.PlatformFocus)&&earlySystems[0].StartsWith(item.PlatformFocus,StringComparison.OrdinalIgnoreCase)?earlySystems[0]:null);
+        string? issueScope=reviewPlatform??(guidePlatform is null&&earlySystems.Length==1&& !Regex.IsMatch(item.PlatformFocus??"",@"multi[ -]?platform",RegexOptions.IgnoreCase)&&item.PlatformFocus is string platformFocus&&Meaningful(platformFocus)&&earlySystems[0].StartsWith(platformFocus,StringComparison.OrdinalIgnoreCase)?earlySystems[0]:null);
         var lookup=new Dictionary<string,List<EditorialTitle>>(StringComparer.Ordinal);var shortContentsTitles=new List<EditorialTitle>();int gameCount=0;int maxWords=1;
         var generic=new HashSet<string>("a an the and or it is in on up down out go no yes one two three new all next last first game games magazine challenge review preview news feature features tips hints code codes password passwords action adventure sports racing golf tennis soccer football baseball basketball hockey boxing pool chess checkers pinball poker casino music video computer system master world time power team spot star space war battle combat control super special final force speed drive race test play player home life risk trouble champion championship olympics pro ace target score winner magic monster hero quest".Split(' '),StringComparer.OrdinalIgnoreCase);
         foreach(var g in games)
