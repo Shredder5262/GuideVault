@@ -14177,6 +14177,11 @@ public sealed class GuidevaultCustomizeSettingsStore
             Description = (collection.Description ?? string.Empty).Trim(),
             Mode = string.Equals(collection.Mode, "keyword", StringComparison.OrdinalIgnoreCase) ? "keyword" : "manual",
             Keyword = (collection.Keyword ?? string.Empty).Trim(),
+            ExcludedItemIds = (collection.ExcludedItemIds ?? new List<string>())
+                .Select(v => (v ?? string.Empty).Trim().ToLowerInvariant())
+                .Where(v => !string.IsNullOrWhiteSpace(v))
+                .Distinct(StringComparer.Ordinal)
+                .ToList(),
             HomeDisplay = homeDisplay,
             ShowOnHome = homeDisplay != "hidden",
             CoverItemId = (collection.CoverItemId ?? string.Empty).Trim(),
@@ -14225,6 +14230,7 @@ public sealed class GuidevaultCustomizeSettingsStore
             Description = collection.Description,
             Mode = collection.Mode,
             Keyword = collection.Keyword,
+            ExcludedItemIds = collection.ExcludedItemIds?.ToList() ?? new List<string>(),
             HomeDisplay = collection.HomeDisplay,
             ShowOnHome = collection.ShowOnHome,
             CoverItemId = collection.CoverItemId,
@@ -14267,6 +14273,7 @@ public sealed class GuidevaultUserCollection
     public string Description { get; set; } = string.Empty;
     public string Mode { get; set; } = "manual";
     public string Keyword { get; set; } = string.Empty;
+    public List<string> ExcludedItemIds { get; set; } = new();
     public string HomeDisplay { get; set; } = "shelf";
     public bool ShowOnHome { get; set; } = true;
     public string CoverItemId { get; set; } = string.Empty;

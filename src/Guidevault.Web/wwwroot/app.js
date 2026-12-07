@@ -11069,6 +11069,7 @@ function normalizeCollection(value = {}, index = 0) {
     description: String(value.description || '').trim(),
     mode: String(value.mode || '').toLowerCase() === 'keyword' ? 'keyword' : 'manual',
     keyword: String(value.keyword || '').trim(),
+    excludedItemIds: [...new Set((Array.isArray(value.excludedItemIds) ? value.excludedItemIds : []).map(v => String(v || '').trim().toLowerCase()).filter(Boolean))],
     homeDisplay,
     showOnHome: homeDisplay !== 'hidden',
     coverItemId: String(value.coverItemId || '').trim(),
@@ -11118,7 +11119,8 @@ function collectionKeywordMatches(item, keyword) {
 }
 function collectionItems(collection, items = state.items) {
   if (collection?.mode === 'keyword') {
-    return (Array.isArray(items) ? items : []).filter(item => collectionKeywordMatches(item, collection.keyword))
+    const excluded = new Set(collection.excludedItemIds || []);
+    return (Array.isArray(items) ? items : []).filter(item => !excluded.has(itemIdOf(item).toLowerCase()) && collectionKeywordMatches(item, collection.keyword))
       .sort((a,b) => compareTextForSort(displayTitle(a), displayTitle(b)));
   }
   const ids = new Set((collection?.itemIds || collection?.items || []).map(v => String(v || '').trim()).filter(Boolean));
@@ -11586,7 +11588,7 @@ function customSideNavItemMatches(item, custom = state.customFilter) {
   if (custom.type === 'collection') {
     const collection = custom.collectionId ? collectionById(custom.collectionId) : null;
     if (custom.collectionId && !collection) return false;
-    if (collection?.mode === 'keyword') return collectionKeywordMatches(item, collection.keyword);
+    if (collection?.mode === 'keyword') return !(collection.excludedItemIds || []).includes(itemIdOf(item).toLowerCase()) && collectionKeywordMatches(item, collection.keyword);
     const collectionIds = (collection?.itemIds || custom.itemIds || custom.items || [])
       .map(id => String(id || '').trim())
       .filter(Boolean);
@@ -11764,11 +11766,7 @@ function renderCollectionEditPanel() {
     <label>Home Placement<select id="collectionEditHomeDisplay">${[['shelf','Full item shelf'],['card','Compact collection card'],['hidden','Hide from Home']].map(([value,label]) => `<option value="${value}" ${collection.homeDisplay === value ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
   </div><div class="settings-actions inline-actions"><button id="collectionSaveButton" class="primary" type="button">Save Changes</button></div>
   ${automatic ? '<p class="sub gv-collection-rule">Membership updates automatically from titles and magazine game coverage. Edit the keyword to change the results.</p>' : '<div class="gv-collection-picker"><label>Find a library item<input id="collectionItemSearch" type="text" placeholder="Search by title, platform or content type" /></label><div class="collection-add-row"><select id="collectionItemAddSelect" aria-label="Matching library items"></select><button id="collectionAddItemButton" class="ghost" type="button">Add Item</button></div><p id="collectionItemSearchHint" class="sub"></p></div>'}
-  <h4>${automatic ? 'Matching items' : 'Collection items'} (${members.length})</h4>
-  <div class="collection-member-list gv-collection-members">${(automatic ? members.slice(0,100) : members).map((item, index) => {
-    const itemId = itemIdOf(item);
-    return `<div class="collection-member-row ${automatic ? 'gv-auto-member' : ''}" data-item-id="${escapeForAttribute(itemId)}"><span class="collection-member-order">${index + 1}</span><div><strong>${escapeHtml(displayTitle(item))}</strong><p class="sub">${escapeHtml(item.kind || 'Item')} &middot; ${escapeHtml(preferredPlatformOf(item) || categoryOf(item) || 'Unsorted')}</p></div>${automatic ? '' : `<button class="ghost" type="button" data-collection-item-action="up" ${index === 0 ? 'disabled' : ''}>Up</button><button class="ghost" type="button" data-collection-item-action="down" ${index === members.length - 1 ? 'disabled' : ''}>Down</button><button class="danger" type="button" data-collection-item-action="remove">Remove</button>`}</div>`;
-  }).join('') || '<p class="sub">No matching items yet.</p>'}</div>${automatic && members.length > 100 ? '<p class="sub">Showing the first 100 matches. Open Collection to see all items.</p>' : ''}`;
+  <div class="settings-actions inline-actions gv-collection-view-actions"><button id="collectionViewItemsButton" class="primary" type="button" aria-haspopup="dialog">${automatic ? 'View Matching Items' : 'View Collection Items'} (${members.length})</button>${automatic && collection.excludedItemIds?.length ? `<span class="sub">${collection.excludedItemIds.length} excluded</span>` : ''}</div>`;
   if (!automatic) updateCollectionItemOptions();
 }
 
@@ -11939,9 +11937,13 @@ function addItemToCollection(collectionId, itemId) {
 function removeItemFromCollection(collectionId, itemId) {
   const settings = state.customize || loadCustomizeSettings();
   const collection = settings.collections.find(c => c.id === collectionId);
-  if (!collection || collection.mode === 'keyword') return;
-  collection.itemIds = (collection.itemIds || collection.items || []).filter(id => id !== itemId);
-  collection.items = collection.itemIds;
+  if (!collection || !itemId) return;
+  if (collection.mode === 'keyword') {
+    collection.excludedItemIds = [...new Set([...(collection.excludedItemIds || []), itemId.toLowerCase()])];
+  } else {
+    collection.itemIds = (collection.itemIds || collection.items || []).filter(id => id !== itemId);
+    collection.items = collection.itemIds;
+  }
   saveCustomizeSettings();
   renderCustomizeSettings();
   renderHomeShelves();
@@ -11975,11 +11977,125 @@ async function handleCollectionListClick(e) {
     renderCollectionsSettings();
   } else if (btn.dataset.collectionAction === 'delete') await deleteCollection(id);
 }
+function ensureCollectionItemsDialog() {
+  let dialog = $('gvCollectionItemsDialog');
+  if (dialog) return dialog;
+  dialog = document.createElement('dialog');
+  dialog.id = 'gvCollectionItemsDialog';
+  dialog.className = 'gv-collection-items-dialog';
+  dialog.setAttribute('aria-labelledby', 'gvCollectionItemsTitle');
+  dialog.innerHTML = `<div class="gv-collection-modal-header"><div><h2 id="gvCollectionItemsTitle"></h2><p id="gvCollectionItemsDescription" class="sub"></p></div><div class="gv-collection-modal-actions"><button id="gvCollectionRestore" class="ghost" type="button" hidden>Restore excluded items</button><button id="gvCollectionClose" class="ghost" type="button" aria-label="Close matching items" autofocus>Close</button></div></div><div class="gv-collection-modal-body" id="gvCollectionItemsBody"><div id="gvCollectionItemsGrid" class="gv-collection-items-grid"></div></div><p class="gv-collection-modal-footer sub" role="status" aria-live="polite" id="gvCollectionItemsStatus"></p>`;
+  document.body.appendChild(dialog);
+  $('gvCollectionClose').addEventListener('click', () => dialog.close());
+  dialog.addEventListener('click', e => {
+    if (e.target !== dialog) return;
+    const r = dialog.getBoundingClientRect();
+    if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) dialog.close();
+  });
+  dialog.addEventListener('close', () => {
+    const restoreFocus = dialog.dataset.openingDetail !== 'true';
+    delete dialog.dataset.openingDetail;
+    delete dialog.dataset.collectionId;
+    $('gvCollectionItemsGrid').replaceChildren();
+    if (restoreFocus) $('collectionViewItemsButton')?.focus({ preventScroll: true });
+  });
+  $('gvCollectionItemsGrid').addEventListener('error', e => {
+    if (e.target.tagName === 'IMG') { e.target.hidden = true; e.target.parentElement.classList.add('gv-collection-cover-missing'); }
+  }, true);
+  $('gvCollectionRestore').addEventListener('click', () => {
+    const collection = collectionById(dialog.dataset.collectionId);
+    if (!collection || collection.mode !== 'keyword') return;
+    const count = (collection.excludedItemIds || []).length;
+    if (!count) return;
+    preserveCollectionEditorDraft(() => {
+      collection.excludedItemIds = [];
+      saveCustomizeSettings();
+      renderCustomizeSettings();
+      renderHomeShelves();
+      renderHomeCollections();
+      renderCustomSideNavItems();
+    });
+    renderCollectionItemsDialog(collection.id, `Restored ${count} exclusion${count === 1 ? '' : 's'}. Current keyword matches are visible again.`);
+    $('gvCollectionClose')?.focus({ preventScroll: true });
+  });
+  $('gvCollectionItemsGrid').addEventListener('click', e => {
+    const btn = e.target.closest?.('button[data-gv-collection-action]');
+    const id = btn?.closest('[data-gv-collection-item]')?.dataset.gvCollectionItem;
+    const collectionId = dialog.dataset.collectionId;
+    const collection = collectionById(collectionId);
+    if (!btn || !id || !collection) return;
+    const action = btn.dataset.gvCollectionAction;
+    if (action === 'open') {
+      const item = collectionItems(collection).find(value => itemIdOf(value) === id);
+      if (!item) return;
+      dialog.dataset.openingDetail = 'true';
+      dialog.close();
+      showDetailScreen(item);
+      return;
+    }
+    if (!['remove','up','down'].includes(action)) return;
+    const title = collectionItems(collection).find(value => itemIdOf(value) === id);
+    const cards = Array.from($('gvCollectionItemsGrid').querySelectorAll('[data-gv-collection-item]'));
+    const index = cards.findIndex(card => card.dataset.gvCollectionItem === id);
+    const focusId = action === 'remove' ? (cards[index+1] || cards[index-1])?.dataset.gvCollectionItem : id;
+    preserveCollectionEditorDraft(() => {
+      if (action === 'remove') removeItemFromCollection(collectionId, id);
+      else moveCollectionItem(collectionId, id, action === 'up' ? -1 : 1);
+    });
+    renderCollectionItemsDialog(collectionId, action === 'remove' ? `${title ? displayTitle(title) : 'Item'} removed from this collection only.` : 'Collection order updated.');
+    const focusCard = Array.from($('gvCollectionItemsGrid').querySelectorAll('[data-gv-collection-item]')).find(card => card.dataset.gvCollectionItem === focusId);
+    const focusButton = focusCard?.querySelector(`button[data-gv-collection-action="${action}"]:not(:disabled)`) || focusCard?.querySelector('button') || $('gvCollectionClose');
+    focusButton?.focus({ preventScroll: true });
+  });
+  return dialog;
+}
+function preserveCollectionEditorDraft(action) {
+  const selectedId = selectedCollectionId();
+  const ids = ['collectionEditName','collectionEditDescription','collectionEditKeyword','collectionEditHomeDisplay','collectionItemSearch'];
+  const draft = ids.filter(id => $(id)).map(id => [id, $(id).value]);
+  action();
+  if (selectedCollectionId() !== selectedId) return;
+  for (const [id, value] of draft) if ($(id)) $(id).value = value;
+  if ($('collectionItemSearch')) updateCollectionItemOptions();
+}
+function renderCollectionItemsDialog(collectionId, message = '') {
+  const dialog = ensureCollectionItemsDialog();
+  const collection = collectionById(collectionId);
+  if (!collection) { if (dialog.open) dialog.close(); return; }
+  dialog.dataset.collectionId = collectionId;
+  const members = collectionItems(collection);
+  const automatic = collection.mode === 'keyword';
+  const excluded = (collection.excludedItemIds || []).length;
+  $('gvCollectionItemsTitle').textContent = `${collection.name} — ${automatic ? 'Matching items' : 'Collection items'} (${members.length})`;
+  $('gvCollectionItemsDescription').textContent = automatic ? 'Remove excludes an item from this keyword collection only. The original library item is kept.' : 'Remove changes membership only. The original library item is kept.';
+  $('gvCollectionRestore').hidden = !automatic || !excluded;
+  $('gvCollectionRestore').textContent = `Restore excluded items (${excluded})`;
+  $('gvCollectionItemsStatus').textContent = message || `${members.length} item${members.length === 1 ? '' : 's'}${automatic && excluded ? ` · ${excluded} excluded` : ''}`;
+  const body = $('gvCollectionItemsBody');
+  const scrollTop = body.scrollTop;
+  $('gvCollectionItemsGrid').innerHTML = members.map((item, index) => {
+    const id = itemIdOf(item);
+    const title = displayTitle(item) || 'Untitled item';
+    const cover = coverUrl(item, { width: 320 });
+    const subtitle = [item.kind, preferredPlatformOf(item) || categoryOf(item)].filter(Boolean).join(' · ');
+    return `<article class="gv-collection-item-card" data-gv-collection-item="${escapeForAttribute(id)}"><button class="gv-collection-item-open" type="button" data-gv-collection-action="open" aria-label="Open ${escapeForAttribute(title)}"><span class="gv-collection-item-cover"><span class="gv-collection-cover-placeholder" aria-hidden="true">No cover</span>${cover ? `<img src="${escapeForAttribute(cover)}" alt="" loading="lazy" decoding="async" />` : ''}</span><strong>${escapeHtml(title)}</strong><small>${escapeHtml(subtitle)}</small></button><div class="gv-collection-item-actions">${automatic ? '' : `<button class="ghost" type="button" data-gv-collection-action="up" aria-label="Move ${escapeForAttribute(title)} earlier" ${index === 0 ? 'disabled' : ''}>&uarr;</button><button class="ghost" type="button" data-gv-collection-action="down" aria-label="Move ${escapeForAttribute(title)} later" ${index === members.length - 1 ? 'disabled' : ''}>&darr;</button>`}<button class="danger" type="button" data-gv-collection-action="remove" title="${automatic ? 'Exclude from this collection' : 'Remove from this collection'}" aria-label="${automatic ? 'Exclude' : 'Remove'} ${escapeForAttribute(title)} from this collection">${automatic ? 'Exclude' : 'Remove'}</button></div></article>`;
+  }).join('') || '<p class="sub gv-collection-modal-empty">No matching items. Add items or change the collection keyword.</p>';
+  body.scrollTop = scrollTop;
+}
+function openCollectionItemsDialog(collectionId) {
+  if (!collectionById(collectionId)) return;
+  const dialog = ensureCollectionItemsDialog();
+  renderCollectionItemsDialog(collectionId);
+  if (!dialog.open) dialog.showModal();
+  $('gvCollectionItemsBody').scrollTop = 0;
+}
+
 function handleCollectionEditClick(e) {
   const btn = e.target.closest?.('button');
   if (!btn) return;
   const collectionId = selectedCollectionId();
   if (btn.id === 'collectionSaveButton') { saveSelectedCollection(); return; }
+  if (btn.id === 'collectionViewItemsButton') { openCollectionItemsDialog(collectionId); return; }
   if (btn.id === 'collectionAddItemButton') {
     const itemId = $('collectionItemAddSelect')?.value || '';
     if (addItemToCollection(collectionId, itemId)) setCollectionsStatus('Item added to collection.', 'success');
