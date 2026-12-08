@@ -23434,3 +23434,23 @@ body.colorscape-active.detail-page-mode #detailMagazineScanHost input[type=check
 .gv-collection-manage-dialog #collectionManageStatus:empty{display:none;}
 .gv-collection-manage-dialog #collectionManageStatus{margin:12px 0 0;}
 @media(max-width:540px){.collections-customize-card .gv-collections-workspace .gv-collection-bar{grid-template-columns:76px minmax(0,1fr);gap:10px;padding:9px;}.gv-collection-bar-cover{min-height:106px;}.gv-collection-bar-actions .ghost{flex:1 1 auto;}.gv-collection-manage-dialog .gv-collection-modal-header{flex-direction:row;align-items:center;}.gv-collection-manage-dialog .collection-active-summary{align-items:flex-start;}}
+
+
+/* Reversible front/back cover motion. The fixed book is the coordinate system;
+   the real single/spread shell stays invisible until its decoded final frame. */
+#book.reader-cover-boundary-active > #pageShell{opacity:0!important;pointer-events:none!important;transition:none!important;}
+#book.reader-cover-boundary-active::before,#book.reader-cover-boundary-active::after{opacity:0!important;}
+#book .reader-cover-boundary-scene{position:absolute;inset:0;z-index:90;pointer-events:none;overflow:visible;}
+#book .reader-cover-boundary-freeze,#book .reader-cover-boundary-motion{position:absolute;inset:0;overflow:visible;}
+#book .reader-cover-boundary-leaf,#book .reader-cover-boundary-stack,#book .reader-cover-boundary-sheet{position:absolute;left:0;top:0;box-sizing:border-box;margin:0;}
+#book .reader-cover-boundary-leaf{overflow:hidden;background:transparent;}
+#book .reader-cover-boundary-leaf img{position:absolute;inset:0;width:100%!important;height:100%!important;max-width:none!important;max-height:none!important;object-fit:contain!important;object-position:center!important;margin:0!important;display:block;background:transparent!important;box-shadow:none!important;border:0!important;}
+#book .reader-cover-boundary-half-left img,#book .reader-cover-boundary-half-right img{width:200%!important;object-fit:fill!important;}
+#book .reader-cover-boundary-half-right img{left:-100%;right:auto;}
+#book .reader-cover-boundary-stack{border-radius:2px;overflow:hidden;}
+#book .reader-cover-boundary-sheet{transform-style:preserve-3d;will-change:transform;z-index:3;}
+#book .reader-cover-boundary-sheet > .reader-cover-boundary-leaf{inset:0;width:100%;height:100%;backface-visibility:hidden;-webkit-backface-visibility:hidden;}
+#book .reader-cover-boundary-front{transform:rotateY(0deg);}
+#book .reader-cover-boundary-reverse{transform:rotateY(180deg);}
+#book .reader-cover-boundary-sheet > .reader-cover-boundary-leaf::after{content:"";position:absolute;inset:0;pointer-events:none;background:linear-gradient(90deg,#0008,transparent 65%);opacity:var(--gv-boundary-turn-shade,0);}
+#book .reader-cover-boundary-shade{position:absolute;pointer-events:none;z-index:4;box-sizing:border-box;}

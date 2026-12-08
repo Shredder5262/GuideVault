@@ -21087,7 +21087,7 @@ function cleanupReaderResources(options = {}) {
   const book = $('book');
   const shell = $('pageShell');
   book?.classList.remove(
-    'reader-frame-locked', 'reader-page-turn-footprint-locked', 'reader-fixed-edge-turning',
+    'reader-frame-locked', 'reader-page-turn-footprint-locked', 'reader-fixed-edge-turning', 'reader-cover-boundary-active',
     'reader-fixed-cover-opening', 'reader-final-page-settling', 'reader-cover-open-active',
     'reader-cover-stack-hidden', 'reader-cover-opening-stage', 'reader-cover-page3-stack-visible',
     'flipping-next', 'flipping-prev', 'page-turning'
@@ -21100,7 +21100,7 @@ function cleanupReaderResources(options = {}) {
   document.querySelectorAll(
     '.turning-page, .reader-turn-overlay, .adaptive-turn-overlay, .reader-webgl-page-curl, ' +
     '.reader-fixed-turn-sheet, .reader-fixed-cover-slide-overlay, .reader-fixed-final-landing-overlay, ' +
-    '.reader-page-turn-blank-underlay'
+    '.reader-page-turn-blank-underlay, .reader-cover-boundary-scene'
   ).forEach(el => el.remove());
   guidevaultReaderTextureImageCache.clear();
   guidevaultReaderTextureSourceCache = new WeakMap();
@@ -24521,6 +24521,236 @@ async function settleReaderFinalPageAfterTurn(nextIndex, context = {}) {
   }
 }
 
+// A closed cover and the adjacent open spread are the two endpoints of one
+// physical motion. Keep the scene in book coordinates, independent of the DOM
+// shell's single/spread layout, and play exactly the same path in reverse.
+function readerCoverBoundarySnapshot(spread, book, shell) {
+  const geometry = (pageId, imageId, side) => readerGeometryFromShellToBook(
+    readerPageGeometry($(pageId), $(imageId), side, shell), shell, book);
+  const leaf = (url, rect, half = '') => {
+    if (!url || !rect || rect.width <= 0 || rect.height <= 0) throw new Error('Missing cover boundary geometry');
+    return { url, rect, half };
+  };
+  if (spread.isSingle) return { closed: leaf(spread.rightUrl, geometry('pageRight', 'pageRightImage', 'right')) };
+  let left, right;
+  if (spread.isAdaptiveSpread) {
+    const rect = readerAdaptiveSpreadGeometry(shell);
+    if (!rect) throw new Error('Missing adaptive cover boundary geometry');
+    left = leaf(spread.adaptiveUrl, readerGeometryFromShellToBook(readerGeometryHalf(rect, 'left'), shell, book), 'left');
+    right = leaf(spread.adaptiveUrl, readerGeometryFromShellToBook(readerGeometryHalf(rect, 'right'), shell, book), 'right');
+  } else {
+    left = leaf(spread.leftUrl, geometry('pageLeft', 'pageLeftImage', 'left'));
+    right = leaf(spread.rightUrl, geometry('pageRight', 'pageRightImage', 'right'));
+  }
+  const style = getComputedStyle(book);
+  const stack = side => {
+    const pseudo = getComputedStyle(book, side === 'left' ? '::before' : '::after');
+    return {
+      width: Math.max(0, parseFloat(style.getPropertyValue(`--gv-${side}-stack`)) || 0),
+      opacity: Math.max(0, parseFloat(style.getPropertyValue(`--gv-${side}-stack-opacity`)) || 0),
+      background: pseudo.backgroundImage !== 'none' ? pseudo.backgroundImage : pseudo.backgroundColor
+    };
+  };
+  // Preserve the actual binding/edge shading, including the user's depth settings.
+  // Capture the computed pseudo-elements before the shell is hidden or changed.
+  const shades = [];
+  for (const [parent, side] of [[shell, 'binding'], [$('pageLeft'), 'left'], [$('pageRight'), 'right']]) {
+    if (!parent || parent.classList.contains('hidden')) continue;
+    for (const pseudo of ['::before', '::after']) {
+      const css = getComputedStyle(parent, pseudo);
+      if (css.display === 'none' || css.visibility === 'hidden' || css.content === 'none' || css.content === 'normal') continue;
+      const width = parseFloat(css.width), height = parseFloat(css.height);
+      if (!(width > 0 && height > 0 && Number(css.opacity) > 0)) continue;
+      const left = Number.isFinite(parseFloat(css.left)) ? parseFloat(css.left) : parent.clientWidth-width-(parseFloat(css.right)||0);
+      const top = Number.isFinite(parseFloat(css.top)) ? parseFloat(css.top) : parent.clientHeight-height-(parseFloat(css.bottom)||0);
+      const parentX = side === 'binding' ? 0 : parent.offsetLeft || 0;
+      const parentY = side === 'binding' ? 0 : parent.offsetTop || 0;
+      shades.push({ side, left: (shell.offsetLeft||0)+parentX+left,
+        top: (shell.offsetTop||0)+parentY+top, width, height, opacity:Number(css.opacity),
+        transform:css.transform, transformOrigin:css.transformOrigin, background:css.background,
+        boxShadow:css.boxShadow, filter:css.filter, borderRadius:css.borderRadius,
+        mixBlendMode:css.mixBlendMode, clipPath:css.clipPath });
+    }
+  }
+  return { left, right, leftStack: stack('left'), rightStack: stack('right'), shades };
+}
+
+async function performReaderCoverBoundaryTransition(nextIndex, fromSpread, toSpread) {
+  const book = $('book'), shell = $('pageShell');
+  const token = state.reader.transitionToken, item = state.reader.item;
+  const current = () => state.reader.transitionToken === token && state.reader.item === item && !!item;
+  const opening = !!fromSpread.isSingle;
+  const backCover = !!(fromSpread.isEndPage || toSpread.isEndPage);
+  const overlay = document.createElement('div');
+  overlay.className = 'reader-cover-boundary-scene';
+  overlay.setAttribute('aria-hidden', 'true');
+  let committed = false;
+  const clamp = x => Math.max(0, Math.min(1, x));
+  const smooth = x => { x = clamp(x); return x*x*(3-2*x); };
+  const mix = (a,b,t) => a+(b-a)*t;
+  const rectMix = (a,b,t) => ({left:mix(a.left,b.left,t), top:mix(a.top,b.top,t), width:mix(a.width,b.width,t), height:mix(a.height,b.height,t)});
+  const put = (element, rect) => {
+    element.style.transform = `translate3d(${rect.left}px,${rect.top}px,0)`;
+    element.style.width = `${rect.width}px`;
+    element.style.height = `${rect.height}px`;
+  };
+  const makeLeaf = (data, className = '') => {
+    const node = document.createElement('div');
+    node.className = `reader-cover-boundary-leaf ${className}`;
+    const img = document.createElement('img');
+    img.alt = '';
+    img.draggable = false;
+    if (data.half) node.classList.add(`reader-cover-boundary-half-${data.half}`);
+    img.src = data.url;
+    node.appendChild(img);
+    return node;
+  };
+  const makeStack = () => {
+    const node = document.createElement('div');
+    node.className = 'reader-cover-boundary-stack';
+    return node;
+  };
+  const setStack = (node, data, rect, side, amount) => {
+    const w = data.width * amount;
+    put(node, {left: side === 'left' ? rect.left-w : rect.left+rect.width,
+      top:rect.top, width:w, height:rect.height});
+    node.style.opacity = String(data.opacity * amount);
+    node.style.background = data.background;
+  };
+  const makeShade = data => {
+    const node = document.createElement('div');
+    node.className = 'reader-cover-boundary-shade';
+    Object.assign(node.style, {left:`${data.left}px`,top:`${data.top}px`,width:`${data.width}px`,height:`${data.height}px`,
+      opacity:String(data.opacity),transform:data.transform,transformOrigin:data.transformOrigin,
+      background:data.background,boxShadow:data.boxShadow,filter:data.filter,borderRadius:data.borderRadius,
+      mixBlendMode:data.mixBlendMode,clipPath:data.clipPath});
+    return node;
+  };
+  try {
+    // Don't expose a blank shell while the next scans are fetched or decoded.
+    const urls = [...new Set([fromSpread.leftUrl,fromSpread.rightUrl,fromSpread.adaptiveUrl,
+      toSpread.leftUrl,toSpread.rightUrl,toSpread.adaptiveUrl].filter(Boolean))];
+    await Promise.all(urls.map(readerLoadImageForTexture));
+    await waitForRenderedReaderSpread(fromSpread);
+    if (!current()) return;
+    updateReaderPageEdgeShadingBounds();
+    const source = readerCoverBoundarySnapshot(fromSpread, book, shell);
+    const frozen = document.createElement('div');
+    frozen.className = 'reader-cover-boundary-freeze';
+    // Freeze the actual source geometry while the hidden destination is laid out.
+    if (source.closed) {
+      const leaf = makeLeaf(source.closed); put(leaf,source.closed.rect); frozen.append(leaf);
+    } else {
+      for (const side of ['left','right']) {
+        const leaf = makeLeaf(source[side]); put(leaf,source[side].rect);
+        const stack = makeStack(); setStack(stack,source[`${side}Stack`],source[side].rect,side,1);
+        frozen.append(stack,leaf);
+      }
+      frozen.append(...source.shades.map(makeShade));
+    }
+    overlay.append(frozen);
+    await Promise.all([...frozen.querySelectorAll('img')].map(waitForReaderImageDecode));
+    if (!current()) return;
+    book.append(overlay);
+    book.classList.add('reader-cover-boundary-active');
+    renderSpread(nextIndex, { preserveSize: true });
+    committed = true;
+    await waitForRenderedReaderSpread(toSpread);
+    if (!current()) return;
+    updateReaderPageEdgeShadingBounds();
+    const destination = readerCoverBoundarySnapshot(toSpread, book, shell);
+    const closed = (opening ? source : destination).closed;
+    const opened = opening ? destination : source;
+    const turnSide = backCover ? 'right' : 'left';
+    const stillSide = backCover ? 'left' : 'right';
+    const turned = opened[turnSide];
+    const stationary = opened[stillSide];
+    const closedRect = closed.rect;
+    const hingeClosed = backCover ? closedRect.left+closedRect.width : closedRect.left;
+    const hingeOpen = backCover ? turned.rect.left : turned.rect.left+turned.rect.width;
+    const stationaryLeaf = makeLeaf(stationary, 'reader-cover-boundary-stationary');
+    const sheet = document.createElement('div');
+    sheet.className = 'reader-cover-boundary-sheet';
+    sheet.style.transformOrigin = backCover ? 'right center' : 'left center';
+    const front = makeLeaf(closed, 'reader-cover-boundary-front');
+    const reverse = makeLeaf(turned, 'reader-cover-boundary-reverse');
+    sheet.append(front,reverse);
+    const stationaryStack = makeStack(), turnedStack = makeStack();
+    const scene = document.createElement('div');
+    scene.className = 'reader-cover-boundary-motion';
+    const shades = opened.shades.map(data => ({data,node:makeShade(data)}));
+    scene.append(stationaryStack,turnedStack,stationaryLeaf,sheet,...shades.map(shade=>shade.node));
+    await Promise.all([...scene.querySelectorAll('img')].map(waitForReaderImageDecode));
+    if (!current()) return;
+
+    const draw = progress => {
+      const p = clamp(progress);
+      // Translation and rotation overlap; there is no separate slide or landing.
+      // Ease once in the animation clock, not again at the halfway handoff.
+      const hinge = mix(hingeClosed,hingeOpen,p);
+      const width = mix(closedRect.width,turned.rect.width,p);
+      const height = mix(closedRect.height,turned.rect.height,p);
+      const top = mix(closedRect.top,turned.rect.top,p);
+      const x = backCover ? hinge-width : hinge;
+      sheet.style.width = `${width}px`;
+      sheet.style.height = `${height}px`;
+      sheet.style.transform = `translate3d(${x}px,${top}px,0) perspective(2400px) rotateY(${(backCover?180:-180)*p}deg)`;
+      sheet.style.setProperty('--gv-boundary-turn-shade',String(Math.sin(Math.PI*p)*.24));
+      const stillRect = rectMix(closedRect,stationary.rect,p);
+      put(stationaryLeaf,stillRect);
+      // The opaque turning cover physically masks the next page. Only blend in
+      // the first tiny portion to account for unequal scan aspect ratios.
+      stationaryLeaf.style.opacity = String(smooth(p/.07));
+      const turnedRect = {left: backCover ? hinge : hinge-width, top, width, height};
+      setStack(stationaryStack,opened[`${stillSide}Stack`],stillRect,stillSide,smooth((p-.10)/.70));
+      setStack(turnedStack,opened[`${turnSide}Stack`],turnedRect,turnSide,smooth((p-.65)/.35));
+      // Gradually restore the real binding and outer-edge shadows before the
+      // final frame; don't let them suddenly appear when the live DOM returns.
+      for (const {data,node} of shades) {
+        const dx = data.side === 'binding' ? hinge-hingeOpen : data.side === stillSide ? stillRect.left-stationary.rect.left : turnedRect.left-turned.rect.left;
+        const dy = data.side === 'binding' ? top-turned.rect.top : data.side === stillSide ? stillRect.top-stationary.rect.top : top-turned.rect.top;
+        node.style.left = `${data.left+dx}px`;
+        node.style.top = `${data.top+dy}px`;
+        node.style.opacity = String(data.opacity*smooth((p-.72)/.28));
+      }
+    };
+    draw(opening ? 0 : 1);
+    overlay.append(scene);
+    frozen.remove();
+    await waitForReaderPaint();
+    if (!current()) return;
+    const duration = 1000;
+    await new Promise(resolve => {
+      let start = null;
+      const frame = now => {
+        if (!current()) { resolve(); return; }
+        if (start === null) start = now;
+        const raw = clamp((now-start)/duration);
+        const eased = smooth(raw);
+        draw(opening ? eased : 1-eased);
+        if (raw < 1) guidevaultScheduleTurnFrame(frame);
+        else resolve();
+      };
+      guidevaultScheduleTurnFrame(frame);
+    });
+    if (!current()) return;
+    // The final scene and the decoded live pages already share exact geometry.
+    // Remove the entire scene in one paint: no double exposure or canvas fade.
+    await waitForReaderPaint();
+  } catch (err) {
+    console.warn('GuideVault cover boundary animation unavailable; using stable swap.',err);
+    if (current() && !committed) renderSpread(nextIndex,{preserveSize:true});
+  } finally {
+    overlay.remove();
+    if (current()) {
+      book.classList.remove('reader-cover-boundary-active');
+      applyReaderShadingSettings();
+      updateReaderPageStackEffect(spreadForIndex(state.reader.index));
+      updateReaderPageEdgeShadingBounds();
+    }
+  }
+}
+
 async function performReaderPageTurnExperimental(nextIndex, dir) {
   const shell = $('pageShell');
   const book = $('book');
@@ -24536,30 +24766,18 @@ async function performReaderPageTurnExperimental(nextIndex, dir) {
   const isCoverCloseTurn = !!toSpread?.isCover && dir === 'prev' && !fromSpread?.isSingle && !fromSpread?.isAdaptiveSpread && state.reader.displayMode !== 1;
   const isTwoPageSpreadTurn = !adaptiveMode && !fromSpread?.isSingle && !toSpread?.isSingle && !fromSpread?.isCover && !toSpread?.isCover && state.reader.displayMode !== 1;
   const isFinalPageTurn = !adaptiveMode && !fromSpread?.isSingle && !!toSpread?.isEndPage && dir === 'next' && state.reader.displayMode !== 1;
-  // The first cover turn has its own CSS fallback when WebGL is unavailable.
-  if (isCoverOpenTurn) {
-    await performReaderCoverOpenFixedTransition(nextIndex, state.reader.transitionToken);
+  const isFinalPageReopen = !adaptiveMode && !!fromSpread?.isEndPage &&
+    !toSpread?.isSingle && dir === 'prev' && state.reader.displayMode !== 1;
+  // Cover leaves have a dedicated reversible 3D hinge, including the back cover
+  // reopening (previously an immediate stable swap). No WebGL dependency here.
+  if ((isCoverOpenTurn && !toSpread?.isSingle) || isCoverCloseTurn ||
+      isAdaptiveCoverOpenTurn || isAdaptiveCoverCloseTurn || isFinalPageTurn || isFinalPageReopen) {
+    await performReaderCoverBoundaryTransition(nextIndex, fromSpread, toSpread);
     return;
   }
   if (!readerCanUseWebGlPageCurl()) { renderSpread(nextIndex, { preserveSize: true }); return; }
-  if (isAdaptiveCoverOpenTurn) {
-    await performReaderCoverOpenAdaptiveTransition(nextIndex);
-    return;
-  }
-  if (isAdaptiveCoverCloseTurn) {
-    await performReaderCoverCloseAdaptiveTransition(nextIndex);
-    return;
-  }
-  if (isCoverCloseTurn) {
-    await performReaderCoverCloseTransition(nextIndex);
-    return;
-  }
   if (isAdaptiveSpreadTurn) {
     await performReaderAdaptiveSpreadTurn(nextIndex, dir);
-    return;
-  }
-  if (isFinalPageTurn) {
-    await performReaderFinalPageFixedTransition(nextIndex);
     return;
   }
   if (!isTwoPageSpreadTurn && !isFinalPageTurn) {
