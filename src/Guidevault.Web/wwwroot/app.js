@@ -7893,7 +7893,9 @@ function updateReaderPageStackGeometry() {
 
   if (!rightPage || !rightBounds) { setDefault(); return; }
   const top = shellTop + (leftPage.offsetTop || 0) + leftBounds.top;
-  const height = Math.max(leftBounds.height, rightBounds.height || 0);
+  const height = leftBounds.height;
+  book.style.setProperty('--gv-right-stack-top', `${Math.round(shellTop + (rightPage.offsetTop || 0) + rightBounds.top)}px`);
+  book.style.setProperty('--gv-right-stack-height', `${Math.max(1, Math.round(rightBounds.height))}px`);
   const leftEdge = shellLeft + (leftPage.offsetLeft || 0) + leftBounds.left;
   const rightEdge = shellLeft + (rightPage.offsetLeft || 0) + rightBounds.right;
   book.style.setProperty('--gv-stack-top', `${Math.round(top)}px`);
@@ -21069,6 +21071,7 @@ function cleanupReaderResources(options = {}) {
   state.reader.pendingDirection = '';
   state.reader.overlayVisible = false;
   state.reader.advancedVisible = false;
+  state.reader.firstPageRatios = [];
   state.reader.bookmarkMenuOpen = false;
   state.reader.magnifierSettingsVisible = false;
   state.reader.magnifierActive = false;
@@ -21180,6 +21183,11 @@ async function openReader(item, options = {}) {
   document.body.classList.remove('detail-page-mode', 'settings-sidebar-mode', 'profile-page-mode', 'strategy-detail-mode', 'magazine-detail-mode', 'manual-detail-mode');
   document.body.classList.add('reader-page-mode');
   state.reader.item = liveItem; state.reader.pages = pages; state.reader.index = 0;
+  // Read at most the cover and first two pages while the profile is resolving.
+  // Keep this bounded, and freeze the result for the session: no resizing mid-turn.
+  const initialFitToken = state.reader.transitionToken;
+  const initialPageRatios = Promise.all(pages.slice(0, 3).map(page =>
+    readerLoadImageForTexture(page.imageUrl).then(img => img.naturalWidth / img.naturalHeight).catch(() => 0)));
   void guidevaultSyncBookmarksFromServer();
   if (currentUserIsAdmin()) {
     await flushReadingProfilesServerSave();
@@ -21209,6 +21217,9 @@ async function openReader(item, options = {}) {
   hideAppView('libraryView');
   showAppView('readerView', 'flex');
   $('readerTitle').textContent = displayTitle(liveItem) || liveItem.title || '';
+  const initialRatios = await Promise.race([initialPageRatios, wait(1000).then(() => [])]);
+  if (state.reader.item !== liveItem || state.reader.transitionToken !== initialFitToken) return;
+  state.reader.firstPageRatios = initialRatios;
   await waitForReaderPaint();
   renderSpread(0, { preserveSize: false });
   scheduleHomeAssistantStatusPublish('reader_opened', `Opened ${displayTitle(liveItem) || liveItem.title || 'item'} in Guidevault.`);
@@ -21311,14 +21322,22 @@ function applyReaderBookSize(spread) {
   // Keep the outer book footprint deterministic for the active display mode.
   // Two-page mode keeps a wide spread-sized frame even for the front cover, so
   // advancing from the cover into the first spread does not resize the book.
-  const ratio = state.reader.displayMode === 1 ? 0.735 : 1.58;
-  // Let the book use the full available reader-stage height. The stage itself is
-  // already the usable area between the title bar and the bottom control rail, so
-  // extra artificial padding made some scans feel vertically biased.
-  const padX = document.body.classList.contains('reader-is-fullscreen') || $('readerView')?.classList.contains('fullscreen-reader') ? 8 : 12;
-  const padY = 0;
-  const maxWidth = Math.max(320, rect.width - padX);
-  const maxHeight = Math.max(260, rect.height - padY);
+  const mode = normalizeReaderDisplayMode(state.reader.displayMode);
+  const ratios = state.reader.firstPageRatios || [];
+  const valid = value => Number.isFinite(value) && value >= .25 && value <= 4;
+  const leaves = ratios.slice(1, 3).filter(valid);
+  // Use the first interior geometry, not the potentially oversized cover scan.
+  // The larger leaf ratio accommodates both pages without cropping or stretching.
+  const ratio = mode === 1 ? 0.735 : mode === 3
+    ? (valid(ratios[1]) ? ratios[1] : 1.58)
+    : (leaves.length ? 2 * Math.max(...leaves) : valid(ratios[0]) ? 2 * ratios[0] : 1.58);
+  // Use nearly the full stage, reserving a small border for the paper edges.
+  const padX = mode === 1
+    ? (document.body.classList.contains('reader-is-fullscreen') || $('readerView')?.classList.contains('fullscreen-reader') ? 8 : 12)
+    : 48; // Leave room for the outer paper edges.
+  const padY = mode === 1 ? 0 : 16;
+  const maxWidth = Math.max(1, rect.width - padX);
+  const maxHeight = Math.max(1, rect.height - padY);
   let width = Math.min(maxWidth, maxHeight * ratio);
   let height = width / ratio;
   if (height > maxHeight) {
@@ -21399,6 +21418,7 @@ function renderSpread(index, options = {}) {
   if (!options.preserveSize) applyReaderBookSize(spread);
   state.reader.index = spread.index;
   const book = $('book');
+  book.classList.toggle('reader-paired-display', normalizeReaderDisplayMode(state.reader.displayMode) !== 1);
   book.classList.toggle('cover-mode', spread.isCover);
   book.classList.toggle('single-page-mode', !!spread.isSingle);
   book.classList.toggle('end-page-mode', !!spread.isEndPage);
@@ -21841,7 +21861,9 @@ function updateReaderPageStackEffect(spread = null) {
   const progress = total > 1 ? Math.max(0, Math.min(1, (page - 1) / (total - 1))) : 0;
   // Keep the page-stack effect tucked close to the actual scanned page edges.
   // The earlier max width was too large and made the stacks look detached from the book.
-  const maxStack = 26;
+  // A four-page leaflet should not have the same paper thickness as a magazine.
+  const maxStack = Math.min(22, Math.max(1, Math.round((total - 1) * .22)),
+    Math.max(1, Math.round(book.clientWidth * .018)));
   const minStack = 2;
   const visualSingle = updateReaderVisualModeFlags(current);
   if (visualSingle || current?.isSingle) {
@@ -22140,10 +22162,10 @@ function readerPredictedSpreadSlotGeometry(book, shell, side = 'right') {
   const height = book.clientHeight || book.offsetHeight || 0;
   if (!width || !height) return null;
   const style = getComputedStyle(shell);
-  const paddingLeft = Number.parseFloat(style.paddingLeft) || 12;
-  const paddingRight = Number.parseFloat(style.paddingRight) || 12;
-  const paddingTop = Number.parseFloat(style.paddingTop) || 12;
-  const paddingBottom = Number.parseFloat(style.paddingBottom) || 12;
+  const paddingLeft = Number.parseFloat(style.paddingLeft) || 0;
+  const paddingRight = Number.parseFloat(style.paddingRight) || 0;
+  const paddingTop = Number.parseFloat(style.paddingTop) || 0;
+  const paddingBottom = Number.parseFloat(style.paddingBottom) || 0;
   const contentWidth = Math.max(16, width - paddingLeft - paddingRight);
   const columnWidth = contentWidth / 2;
   return {
@@ -22545,21 +22567,15 @@ function readerLoadImageForTexture(url) {
     return cached;
   }
 
-  const liveImage = ['pageLeftImage', 'pageRightImage', 'prevLeftImage', 'prevRightImage']
-    .map(id => $(id))
-    .find(img => {
-      if (!img?.complete || !(img.naturalWidth > 0)) return false;
-      try { return new URL(img.currentSrc || img.src, document.baseURI || window.location.href).href === key; }
-      catch { return String(img.currentSrc || img.src || '') === key; }
-    });
-
+  // Never cache a live reader <img>: renderSpread changes its src while a
+  // cover is opening. A detached image keeps the URL and pixels immutable.
   const finishDecode = img => {
     if (typeof img?.decode !== 'function') return Promise.resolve(img);
     return img.decode().then(() => img).catch(() => img);
   };
   // DreamPause/GuideVault reader reliability: an unresponsive image fetch or
   // decode must never leave state.reader.animating locked indefinitely.
-  const pageImageLoad = liveImage ? finishDecode(liveImage) : new Promise((resolve, reject) => {
+  const pageImageLoad = new Promise((resolve, reject) => {
     const img = new Image();
     img.decoding = 'async';
     img.onload = () => finishDecode(img).then(resolve);
@@ -22979,6 +22995,12 @@ async function performReaderCoverOpenFixedTransition(nextIndex, transitionToken 
   const pageThreeUrl = destination.rightUrl || '';
   const previousRightVisibility = coverImage.style.visibility || '';
   const previousLeftVisibility = leftImage?.style?.visibility || '';
+  const previousRightOpacity = coverImage.style.getPropertyValue('opacity');
+  const previousRightOpacityPriority = coverImage.style.getPropertyPriority('opacity');
+  const restoreRightOpacity = () => {
+    if (previousRightOpacity) coverImage.style.setProperty('opacity', previousRightOpacity, previousRightOpacityPriority);
+    else coverImage.style.removeProperty('opacity');
+  };
   let slideOverlay = null;
   let turnSheet = null;
   let curl = null;
@@ -23012,6 +23034,8 @@ async function performReaderCoverOpenFixedTransition(nextIndex, transitionToken 
     );
     slideOverlay.style.transform = 'translate3d(0,0,0)';
     book.appendChild(slideOverlay);
+    await waitForReaderImageDecode(slideOverlay.querySelector('img'));
+    if (!transitionIsCurrent()) return;
     if (coverImage?.style) coverImage.style.visibility = 'hidden';
     if (leftImage?.style) leftImage.style.visibility = 'hidden';
     await waitForReaderPaint();
@@ -23019,14 +23043,17 @@ async function performReaderCoverOpenFixedTransition(nextIndex, transitionToken 
     const predictedMoveX = predictedCoverTarget.left - coverStartInBook.left;
     const predictedMoveY = predictedCoverTarget.top - coverStartInBook.top;
     const predictedSlideTransform = `translate3d(${predictedMoveX.toFixed(2)}px,${predictedMoveY.toFixed(2)}px,0)`;
-    await slideOverlay.animate([
+    const slideAnimation = slideOverlay.animate([
       { transform: 'translate3d(0,0,0)', offset: 0 },
       { transform: predictedSlideTransform, offset: 1 }
     ], {
-      duration: 560,
+      duration: 460,
       easing: 'cubic-bezier(.22,.72,.18,1)',
       fill: 'forwards'
-    }).finished.catch(() => {});
+    });
+    await slideAnimation.finished.catch(() => {});
+    slideOverlay.style.transform = predictedSlideTransform;
+    slideAnimation.cancel();
     if (!transitionIsCurrent()) return;
 
     // Only switch the hidden DOM from cover mode to spread mode after the cover has
@@ -23045,18 +23072,28 @@ async function performReaderCoverOpenFixedTransition(nextIndex, transitionToken 
     await waitForReaderPaint();
 
     const rightSlotInShell = readerPageSlotGeometry($('pageRight'));
-    const coverTargetInShell = readerTranslateGeometryIntoSlot(coverStartInShell, rightSlotInShell, 'left');
+    const coverTargetInShell = readerContainGeometryForImage($('pageRight'), coverImg, 'left');
     const coverTargetInBook = readerGeometryFromShellToBook(coverTargetInShell, shell, book);
     if (!rightSlotInShell || !coverTargetInShell || !coverTargetInBook) throw new Error('Missing right-page cover target');
 
-    // Snap to the exact post-layout coordinates without changing width or height.
-    // Normally this is identical to the predicted transform; the correction covers
-    // fractional grid rounding without introducing a visible scale operation.
+    // Match the exact post-layout leaf, including fractional grid rounding.
     const exactMoveX = coverTargetInBook.left - coverStartInBook.left;
     const exactMoveY = coverTargetInBook.top - coverStartInBook.top;
-    slideOverlay.style.transform = `translate3d(${exactMoveX.toFixed(2)}px,${exactMoveY.toFixed(2)}px,0)`;
+    slideOverlay.style.transform = `translate3d(${exactMoveX.toFixed(2)}px,${exactMoveY.toFixed(2)}px,0) scale(${coverTargetInBook.width / coverStartInBook.width},${coverTargetInBook.height / coverStartInBook.height})`;
     await waitForReaderPaint();
 
+    // Keep the right-hand interior page and its paper edge hidden until the
+    // cover is well into its curl. Fade them together as the cover clears them.
+    const revealInterior = progress => {
+      if (!transitionIsCurrent()) return;
+      const alpha = Math.max(0, Math.min(1, (progress - .46) / .28));
+      if (alpha <= 0) return;
+      destinationRight.style.visibility = previousRightVisibility;
+      destinationRight.style.setProperty('opacity', String(alpha), 'important');
+      book.style.setProperty('--gv-cover-reveal', String(alpha));
+      book.classList.add('reader-cover-page3-stack-visible');
+    };
+    updateReaderPageEdgeShadingBounds();
     curl = readerPrepareFixedSlotCurl(shell, coverTargetInShell, coverImg, pageTwoImg);
     if (curl) {
       curl.drawFrame(0);
@@ -23064,14 +23101,7 @@ async function performReaderCoverOpenFixedTransition(nextIndex, transitionToken 
       if (slideOverlay) { slideOverlay.remove(); slideOverlay = null; }
       curl.drawFrame(.002);
       await waitForReaderPaint();
-      let pageThreeRevealed = false;
-      await readerAnimatePreparedFixedSlotCurl(curl, 980, eased => {
-        if (!pageThreeRevealed && eased >= .22) {
-          pageThreeRevealed = true;
-          if (destinationRight?.style) destinationRight.style.visibility = previousRightVisibility;
-        }
-      });
-      if (!pageThreeRevealed && destinationRight?.style) destinationRight.style.visibility = previousRightVisibility;
+      await readerAnimatePreparedFixedSlotCurl(curl, 980, revealInterior);
     } else {
       turnSheet = makeReaderFixedTurnSheet(
         'reader-fixed-cover-turn-sheet',
@@ -23090,12 +23120,22 @@ async function performReaderCoverOpenFixedTransition(nextIndex, transitionToken 
         { transform: 'perspective(2400px) rotateY(-78deg)', filter: 'brightness(.87)', offset: .48 },
         { transform: 'perspective(2400px) rotateY(-180deg)', filter: 'brightness(1)', offset: 1 }
       ], { duration: 920, easing: 'cubic-bezier(.24,.64,.20,1)', fill: 'forwards' });
-      await wait(390);
-      if (destinationRight?.style) destinationRight.style.visibility = previousRightVisibility;
-      await Promise.race([turnAnimation.finished.catch(() => {}), wait(1500)]);
+      // Use the actual eased animation progress, not a separate wall-clock timer.
+      await new Promise(resolve => {
+        const start = performance.now();
+        const frame = () => {
+          const progress = turnAnimation.effect?.getComputedTiming().progress ?? 0;
+          revealInterior(progress);
+          if (!transitionIsCurrent() || turnAnimation.playState === 'finished' || performance.now() - start > 1500) resolve();
+          else guidevaultScheduleTurnFrame(frame);
+        };
+        guidevaultScheduleTurnFrame(frame);
+      });
     }
 
     if (!transitionIsCurrent()) return;
+    // Reveal the decoded real pages only after the sheet has completed its turn.
+    restoreRightOpacity();
     if (destinationLeft?.style) destinationLeft.style.visibility = previousLeftVisibility;
     if (destinationRight?.style) destinationRight.style.visibility = previousRightVisibility;
     await waitForReaderPaint();
@@ -23107,13 +23147,15 @@ async function performReaderCoverOpenFixedTransition(nextIndex, transitionToken 
       readerDisposePreparedFixedSlotCurl(curl);
       curl = null;
     }
-    book.classList.remove('reader-fixed-edge-turning', 'reader-fixed-cover-opening');
+    book.classList.remove('reader-fixed-edge-turning', 'reader-fixed-cover-opening', 'reader-cover-page3-stack-visible');
+    book.style.removeProperty('--gv-cover-reveal');
     applyReaderShadingSettings();
     updateReaderPageStackEffect(spreadForIndex(nextIndex));
     updateReaderPageEdgeShadingBounds();
   } catch (err) {
     console.warn('Guidevault fixed-geometry cover turn unavailable; using stable spread reveal.', err);
     if (transitionIsCurrent()) {
+      restoreRightOpacity();
       renderSpread(nextIndex, { preserveSize: true });
       const destinationRight = $('pageRightImage');
       const destinationLeft = $('pageLeftImage');
@@ -23127,8 +23169,10 @@ async function performReaderCoverOpenFixedTransition(nextIndex, transitionToken 
     if (slideOverlay) slideOverlay.remove();
     if (turnSheet) turnSheet.remove();
     if (curl) readerDisposePreparedFixedSlotCurl(curl);
-    book.classList.remove('reader-fixed-edge-turning', 'reader-fixed-cover-opening');
     if (transitionIsCurrent()) {
+      book.classList.remove('reader-fixed-edge-turning', 'reader-fixed-cover-opening', 'reader-cover-page3-stack-visible');
+      book.style.removeProperty('--gv-cover-reveal');
+      restoreRightOpacity();
       const currentRight = $('pageRightImage');
       const currentLeft = $('pageLeftImage');
       if (currentRight?.style) currentRight.style.visibility = previousRightVisibility;
@@ -23518,29 +23562,19 @@ async function performReaderCoverOpenAdaptiveTransition(nextIndex) {
       || readerCenteredContainGeometry(pageRight, adaptiveImg)
       || { left: 0, top: 0, width: shell.clientWidth || book.clientWidth || 1, height: shell.clientHeight || book.clientHeight || 1 };
 
-    const coverSlotRect = pageRight ? {
-      left: (pageRight.offsetLeft || 0) + Math.max(0, (pageRight.clientWidth || 0) / 2),
-      top: (pageRight.offsetTop || 0),
-      width: Math.max(8, (pageRight.clientWidth || shell.clientWidth || book.clientWidth || 1) / 2),
-      height: Math.max(8, pageRight.clientHeight || pageRight.offsetHeight || shell.clientHeight || book.clientHeight || 1)
-    } : {
-      left: Math.max(0, (shell.clientWidth || book.clientWidth || 1) / 2),
-      top: 0,
-      width: Math.max(8, (shell.clientWidth || book.clientWidth || 1) / 2),
-      height: Math.max(8, shell.clientHeight || book.clientHeight || 1)
-    };
-    const coverTargetGeometry = readerTranslateGeometryIntoSlot(fromGeometry, coverSlotRect, 'right');
+    const coverSlotRect = readerGeometryHalf(adaptiveGeometry, 'right');
+    const coverTargetGeometry = containInRect(coverSlotRect, coverImg.naturalWidth, coverImg.naturalHeight, 'left');
 
     const moveX = coverTargetGeometry.left - fromGeometry.left;
     const moveY = coverTargetGeometry.top - fromGeometry.top;
-    const transformAt = k => `translate3d(${(moveX * k).toFixed(2)}px,${(moveY * k).toFixed(2)}px,0)`;
+    const transformAt = k => `translate3d(${(moveX * k).toFixed(2)}px,${(moveY * k).toFixed(2)}px,0) scale(${1 + (coverTargetGeometry.width / fromGeometry.width - 1) * k},${1 + (coverTargetGeometry.height / fromGeometry.height - 1) * k})`;
 
     await overlay.animate([
       { transform: transformAt(0), opacity: 1, filter: 'brightness(1)', offset: 0 },
       { transform: transformAt(.26), opacity: 1, filter: 'brightness(1)', offset: .30 },
       { transform: transformAt(.72), opacity: 1, filter: 'brightness(1)', offset: .74 },
       { transform: transformAt(1), opacity: 1, filter: 'brightness(1)', offset: 1 }
-    ], { duration: 1060, easing: 'cubic-bezier(.20,.74,.16,1)', fill: 'forwards' }).finished.catch(() => {});
+    ], { duration: 500, easing: 'cubic-bezier(.20,.74,.16,1)', fill: 'forwards' }).finished.catch(() => {});
 
     shell.classList.remove('reader-cover-open-slide-phase');
 
@@ -23572,7 +23606,7 @@ async function performReaderCoverOpenAdaptiveTransition(nextIndex) {
       // the start of the first adaptive turn, which made it look unchanged from the
       // earlier broken state. Let the adaptive spread fade/reveal underneath only as
       // the cover begins to actually curl away.
-      const revealAlpha = p > 0.28 ? Math.min(1, (p - 0.28) / 0.32) : 0;
+      const revealAlpha = p > 0.46 ? Math.min(1, (p - 0.46) / 0.28) : 0;
       if (revealAlpha > 0.01) {
         readerDrawWebGlMesh(gl, program, buffers, adaptiveTexture, adaptiveMesh, revealAlpha, 0.18);
       }
@@ -23585,7 +23619,7 @@ async function performReaderCoverOpenAdaptiveTransition(nextIndex) {
         readerDrawWebGlMesh(gl, program, buffers, coverTexture, frontMesh, frontAlpha, shadow);
       }
       if (backAlpha > 0.01) {
-        const backMesh = readerBuildWebGlCurlMesh({ geometry: coverTargetGeometry, dir: 'next', progress: curlProgress, shellWidth: width, shellHeight: height, backside: true });
+        const backMesh = readerBuildWebGlCurlMesh({ geometry: coverTargetGeometry, dir: 'next', progress: curlProgress, shellWidth: width, shellHeight: height, backside: true, texRange: [0, .5] });
         readerDrawWebGlMesh(gl, program, buffers, adaptiveTexture, backMesh, backAlpha, shadow);
       }
     };
@@ -24490,7 +24524,7 @@ async function settleReaderFinalPageAfterTurn(nextIndex, context = {}) {
 async function performReaderPageTurnExperimental(nextIndex, dir) {
   const shell = $('pageShell');
   const book = $('book');
-  if (!shell || !book || !readerCanUseWebGlPageCurl()) { renderSpread(nextIndex, { preserveSize: true }); return; }
+  if (!shell || !book) { renderSpread(nextIndex, { preserveSize: true }); return; }
 
   const fromSpread = spreadForIndex(state.reader.index);
   const toSpread = spreadForIndex(nextIndex);
@@ -24502,16 +24536,18 @@ async function performReaderPageTurnExperimental(nextIndex, dir) {
   const isCoverCloseTurn = !!toSpread?.isCover && dir === 'prev' && !fromSpread?.isSingle && !fromSpread?.isAdaptiveSpread && state.reader.displayMode !== 1;
   const isTwoPageSpreadTurn = !adaptiveMode && !fromSpread?.isSingle && !toSpread?.isSingle && !fromSpread?.isCover && !toSpread?.isCover && state.reader.displayMode !== 1;
   const isFinalPageTurn = !adaptiveMode && !fromSpread?.isSingle && !!toSpread?.isEndPage && dir === 'next' && state.reader.displayMode !== 1;
+  // The first cover turn has its own CSS fallback when WebGL is unavailable.
+  if (isCoverOpenTurn) {
+    await performReaderCoverOpenFixedTransition(nextIndex, state.reader.transitionToken);
+    return;
+  }
+  if (!readerCanUseWebGlPageCurl()) { renderSpread(nextIndex, { preserveSize: true }); return; }
   if (isAdaptiveCoverOpenTurn) {
     await performReaderCoverOpenAdaptiveTransition(nextIndex);
     return;
   }
   if (isAdaptiveCoverCloseTurn) {
     await performReaderCoverCloseAdaptiveTransition(nextIndex);
-    return;
-  }
-  if (isCoverOpenTurn) {
-    await performReaderCoverOpenFixedTransition(nextIndex, state.reader.transitionToken);
     return;
   }
   if (isCoverCloseTurn) {

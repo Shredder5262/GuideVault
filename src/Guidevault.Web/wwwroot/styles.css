@@ -22396,6 +22396,34 @@ body.dossier-page-mode .main{min-width:0;overflow:hidden!important;}
 }
 
 
+/* GuideVault reader cover fit: a closed cover is one leaf of the open book.
+   Keep explicit single-page mode full-width; all measurements use the real leaf. */
+#book.book.reader-sized.reader-paired-display.cover-mode #pageRight{
+  width:50%!important;
+  min-width:50%!important;
+  max-width:50%!important;
+  margin:0 auto!important;
+}
+/* Each paper edge follows its own image, not the taller neighboring scan. */
+#book.book.reader-sized:not(.reader-single-visual):not(.adaptive-spread-mode)::after{
+  top:var(--gv-right-stack-top,var(--gv-stack-top))!important;
+  height:var(--gv-right-stack-height,var(--gv-stack-height))!important;
+  max-height:var(--gv-right-stack-height,var(--gv-stack-height))!important;
+}
+/* Reveal the remaining paper edge only as the first interior page is uncovered. */
+#book.book.reader-sized.reader-fixed-cover-opening.reader-cover-page3-stack-visible::after{
+  content:""!important;
+  display:block!important;
+  visibility:visible!important;
+  opacity:var(--gv-cover-reveal,0)!important;
+  left:var(--gv-right-stack-edge)!important;
+  right:auto!important;
+  width:var(--gv-right-stack)!important;
+  top:var(--gv-right-stack-top,var(--gv-stack-top))!important;
+  height:var(--gv-right-stack-height,var(--gv-stack-height))!important;
+  max-height:var(--gv-right-stack-height,var(--gv-stack-height))!important;
+}
+
 /* Direct reader deep link: do not flash the library/home page while loading a book.
    Display this only after normal authentication succeeds. No extra browser or
    library request is required by this overlay. */
