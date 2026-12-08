@@ -11704,10 +11704,12 @@ function handleCustomSideNavListAction(e) {
 }
 
 function setCollectionsStatus(text, tone = '') {
-  const el = $('collectionsStatus');
-  if (!el) return;
-  el.textContent = text || '';
-  el.dataset.tone = tone || '';
+  const targets = [$('collectionsStatus')];
+  if ($('collectionManageDialog')?.open) targets.push($('collectionManageStatus'));
+  for (const el of targets.filter(Boolean)) {
+    el.textContent = text || '';
+    el.dataset.tone = tone || '';
+  }
 }
 function selectedCollectionId() {
   return $('collectionManageSelect')?.value || (state.customize?.collections || [])[0]?.id || '';
@@ -11723,26 +11725,59 @@ function ensureCollectionShelfState(collection) {
 function renderCollectionsSettings() {
   const settings = state.customize || loadCustomizeSettings();
   const collections = settings.collections || [];
+  const entries = collections.map(collection => ({ collection, members: collectionItems(collection) }));
   const select = $('collectionManageSelect');
   if (select) {
     const current = select.value || collections[0]?.id || '';
-    select.innerHTML = collections.length
-      ? collections.map(collection => `<option value="${escapeForAttribute(collection.id)}">${escapeHtml(collection.name)} (${collectionItems(collection).length})</option>`).join('')
+    select.innerHTML = entries.length
+      ? entries.map(({ collection, members }) => `<option value="${escapeForAttribute(collection.id)}">${escapeHtml(collection.name)} (${members.length})</option>`).join('')
       : '<option value="">No collections yet</option>';
     if (collections.some(collection => collection.id === current)) select.value = current;
   }
-  if ($('countCollections')) $('countCollections').textContent = String(visibleUserCollections().length);
+  if ($('countCollections')) $('countCollections').textContent = String(entries.filter(entry => entry.members.length).length);
   const list = $('collectionsList');
   if (list) {
-    const activeId = selectedCollectionId();
-    list.innerHTML = collections.map(collection => {
-      const count = collectionItems(collection).length;
+    list.innerHTML = entries.map(({ collection, members }) => {
+      const count = members.length;
       const homeLabel = collection.homeDisplay === 'card' ? 'Compact Home card' : collection.homeDisplay === 'shelf' ? 'Full Home shelf' : 'Hidden from Home';
-      const isActive = collection.id === activeId;
-      return `<div class="collection-summary-row ${isActive ? 'active' : ''}" data-collection-id="${escapeForAttribute(collection.id)}"><div><strong>${escapeHtml(collection.name)}</strong><p class="sub">${collection.mode === 'keyword' ? 'Keyword' : 'Manual'} &middot; ${homeLabel}</p></div><span>${count} item${count === 1 ? '' : 's'}</span><button class="ghost" type="button" data-collection-action="select">Manage</button><button class="danger" type="button" data-collection-action="delete">Delete</button></div>`;
+      const cover = members[0] ? coverUrl(members[0], { width: 240 }) : '';
+      const counts = new Map();
+      for (const item of members) { const kind = item.kind || 'Other'; counts.set(kind, (counts.get(kind) || 0) + 1); }
+      const labels = { Manual: ['game manual', 'game manuals'], 'Hardware Manual': ['hardware manual', 'hardware manuals'], 'Strategy Guide': ['strategy guide', 'strategy guides'], Magazine: ['magazine', 'magazines'] };
+      const breakdown = [...counts].map(([kind, n]) => `${n} ${labels[kind]?.[n === 1 ? 0 : 1] || (n === 1 ? 'other item' : 'other items')}`).join(' · ');
+      const samples = [...new Set(members.map(item => displayTitle(item)).filter(Boolean))].slice(0, 3).join(' · ');
+      const id = escapeForAttribute(collection.id);
+      return `<article class="collection-summary-row gv-collection-bar" data-collection-id="${id}">
+        <button class="gv-collection-bar-cover" type="button" data-open-collection="${id}" aria-label="Open ${escapeForAttribute(collection.name)} collection" ${count ? '' : 'disabled'}><span aria-hidden="true">${count ? 'No cover' : 'Empty'}</span>${cover ? `<img src="${escapeForAttribute(cover)}" alt="" loading="lazy" decoding="async" />` : ''}</button>
+        <div class="gv-collection-bar-copy">
+          <div class="gv-collection-bar-heading"><strong>${escapeHtml(collection.name)}</strong><span>${count} item${count === 1 ? '' : 's'}</span></div>
+          <p class="sub">${collection.mode === 'keyword' ? 'Keyword' : 'Manual (hand-picked)'} &middot; ${escapeHtml(homeLabel)}</p>
+          ${collection.description ? `<p class="gv-collection-bar-description">${escapeHtml(collection.description)}</p>` : ''}
+          ${breakdown ? `<p class="sub gv-collection-bar-breakdown">${escapeHtml(breakdown)}</p>` : '<p class="sub">No items yet.</p>'}
+          ${samples ? `<p class="sub gv-collection-bar-samples" title="${escapeForAttribute(samples)}">Includes: ${escapeHtml(samples)}${count > 3 ? ' …' : ''}</p>` : ''}
+          <div class="gv-collection-bar-actions"><button class="ghost" type="button" data-collection-action="select" aria-haspopup="dialog">Manage</button><button class="danger" type="button" data-collection-action="delete">Delete</button></div>
+        </div>
+      </article>`;
     }).join('') || '<p class="sub">No user-defined collections yet.</p>';
   }
+  if ($('collectionManageDialog')?.open) renderCollectionEditPanel();
+}
+function openCollectionManageDialog(id) {
+  const dialog = $('collectionManageDialog');
+  const select = $('collectionManageSelect');
+  if (!dialog || !select || !collectionById(id)) return;
+  select.value = id;
+  dialog.dataset.collectionId = id;
+  $('collectionManageStatus').textContent = '';
   renderCollectionEditPanel();
+  if (!dialog.open) dialog.showModal();
+  $('collectionEditName')?.focus({ preventScroll: true });
+}
+function closeCollectionManageDialog(navigating = false) {
+  const dialog = $('collectionManageDialog');
+  if (!dialog?.open) return;
+  if (navigating) dialog.dataset.navigating = 'true';
+  dialog.close();
 }
 function renderCollectionEditPanel() {
   const panel = $('collectionEditPanel');
@@ -11799,6 +11834,7 @@ function collectionFilterFor(collection) {
 function openUserCollection(collectionId) {
   const collection = collectionById(collectionId);
   if (!collection) return;
+  closeCollectionManageDialog(true);
   showLibraryScreen();
   state.customFilter = collectionFilterFor(collection);
   state.viewMode = 'custom';
@@ -11900,6 +11936,7 @@ function saveSelectedCollection() {
   renderCustomSideNavItems();
   updateNavActive();
   setCollectionsStatus('Collection saved.', 'success');
+  $('collectionSaveButton')?.focus({ preventScroll: true });
 }
 async function deleteCollection(id) {
   const settings = state.customize || loadCustomizeSettings();
@@ -11973,8 +12010,7 @@ async function handleCollectionListClick(e) {
   const row = btn.closest('[data-collection-id]');
   const id = row?.dataset.collectionId || '';
   if (btn.dataset.collectionAction === 'select') {
-    if ($('collectionManageSelect')) $('collectionManageSelect').value = id;
-    renderCollectionsSettings();
+    openCollectionManageDialog(id);
   } else if (btn.dataset.collectionAction === 'delete') await deleteCollection(id);
 }
 function ensureCollectionItemsDialog() {
@@ -12030,6 +12066,7 @@ function ensureCollectionItemsDialog() {
       if (!item) return;
       dialog.dataset.openingDetail = 'true';
       dialog.close();
+      closeCollectionManageDialog(true);
       showDetailScreen(item);
       return;
     }
@@ -12098,7 +12135,9 @@ function handleCollectionEditClick(e) {
   if (btn.id === 'collectionViewItemsButton') { openCollectionItemsDialog(collectionId); return; }
   if (btn.id === 'collectionAddItemButton') {
     const itemId = $('collectionItemAddSelect')?.value || '';
-    if (addItemToCollection(collectionId, itemId)) setCollectionsStatus('Item added to collection.', 'success');
+    preserveCollectionEditorDraft(() => {
+      if (addItemToCollection(collectionId, itemId)) setCollectionsStatus('Item added to collection.', 'success');
+    });
     return;
   }
   const row = btn.closest?.('[data-item-id]');
@@ -20422,6 +20461,7 @@ function updateDetailNavigationButtons(item) {
   const adjacent = adjacentDetailItems(item);
   prev.classList.toggle('hidden', !adjacent.previous);
   next.classList.toggle('hidden', !adjacent.next);
+  $('detailCollectionSeparator')?.classList.toggle('hidden', !adjacent.previous && !adjacent.next);
   if (wrap) wrap.classList.toggle('hidden', !item);
   if ($('detailCollectionMenu')) $('detailCollectionMenu').open = false;
   if ($('detailCollectionStatus')) $('detailCollectionStatus').textContent = '';
@@ -26551,7 +26591,24 @@ if ($('collectionCreateButton')) $('collectionCreateButton').addEventListener('c
 if ($('collectionModeInput')) $('collectionModeInput').addEventListener('change', () => {
   $('collectionKeywordRow')?.classList.toggle('hidden', $('collectionModeInput').value !== 'keyword');
 });
-if ($('collectionManageSelect')) $('collectionManageSelect').addEventListener('change', renderCollectionsSettings);
+if ($('collectionManageDialog')) {
+  const dialog = $('collectionManageDialog');
+  $('collectionManageClose').addEventListener('click', () => closeCollectionManageDialog());
+  dialog.addEventListener('close', () => {
+    const id = dialog.dataset.collectionId;
+    const navigating = dialog.dataset.navigating === 'true';
+    delete dialog.dataset.navigating;
+    delete dialog.dataset.collectionId;
+    $('collectionEditPanel').replaceChildren();
+    if (!navigating) {
+      const row = [...$('collectionsList').querySelectorAll('[data-collection-id]')].find(row => row.dataset.collectionId === id);
+      row?.querySelector('[data-collection-action="select"]')?.focus({ preventScroll: true });
+    }
+  });
+}
+if ($('collectionsList')) $('collectionsList').addEventListener('error', e => {
+  if (e.target.tagName === 'IMG') e.target.hidden = true;
+}, true);
 if ($('collectionEditPanel')) {
   $('collectionEditPanel').addEventListener('input', e => { if (e.target.id === 'collectionItemSearch') updateCollectionItemOptions(); });
   $('collectionEditPanel').addEventListener('change', e => { if (e.target.id === 'collectionItemAddSelect' && $('collectionAddItemButton')) $('collectionAddItemButton').disabled = !e.target.value; });

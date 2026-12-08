@@ -6,7 +6,7 @@
   <title>Guidevault</title>
   <link rel="icon" type="image/x-icon" href="/assets/favicon.ico?v=0.9.228" />
   <link rel="shortcut icon" type="image/x-icon" href="/assets/favicon.ico?v=0.9.228" />
-  <link rel="stylesheet" href="/styles.css?v=1.4.2" />
+  <link rel="stylesheet" href="/styles.css?v=1.4.2-collections" />
 <style id="gv-magazine-scan-workspace-v1">
 #detailMagazineScanHost .gv-scan-workspace{display:grid;gap:12px;min-width:0;padding:0}
 #detailMagazineScanHost .gv-scan-card{border:1px solid var(--border,rgba(139,157,205,.25));border-radius:12px;padding:16px;background:var(--panel,rgba(128,145,190,.055));min-width:0}
@@ -301,12 +301,13 @@ body.colorscape-active #detailMagazineScanHost .gv-verify-evidence{background:rg
               <div id="detailSub" class="sub"></div>
             </div>
             <div id="detailNavControls" class="detail-nav-controls" aria-label="Sequential item navigation">
-              <button id="detailPrevBtn" class="ghost detail-nav-button hidden" type="button">Previous</button>
-              <button id="detailNextBtn" class="ghost detail-nav-button hidden" type="button">Next</button>
               <details id="detailCollectionMenu" class="gv-detail-collection-menu">
                 <summary class="ghost detail-nav-button">Add to Collection &#x25BE;</summary>
                 <div id="detailCollectionOptions" class="gv-detail-collection-options"></div>
               </details>
+              <span id="detailCollectionSeparator" class="gv-detail-nav-separator hidden" aria-hidden="true"></span>
+              <button id="detailPrevBtn" class="ghost detail-nav-button hidden" type="button">Previous</button>
+              <button id="detailNextBtn" class="ghost detail-nav-button hidden" type="button">Next</button>
               <span id="detailCollectionStatus" class="gv-detail-collection-status" role="status" aria-live="polite"></span>
             </div>
           </div>
@@ -871,13 +872,22 @@ body.colorscape-active #detailMagazineScanHost .gv-verify-evidence{background:rg
                     </div>
                     <div class="settings-actions inline-actions"><button id="collectionCreateButton" class="primary" type="button">&#xFF0B; Create Collection</button></div>
                   </section>
-                  <section class="collection-builder-card"><h3>Your Collections</h3><div id="collectionsList" class="collections-list"></div></section>
                 </div>
-                <section class="collection-builder-card collection-manager-card">
-                  <h3>Manage Collection</h3>
-                  <label>Selected Collection<select id="collectionManageSelect" aria-label="Selected collection"></select></label>
-                  <div id="collectionEditPanel" class="collection-edit-panel"></div>
+                <section class="collection-builder-card gv-collections-list-card">
+                  <h3>Your Collections</h3>
+                  <div id="collectionsList" class="collections-list"></div>
                 </section>
+                <dialog id="collectionManageDialog" class="gv-collection-manage-dialog" aria-labelledby="collectionManageTitle">
+                  <div class="gv-collection-modal-header">
+                    <h2 id="collectionManageTitle">Manage Collection</h2>
+                    <button id="collectionManageClose" class="ghost" type="button" aria-label="Close collection settings">Close</button>
+                  </div>
+                  <div class="gv-collection-modal-body">
+                    <select id="collectionManageSelect" aria-label="Selected collection" hidden></select>
+                    <div id="collectionEditPanel" class="collection-edit-panel"></div>
+                    <p id="collectionManageStatus" class="sub account-status" role="status" aria-live="polite"></p>
+                  </div>
+                </dialog>
               </div>
               <p id="collectionsStatus" class="sub account-status" aria-live="polite"></p>
             </article>
@@ -3810,7 +3820,7 @@ body.colorscape-active #detailMagazineScanHost .gv-verify-evidence{background:rg
   </dialog>
 
 
-  <script src="/app.js?v=1.4.2"></script>
+  <script src="/app.js?v=1.4.2-collections"></script>
 </body>
 </html>
 
