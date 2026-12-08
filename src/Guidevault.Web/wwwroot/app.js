@@ -24669,12 +24669,94 @@ async function performReaderCoverBoundaryTransition(nextIndex, fromSpread, toSpr
     const hingeClosed = backCover ? closedRect.left+closedRect.width : closedRect.left;
     const hingeOpen = backCover ? turned.rect.left : turned.rect.left+turned.rect.width;
     const stationaryLeaf = makeLeaf(stationary, 'reader-cover-boundary-stationary');
-    const sheet = document.createElement('div');
+    // Rasterize each face once. A folded adaptive scan uses only its own half;
+    // the other half remains on the stationary leaf. No live image is mutated.
+    const faceTexture = async data => {
+      const image = await readerLoadImageForTexture(data.url);
+      const fraction = data.half ? .5 : 1;
+      const sourceWidth = image.naturalWidth * fraction;
+      const sourceX = data.half === 'right' ? sourceWidth : 0;
+      const scale = Math.min(1, 1800 / Math.max(sourceWidth, image.naturalHeight));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(sourceWidth * scale));
+      canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new Error('Cover texture canvas unavailable');
+      ctx.drawImage(image, sourceX, 0, sourceWidth, image.naturalHeight,
+        0, 0, canvas.width, canvas.height);
+      return canvas;
+    };
+    const [frontTexture, reverseTexture] = await Promise.all([faceTexture(closed), faceTexture(turned)]);
+    if (!current()) return;
+    const sheet = document.createElement('canvas');
     sheet.className = 'reader-cover-boundary-sheet';
-    sheet.style.transformOrigin = backCover ? 'right center' : 'left center';
-    const front = makeLeaf(closed, 'reader-cover-boundary-front');
-    const reverse = makeLeaf(turned, 'reader-cover-boundary-reverse');
-    sheet.append(front,reverse);
+    // Small overscan allows the lifted paper to extend past the flat book.
+    // Limit backing resolution to keep cover turns responsive on modest GPUs.
+    const pad = Math.ceil(Math.max(book.clientWidth, book.clientHeight) * .18);
+    const canvasW = book.clientWidth + 2 * pad, canvasH = book.clientHeight + 2 * pad;
+    const dpr = Math.min(1.5, window.devicePixelRatio || 1, 2200 / Math.max(canvasW, canvasH));
+    sheet.width = Math.max(1, Math.round(canvasW * dpr));
+    sheet.height = Math.max(1, Math.round(canvasH * dpr));
+    Object.assign(sheet.style, {left:`${-pad}px`,top:`${-pad}px`,width:`${canvasW}px`,height:`${canvasH}px`});
+    const paper = sheet.getContext('2d');
+    if (!paper) throw new Error('Flexible cover canvas unavailable');
+    paper.imageSmoothingEnabled = true;
+    // Integrate an arc along the physical paper, rather than rotating a rigid
+    // rectangle. The free edge leads and the spine follows; both flatten at
+    // the endpoints. Depth-order the strips where the paper overlaps itself.
+    const drawPaper = (p, hinge, top, width, height) => {
+      paper.setTransform(sheet.width / canvasW, 0, 0, sheet.height / canvasH, 0, 0);
+      paper.clearRect(0, 0, canvasW, canvasH);
+      const direction = backCover ? -1 : 1;
+      const centreY = top + height / 2 + pad;
+      const baseX = hinge + pad;
+      if (p === 0 || p === 1) {
+        const side = p === 0 ? direction : -direction;
+        paper.drawImage(p === 0 ? frontTexture : reverseTexture,
+          baseX + (side < 0 ? -width : 0), top + pad, width, height);
+        return;
+      }
+      const count = 64;
+      const bend = .98 * Math.sin(Math.PI * p);
+      const focal = Math.max(1600, width * 4.8);
+      let x = 0, z = 0;
+      const points = [{x:baseX, z:0, height}];
+      const strips = [];
+      for (let i = 0; i < count; i++) {
+        const u = (i + .5) / count;
+        const angle = Math.PI * p + bend * (2 * u - 1);
+        // Small negative tangents near either endpoint can put the paper below
+        // the resting plane. Keep the model on or above that plane.
+        const theta = Math.max(0, Math.min(Math.PI, angle));
+        x += width / count * Math.cos(theta);
+        z += width / count * Math.sin(theta);
+        const perspective = focal / (focal - z);
+        const next = {x:baseX + direction * x * perspective, z, height:height * perspective};
+        const prev = points[i];
+        points.push(next);
+        strips.push({i, prev, next, theta, depth:(prev.z + next.z) / 2});
+      }
+      strips.sort((a,b) => a.depth-b.depth);
+      for (const {i,prev,next,theta} of strips) {
+        const front = Math.cos(theta) >= 0;
+        const texture = front ? frontTexture : reverseTexture;
+        const forward = front ? !backCover : backCover;
+        const u = (forward ? i : count - i - 1) / count;
+        const left = Math.min(prev.x,next.x), right = Math.max(prev.x,next.x);
+        const span = right-left;
+        if (span < .025) continue;
+        const h = (prev.height + next.height)/2;
+        // Use a small overlap to avoid sub-pixel seams between adjacent strips.
+        // The projected arc supplies continuously changing width and shading.
+        const overlap = Math.min(.65, span * .45);
+        const y = centreY-h/2;
+        paper.drawImage(texture, u*texture.width, 0, texture.width/count, texture.height,
+          left-overlap/2, y, span+overlap, h);
+        const shade = Math.sin(Math.PI*p) * (.06 + .22 * Math.sin(theta));
+        paper.fillStyle = `rgba(0,0,0,${shade})`;
+        paper.fillRect(left-overlap/2, y, span+overlap, h);
+      }
+    };
     const stationaryStack = makeStack(), turnedStack = makeStack();
     const scene = document.createElement('div');
     scene.className = 'reader-cover-boundary-motion';
@@ -24685,17 +24767,14 @@ async function performReaderCoverBoundaryTransition(nextIndex, fromSpread, toSpr
 
     const draw = progress => {
       const p = clamp(progress);
-      // Translation and rotation overlap; there is no separate slide or landing.
-      // Ease once in the animation clock, not again at the halfway handoff.
+      // Translate the spine while the flexible sheet curls. Both directions
+      // traverse the same continuous paper geometry without a separate landing.
       const hinge = mix(hingeClosed,hingeOpen,p);
       const width = mix(closedRect.width,turned.rect.width,p);
       const height = mix(closedRect.height,turned.rect.height,p);
       const top = mix(closedRect.top,turned.rect.top,p);
-      const x = backCover ? hinge-width : hinge;
-      sheet.style.width = `${width}px`;
-      sheet.style.height = `${height}px`;
-      sheet.style.transform = `translate3d(${x}px,${top}px,0) perspective(2400px) rotateY(${(backCover?180:-180)*p}deg)`;
-      sheet.style.setProperty('--gv-boundary-turn-shade',String(Math.sin(Math.PI*p)*.24));
+      drawPaper(p,hinge,top,width,height);
+      sheet.dataset.progress = String(p);
       const stillRect = rectMix(closedRect,stationary.rect,p);
       put(stationaryLeaf,stillRect);
       // The opaque turning cover physically masks the next page. Only blend in
@@ -24720,16 +24799,18 @@ async function performReaderCoverBoundaryTransition(nextIndex, fromSpread, toSpr
     await waitForReaderPaint();
     if (!current()) return;
     const duration = 1000;
-    await new Promise(resolve => {
+    await new Promise((resolve, reject) => {
       let start = null;
       const frame = now => {
         if (!current()) { resolve(); return; }
-        if (start === null) start = now;
-        const raw = clamp((now-start)/duration);
-        const eased = smooth(raw);
-        draw(opening ? eased : 1-eased);
-        if (raw < 1) guidevaultScheduleTurnFrame(frame);
-        else resolve();
+        try {
+          if (start === null) start = now;
+          const raw = clamp((now-start)/duration);
+          const eased = smooth(raw);
+          draw(opening ? eased : 1-eased);
+          if (raw < 1) guidevaultScheduleTurnFrame(frame);
+          else resolve();
+        } catch (err) { reject(err); }
       };
       guidevaultScheduleTurnFrame(frame);
     });
@@ -24768,7 +24849,7 @@ async function performReaderPageTurnExperimental(nextIndex, dir) {
   const isFinalPageTurn = !adaptiveMode && !fromSpread?.isSingle && !!toSpread?.isEndPage && dir === 'next' && state.reader.displayMode !== 1;
   const isFinalPageReopen = !adaptiveMode && !!fromSpread?.isEndPage &&
     !toSpread?.isSingle && dir === 'prev' && state.reader.displayMode !== 1;
-  // Cover leaves have a dedicated reversible 3D hinge, including the back cover
+  // Cover leaves have a dedicated reversible flexible paper curl, including the back cover
   // reopening (previously an immediate stable swap). No WebGL dependency here.
   if ((isCoverOpenTurn && !toSpread?.isSingle) || isCoverCloseTurn ||
       isAdaptiveCoverOpenTurn || isAdaptiveCoverCloseTurn || isFinalPageTurn || isFinalPageReopen) {
