@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Text.Json;
 
 const string platform = "Super Nintendo Entertainment System";
@@ -82,6 +83,58 @@ try
     Require(GuidevaultLaunchBoxBoxFronts.Resolve(root, games[1])?.EndsWith("Chavez II-01.jpg") == true, "Exact primary artwork not found");
     Require(GuidevaultLaunchBoxBoxFronts.Resolve(root, duplicate[0], true) is null, "Wrong-region artwork was substituted");
     Require(GuidevaultLaunchBoxBoxFronts.Resolve(root, duplicate[1], true)?.EndsWith("Same Title-01.jpg") == true, "Correct-region artwork not found");
+    var libraryPath = Path.Combine(root, "Scan Library");
+    var loosePath = Path.Combine(libraryPath, "Nintendo Entertainment System");
+    Directory.CreateDirectory(loosePath);
+    string Export(string fileName, string publisher) => JsonSerializer.Serialize(new
+    {
+        schema = "guidevault.item-metadata.v1",
+        item = new
+        {
+            suggestedFileName = fileName,
+            metadata = new { title = "Cataloged Manual", kind = "Manual", system = "Nintendo Entertainment System", category = "Nintendo Entertainment System", publisher, region = "North America", gameReleaseYear = "1976" }
+        }
+    });
+    void WriteEntry(string fileName, string entryName, string contents, ZipArchiveMode mode = ZipArchiveMode.Create)
+    {
+        using var zip = ZipFile.Open(fileName, mode);
+        using var writer = new StreamWriter(zip.CreateEntry(entryName).Open());
+        writer.Write(contents);
+    }
+
+    var looseJson = Path.Combine(loosePath, "guidevault-manual-metadata.json");
+    var looseDocument = Path.Combine(loosePath, "Hockey & Tennis.cbz");
+    File.WriteAllText(looseJson, Export(Path.GetFileName(looseDocument), "Loose export"));
+    WriteEntry(Path.Combine(loosePath, "Unrelated.cbz"), "ComicInfo.xml", "<ComicInfo><Publisher>Legacy only</Publisher></ComicInfo>");
+    var embeddedDocument = Path.Combine(libraryPath, "Embedded.cbz");
+    WriteEntry(embeddedDocument, "guidevault-manual-metadata.json", Export("Embedded.cbz", "Embedded export"));
+    var pdfDocument = Path.Combine(libraryPath, "PDF Manual.pdf");
+    File.WriteAllText(pdfDocument, "%PDF-1.4");
+    var pdfPackage = Path.Combine(libraryPath, "PDF Manual.guidevault-metadata.zip");
+    WriteEntry(pdfPackage, "PDF Manual.pdf", "%PDF-1.4");
+    WriteEntry(pdfPackage, "guidevault-manual-metadata.json", Export("PDF Manual.pdf", "PDF export"), ZipArchiveMode.Update);
+
+    var cache = new LibraryCache(
+        [new LibraryDefinition("Game Manuals", "Manuals", [libraryPath], DateTimeOffset.MinValue)],
+        new MetadataStore(Path.Combine(root, "scan-metadata.json")),
+        new FileIdentityStore(Path.Combine(root, "scan-identities.json")),
+        Path.Combine(root, "scan-index.json"),
+        new TaskMonitor());
+    var scanned = await cache.GetItemsAsync();
+    Require(scanned.Count == 3 && scanned.All(item => item.Path != looseDocument), "Loose JSON created a ghost item");
+    Require(scanned.Single(item => item.Path == embeddedDocument).Publisher == "Embedded export", "Normal scan skipped embedded JSON");
+    Require(scanned.Single(item => item.Path == pdfDocument).Publisher == "PDF export", "Normal scan skipped a matching PDF metadata package");
+    Require(scanned.Single(item => item.FileName == "Unrelated.cbz").Publisher != "Legacy only", "Fast scan opened legacy ComicInfo metadata");
+
+    WriteEntry(looseDocument, "page.png", "Fixture");
+    var withManual = await cache.RescanAsync("test-scan");
+    var imported = withManual.Single(item => item.Path == looseDocument);
+    Require(imported.Publisher == "Loose export" && imported.Region == "North America" && imported.Year == "1976", "Matching loose JSON did not populate manual details");
+    await cache.RescanAsync("test-scan");
+    Require(cache.LastScanStats.Reused == 4, "Unchanged items were reopened");
+    File.WriteAllText(looseJson, Export(Path.GetFileName(looseDocument), "Updated companion export"));
+    var updated = (await cache.RescanAsync("test-scan")).Single(item => item.Id == imported.Id);
+    Require(updated.Publisher == "Updated companion export" && cache.LastScanStats.Reused == 3, "Changing loose JSON did not refresh just its document");
 }
 finally { Directory.Delete(root, true); }
 Console.WriteLine("GuideVault identity smoke tests passed.");

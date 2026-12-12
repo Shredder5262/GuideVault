@@ -6,11 +6,15 @@ Guidevault 0.9.27 splits library work into two paths so large libraries become u
 
 Fast Rescan is the default scan path. It discovers supported files, compares each file against the persisted index using path, size, and modified time, and reuses unchanged items without reopening their archives.
 
-For new or changed CBZ files, Fast Rescan now infers basic metadata from the file and folder path first. It intentionally defers ComicInfo.xml parsing because opening every archive can be slow on large local collections and very slow on network-mounted libraries.
+For new or changed CBZ and CBR files, Fast Rescan imports embedded GuideVault JSON and uses the file and folder path for fallback values. Unchanged entries normally reuse cached metadata. Use **Metadata Check** to re-read embedded JSON for archives already indexed by an older version.
+
+A loose GuideVault JSON export can be placed in the same directory as the document. The document filename, including its extension, must match the export's `item.suggestedFileName`. A PDF can also use GuideVault's `<title>.guidevault-metadata.zip` export alongside the matching PDF. JSON files and PDF metadata ZIPs supply details for the document and do not create separate library items.
+
+Fast Rescan leaves deeper `ComicInfo.xml` parsing to the legacy import action.
 
 ## Enrich Metadata
 
-The Enrich Metadata action is the slower, optional pass. It opens CBZ archives at low concurrency and imports ComicInfo.xml metadata after the library is already indexed and usable.
+**Metadata Check** re-reads GuideVault JSON. The separate legacy ComicInfo import opens CBZ archives at low concurrency and uses `ComicInfo.xml` as a fallback.
 
 Use this after a first scan when you want deeper metadata such as publication fields, tags, issue details, guide details, or richer platform information from ComicInfo.xml.
 

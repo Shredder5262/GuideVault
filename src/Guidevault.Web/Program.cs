@@ -2346,7 +2346,7 @@ app.MapPost("/api/library/rescan", () =>
         {
             taskMonitor.Update(task.Id, "Starting library scan...", 2);
             var items = await cache.RescanAsync(task.Id);
-            taskMonitor.Complete(task.Id, $"Scan complete: {items.Count} item(s) indexed.", 100);
+            taskMonitor.Complete(task.Id, $"Scan complete: {items.Count} item(s) indexed. Imported metadata for {cache.LastScanStats.MetadataEnriched} item(s).", 100);
         }
         catch (Exception ex)
         {
@@ -14899,7 +14899,8 @@ public sealed record LibraryItem(
     string LaunchBoxMatchSource = "",
     string LaunchBoxMatchedAt = "",
     Dictionary<string, MetadataFieldLock>? MetadataLocks = null,
-    string[]? MentionedGames = null);
+    string[]? MentionedGames = null,
+    string? CompanionMetadataVersion = null);
 
 public sealed record MetadataFieldLock(
     bool Locked = true,
@@ -16661,7 +16662,7 @@ public sealed class LibraryCache
         try
         {
             if (!string.Equals(Path.GetFullPath(item.Path), Path.GetFullPath(info.FullName), StringComparison.OrdinalIgnoreCase)) return false;
-            return CachedItemLooksLikeSamePhysicalFile(item, info);
+            return item.SizeBytes == info.Length && item.Modified.UtcDateTime == info.LastWriteTimeUtc;
         }
         catch
         {
@@ -16792,6 +16793,7 @@ public sealed class LibraryCache
             .ToList();
 
         var candidates = new List<(LibraryDefinition Library, string Root, string File)>();
+        var companionPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var discoveredRoots = 0;
         if (targetedItemRefresh)
         {
@@ -16814,8 +16816,15 @@ public sealed class LibraryCache
                 .FirstOrDefault();
             if (owner is not null
                 && File.Exists(fullTargetPath)
-                && ArchiveReader.SupportedExtensions.Contains(Path.GetExtension(fullTargetPath).ToLowerInvariant()))
+                && ArchiveReader.SupportedExtensions.Contains(Path.GetExtension(fullTargetPath)))
+            {
                 candidates.Add((owner.Library, owner.Folder, fullTargetPath));
+                foreach (var file in Directory.EnumerateFiles(Path.GetDirectoryName(fullTargetPath)!, "guidevault*.json",
+                    new EnumerationOptions { MatchCasing = MatchCasing.CaseInsensitive, IgnoreInaccessible = true }))
+                    if (ArchiveReader.IsMetadataCompanion(file)) companionPaths.Add(file);
+                var pdfPackage = ArchiveReader.GuidevaultPackagePath(fullTargetPath, ".zip");
+                if (File.Exists(pdfPackage)) companionPaths.Add(pdfPackage);
+            }
         }
         else
         {
@@ -16837,11 +16846,15 @@ public sealed class LibraryCache
                 // filesystem for every candidate and is especially expensive on network
                 // shares, so sort only after FileInfo metadata is already collected.
                 var files = SafeEnumerateFiles(root.Folder)
-                    .Where(f => !f.Replace('\\', '/').Contains("/.guidevault_deleted/", StringComparison.OrdinalIgnoreCase))
-                    .Where(f => ArchiveReader.SupportedExtensions.Contains(Path.GetExtension(f).ToLowerInvariant()));
+                    .Where(f => !f.Replace('\\', '/').Contains("/.guidevault_deleted/", StringComparison.OrdinalIgnoreCase));
 
                 foreach (var file in files)
-                    candidates.Add((root.Library, root.Folder, file));
+                {
+                    if (ArchiveReader.SupportedExtensions.Contains(Path.GetExtension(file)))
+                        candidates.Add((root.Library, root.Folder, file));
+                    else if (ArchiveReader.IsMetadataCompanion(file))
+                        companionPaths.Add(file);
+                }
 
                 if (!string.IsNullOrWhiteSpace(taskId))
                     _taskMonitor.Update(taskId, $"Discovered {candidates.Count - before} supported file(s) in {root.Library.Name}.", Math.Min(4, 2 + discoveredRoots));
@@ -16861,6 +16874,26 @@ public sealed class LibraryCache
                 .ThenBy(c => c.Library.Name, StringComparer.OrdinalIgnoreCase)
                 .First())
             .ToList();
+
+        var looseMetadata = new Dictionary<string, (ItemMetadataUpdate Update, string Version)>(StringComparer.OrdinalIgnoreCase);
+        var pdfMetadataPaths = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var ambiguousMetadataTargets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var path in companionPaths)
+        {
+            if (path.EndsWith(".guidevault-metadata.zip", StringComparison.OrdinalIgnoreCase))
+            {
+                pdfMetadataPaths[path] = path;
+                continue;
+            }
+
+            var companion = await ArchiveReader.ReadMetadataCompanionAsync(path);
+            if (companion is not { } export || ambiguousMetadataTargets.Contains(export.DocumentPath)) continue;
+            if (!looseMetadata.TryAdd(export.DocumentPath, (export.Update, export.Version)))
+            {
+                looseMetadata.Remove(export.DocumentPath);
+                ambiguousMetadataTargets.Add(export.DocumentPath);
+            }
+        }
 
         var removalActivity = activity.Equals("removal", StringComparison.OrdinalIgnoreCase);
         var cleanupActivity = activity.Equals("cleanup", StringComparison.OrdinalIgnoreCase);
@@ -16905,17 +16938,15 @@ public sealed class LibraryCache
         var metadataDeferred = 0;
         var metadataEnriched = 0;
         var total = Math.Max(1, candidates.Count);
-        // Normal scans should behave like a fast indexer and avoid opening every
-        // archive. Metadata enrichment is explicit, slower, and intentionally lower
-        // concurrency so it does not make the app feel stuck.
+        // Reuse unchanged archives. Read metadata only when a normal scan is
+        // already rebuilding an entry, or when an explicit metadata check asks for it.
         var parallelism = metadataActivity
             ? Math.Max(1, Math.Min(Environment.ProcessorCount, legacyComicInfoActivity ? 2 : 3))
             : cleanupActivity
                 ? Math.Max(1, Math.Min(Environment.ProcessorCount, 2))
                 // Normal scans mostly perform directory/FileInfo checks. On Docker
                 // bind mounts and network shares, high concurrency can make this
-                // crawl by hammering the host filesystem. Keep it modest and leave
-                // archive metadata reads to explicit metadata enrichment.
+                // crawl by hammering the host filesystem. Keep it modest.
                 : Math.Max(1, Math.Min(Environment.ProcessorCount, 2));
 
         await Parallel.ForEachAsync(candidates, new ParallelOptions { MaxDegreeOfParallelism = parallelism }, async (candidate, cancellationToken) =>
@@ -16946,7 +16977,14 @@ public sealed class LibraryCache
 
                 if (cached is null) previousItems.TryGetValue(id, out cached);
                 var hasMatchingCache = cached is not null && CachedItemMatchesFile(cached, info);
-                var hasMovedMatchingCache = !hasMatchingCache && cached is not null && CachedItemLooksLikeSamePhysicalFile(cached, info);
+                var hasMovedMatchingCache = !hasMatchingCache && cached is not null
+                    && !PathsEqual(cached.Path, info.FullName) && CachedItemLooksLikeSamePhysicalFile(cached, info);
+                looseMetadata.TryGetValue(info.FullName, out var companionMetadata);
+                string? pdfMetadataPath = null;
+                if (format == "PDF")
+                    pdfMetadataPaths.TryGetValue(ArchiveReader.GuidevaultPackagePath(info.FullName, ".zip"), out pdfMetadataPath);
+                var companionVersion = pdfMetadataPath is null ? companionMetadata.Version
+                    : $"{companionMetadata.Version}|{ArchiveReader.GetArchiveVersionStamp(pdfMetadataPath)}";
                 if (cached is not null && !hasMatchingCache && PathsEqual(cached.Path, info.FullName))
                     ArchiveReader.ClearCacheForPath(info.FullName);
                 if ((hasMatchingCache || hasMovedMatchingCache) && cached is not null)
@@ -16954,11 +16992,14 @@ public sealed class LibraryCache
                     if (hasMovedMatchingCache) _identityStore.RememberRename(cached.Path, info.FullName, cached.Id);
                     var refreshed = RefreshCachedItemForLibrary(cached, info, relativePath, candidate.Library);
                     var needsValidation = cleanupActivity && ShouldDeepValidateCachedItem(refreshed, candidate.Library.Type);
-                    var needsMetadataEnrichment = targetedItemRefresh || (metadataActivity && ShouldEnrichMetadata(refreshed, legacyComicInfoActivity));
+                    var needsMetadataEnrichment = targetedItemRefresh
+                        || (guidevaultJsonMetadataActivity && pdfMetadataPath is not null)
+                        || (metadataActivity && ShouldEnrichMetadata(refreshed, legacyComicInfoActivity));
                     // Platform detection improvements need a chance to repair already-cached
                     // Unsorted items even when the underlying CBZ/CBR file has not changed.
                     var needsPathInferenceRefresh = !metadataActivity && !cleanupActivity && ShouldRefreshPathInference(refreshed, candidate.Library.Type);
-                    if (!needsValidation && !needsMetadataEnrichment && !needsPathInferenceRefresh)
+                    var companionChanged = !string.Equals(cached.CompanionMetadataVersion, companionVersion, StringComparison.Ordinal);
+                    if (!needsValidation && !needsMetadataEnrichment && !needsPathInferenceRefresh && !companionChanged)
                     {
                         Interlocked.Increment(ref reused);
                         bag.Add(_metadataStore.ApplyOverride(refreshed));
@@ -16968,33 +17009,23 @@ public sealed class LibraryCache
 
                 Interlocked.Increment(ref parsed);
                 var inferred = MetadataInferer.FromFile(info, relativePath, candidate.Library.Type);
-                ItemMetadataUpdate? guidevaultMetadata = null;
-                // Fast library scans should not open archive payloads. On Windows-hosted
-                // Docker bind mounts, opening even a handful of large CBZ/CBR files can
-                // stall the whole scan. Guidevault JSON still takes precedence during
-                // explicit metadata enrichment and for metadata written through the app,
-                // because the saved override/cache is already updated immediately.
-                var canReadGuidevaultMetadata = metadataActivity
-                    && format != "PDF"
-                    && (ext.Equals(".cbz", StringComparison.OrdinalIgnoreCase)
-                        || ext.Equals(".cbr", StringComparison.OrdinalIgnoreCase));
+                ItemMetadataUpdate? guidevaultMetadata = companionMetadata.Update;
+                // Embedded or packaged JSON takes precedence over a loose copy.
+                var canReadGuidevaultMetadata = format is "CBZ" or "CBR" || pdfMetadataPath is not null;
                 if (canReadGuidevaultMetadata)
                 {
                     try
                     {
-                        guidevaultMetadata = await Task.Run(() => ArchiveReader.GetGuidevaultMetadataAsync(candidate.File), cancellationToken)
-                            .WaitAsync(TimeSpan.FromMilliseconds(1000), cancellationToken);
-                        if (guidevaultMetadata is not null) Interlocked.Increment(ref metadataEnriched);
+                        var embedded = await Task.Run(() => ArchiveReader.GetGuidevaultMetadataAsync(candidate.File, pdfMetadataPath), cancellationToken)
+                            .WaitAsync(TimeSpan.FromSeconds(2), cancellationToken);
+                        guidevaultMetadata = embedded ?? guidevaultMetadata;
                     }
-                    catch
+                    catch (TimeoutException)
                     {
-                        guidevaultMetadata = null;
+                        Interlocked.Increment(ref metadataDeferred);
                     }
                 }
-                else if (!metadataActivity && format != "PDF" && ext.Equals(".cbz", StringComparison.OrdinalIgnoreCase) && !hasMatchingCache)
-                {
-                    Interlocked.Increment(ref metadataDeferred);
-                }
+                if (guidevaultMetadata is not null) Interlocked.Increment(ref metadataEnriched);
                 // Keep normal scans responsive. ComicInfo parsing is the slow path on
                 // network shares and malformed archives, so the normal rescan defers it.
                 // Use the Metadata Enrichment action when deeper ComicInfo import is wanted.
@@ -17125,7 +17156,8 @@ public sealed class LibraryCache
                     CharactersCovered: merged.CharactersCovered ?? [],
                     LocationsCovered: merged.LocationsCovered ?? [],
                     MetadataSource: merged.MetadataSource,
-                    MetadataStatus: MetadataStatusHelper.Unreviewed);
+                    MetadataStatus: MetadataStatusHelper.Unreviewed,
+                    CompanionMetadataVersion: companionVersion);
                 if (guidevaultMetadata is not null)
                 {
                     item = MetadataStore.ApplyUpdateSnapshot(item, guidevaultMetadata with
@@ -17200,7 +17232,7 @@ public sealed class LibraryCache
                 ? legacyComicInfoActivity
                     ? $"Legacy ComicInfo import checked {candidates.Count} file(s), enriched {metadataEnriched}, reused {reused}."
                     : $"Fast metadata enrichment checked {candidates.Count} file(s), enriched {metadataEnriched}, reused {reused}."
-                : $"Fast index checked {candidates.Count} file(s), reused {reused}, indexed {parsed}, deferred {metadataDeferred} archive metadata import(s)."
+                : $"Fast index checked {candidates.Count} file(s), reused {reused}, indexed {parsed}, imported metadata for {metadataEnriched}, deferred {metadataDeferred} archive metadata import(s)."
         );
 
         return result;
@@ -19399,7 +19431,8 @@ public static class ArchiveReader
     [
         "guidevault-guide-metadata.json",
         "guidevault-manual-metadata.json",
-        "guidevault-magazine-metadata.json"
+        "guidevault-magazine-metadata.json",
+        "guidevault.json"
     ];
 
     public static string GetGuidevaultMetadataEntryName(string kind)
@@ -19409,45 +19442,83 @@ public static class ArchiveReader
         return "guidevault-guide-metadata.json";
     }
 
-    public static async Task<ItemMetadataUpdate?> GetGuidevaultMetadataAsync(string archivePath)
+    public static bool IsMetadataCompanion(string path)
+        => path.EndsWith(".guidevault-metadata.zip", StringComparison.OrdinalIgnoreCase)
+            || GuidevaultMetadataEntryNames.Contains(Path.GetFileName(path), StringComparer.OrdinalIgnoreCase);
+
+    public static async Task<(string DocumentPath, ItemMetadataUpdate Update, string Version)?> ReadMetadataCompanionAsync(string path)
+    {
+        try
+        {
+            var info = new FileInfo(path);
+            if (info.Length > 1024 * 1024) return null;
+            using var document = JsonDocument.Parse(await File.ReadAllTextAsync(path));
+            var root = document.RootElement;
+            if (!TryGetJsonProperty(root, "schema", out var schema) || schema.ValueKind != JsonValueKind.String
+                || schema.GetString() != "guidevault.item-metadata.v1"
+                || !TryGetJsonProperty(root, "item", out var item)
+                || !TryGetJsonProperty(item, "suggestedFileName", out var name) || name.ValueKind != JsonValueKind.String)
+                return null;
+
+            var fileName = name.GetString();
+            // Resolve only a sibling document, even when importing a JSON export
+            // made on a different OS. Never trust a directory from the export.
+            if (string.IsNullOrWhiteSpace(fileName) || fileName.IndexOfAny(['/', '\\', ':']) >= 0
+                || !SupportedExtensions.Contains(Path.GetExtension(fileName))) return null;
+            var update = ReadNativeMetadata(root);
+            return update is null ? null : (Path.Combine(info.DirectoryName!, fileName), update,
+                $"{info.Name}:{info.Length}:{info.LastWriteTimeUtc.Ticks}");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return null;
+        }
+    }
+
+    public static async Task<ItemMetadataUpdate?> GetGuidevaultMetadataAsync(string archivePath, string? pdfMetadataPath = null)
     {
         try
         {
             if (string.IsNullOrWhiteSpace(archivePath) || !File.Exists(archivePath)) return null;
-            if (Path.GetExtension(archivePath).Equals(".pdf", StringComparison.OrdinalIgnoreCase)) return null;
+            var isPdf = Path.GetExtension(archivePath).Equals(".pdf", StringComparison.OrdinalIgnoreCase);
+            if (isPdf && pdfMetadataPath is null) return null;
 
-            var json = await ReadFirstTextEntryAsync(archivePath, GuidevaultMetadataEntryNames);
+            var json = await ReadFirstTextEntryAsync(isPdf ? pdfMetadataPath! : archivePath, GuidevaultMetadataEntryNames,
+                isPdf ? Path.GetFileName(archivePath) : null);
             if (string.IsNullOrWhiteSpace(json)) return null;
-
             using var document = JsonDocument.Parse(json);
-            var root = document.RootElement;
-            var metadataElement = root;
-            int? itemPageCount = null;
-
-            if (TryGetJsonProperty(root, "item", out var itemElement))
-            {
-                if (TryGetJsonProperty(itemElement, "pageCount", out var pageCountElement))
-                    itemPageCount = ReadInt(pageCountElement);
-                if (TryGetJsonProperty(itemElement, "metadata", out var nestedMetadata))
-                    metadataElement = nestedMetadata;
-            }
-            else if (TryGetJsonProperty(root, "metadata", out var directMetadata))
-            {
-                metadataElement = directMetadata;
-            }
-
-            var update = ItemMetadataJsonReader.Read(metadataElement);
-            var metadataPageCount = itemPageCount ?? update.PageCount;
-            return update with
-            {
-                PageCount = metadataPageCount,
-                MetadataSource = string.IsNullOrWhiteSpace(update.MetadataSource) ? "Guidevault JSON" : update.MetadataSource
-            };
+            return ReadNativeMetadata(document.RootElement);
         }
         catch
         {
             return null;
         }
+    }
+
+    private static ItemMetadataUpdate? ReadNativeMetadata(JsonElement root)
+    {
+        var metadataElement = root;
+        int? itemPageCount = null;
+        if (TryGetJsonProperty(root, "item", out var itemElement))
+        {
+            if (TryGetJsonProperty(itemElement, "pageCount", out var pageCountElement))
+                itemPageCount = ReadInt(pageCountElement);
+            if (TryGetJsonProperty(itemElement, "metadata", out var nestedMetadata))
+                metadataElement = nestedMetadata;
+        }
+        else if (TryGetJsonProperty(root, "metadata", out var directMetadata))
+        {
+            metadataElement = directMetadata;
+        }
+
+        if (metadataElement.ValueKind != JsonValueKind.Object) return null;
+        var update = ItemMetadataJsonReader.Read(metadataElement);
+        if (update == new ItemMetadataUpdate() && itemPageCount is null) return null;
+        return update with
+        {
+            PageCount = itemPageCount > 0 ? itemPageCount : update.PageCount,
+            MetadataSource = string.IsNullOrWhiteSpace(update.MetadataSource) ? "Guidevault JSON" : update.MetadataSource
+        };
     }
 
     public static async Task<ArchiveMetadataWriteResult> WriteGuidevaultMetadataAsync(string archivePath, string kind, string json)
@@ -19984,17 +20055,19 @@ public static class ArchiveReader
         return $"{display:0.#} {units[unit]}";
     }
 
-    private static async Task<string?> ReadFirstTextEntryAsync(string archivePath, string[] entryNames)
+    private static async Task<string?> ReadFirstTextEntryAsync(string archivePath, string[] entryNames, string? requiredPdf = null)
     {
-        if (Path.GetExtension(archivePath).Equals(".cbz", StringComparison.OrdinalIgnoreCase))
+        if (requiredPdf is not null || Path.GetExtension(archivePath).Equals(".cbz", StringComparison.OrdinalIgnoreCase))
         {
             try
             {
                 using var zip = ZipFile.OpenRead(archivePath);
+                if (requiredPdf is not null && !zip.Entries.Any(entry => string.Equals(entry.FullName, requiredPdf, StringComparison.OrdinalIgnoreCase)))
+                    return null;
                 foreach (var entryName in entryNames)
                 {
                     var entry = zip.Entries.FirstOrDefault(e => string.Equals(Path.GetFileName(e.FullName), entryName, StringComparison.OrdinalIgnoreCase));
-                    if (entry is null) continue;
+                    if (entry is null || entry.Length > 1024 * 1024) continue;
                     await using var stream = entry.Open();
                     using var reader = new StreamReader(stream);
                     return await reader.ReadToEndAsync();
@@ -20007,6 +20080,7 @@ public static class ArchiveReader
             }
             catch
             {
+                if (requiredPdf is not null) return null;
                 // Fall through to SharpCompress only for mislabeled/corrupt archives.
             }
         }
@@ -20015,7 +20089,7 @@ public static class ArchiveReader
         while (archiveReader.MoveToNextEntry())
         {
             var current = archiveReader.Entry;
-            if (current.IsDirectory) continue;
+            if (current.IsDirectory || current.Size > 1024 * 1024) continue;
             var currentName = Path.GetFileName(current.Key ?? string.Empty);
             if (!entryNames.Any(name => string.Equals(currentName, name, StringComparison.OrdinalIgnoreCase))) continue;
             await using var input = archiveReader.OpenEntryStream();
@@ -20208,7 +20282,7 @@ public static class ArchiveReader
         await writer.WriteAsync(text);
     }
 
-    private static string GuidevaultPackagePath(string sourcePath, string extension)
+    internal static string GuidevaultPackagePath(string sourcePath, string extension)
     {
         var directory = Path.GetDirectoryName(sourcePath) ?? Directory.GetCurrentDirectory();
         var name = Path.GetFileNameWithoutExtension(sourcePath);
