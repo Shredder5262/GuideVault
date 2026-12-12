@@ -96,8 +96,10 @@ const GUIDEVAULT_PREFERENCES_KEY = 'guidevault.preferences.v1';
 const GUIDEVAULT_SETTINGS_NAV_KEY = 'guidevault.settingsNavCollapsed.v2';
 const GUIDEVAULT_KEYBINDS_KEY = 'guidevault.keybinds.v1';
 const GUIDEVAULT_CUSTOMIZE_KEY = 'guidevault.customize.v1';
-let guidevaultCustomizeSaveTimer = null;
-let guidevaultCustomizeSyncInFlight = false;
+let guidevaultCustomizeSaveQueue = Promise.resolve();
+let guidevaultCustomizeSyncRequest = null;
+let guidevaultCustomizeMutation = 0;
+let guidevaultCustomizePendingSave = false;
 let guidevaultStartupDeepLinkHandled = false;
 const GUIDEVAULT_READING_ACTIVITY_KEY = 'guidevault.readingActivity.v1';
 const GUIDEVAULT_READING_ACTIVITY_LIMIT = 1000;
@@ -551,6 +553,7 @@ function prepareLibraryItemsForClient(items = state.items) {
 }
 
 function markLibraryIndexesDirty() {
+  state._countCache = null;
   state.libraryCategoryCacheVersion = (Number(state.libraryCategoryCacheVersion || 0) + 1) % 1000000;
   guidevaultCategoryRenderKey = '';
   guidevaultGroupGridCacheVersion = -1;
@@ -563,7 +566,6 @@ function markLibraryIndexesDirty() {
 
 function refreshLibraryDerivedState() {
   prepareLibraryItemsForClient(state.items);
-  state._countCache = null;
   clearLibrarySearchCaches();
   markLibraryIndexesDirty();
 }
@@ -1936,6 +1938,17 @@ function resetAuthenticatedUserRuntimeState() {
   state.filtered = [];
   state.selected = null;
   state.favorites = null;
+  guidevaultCustomizeMutation++;
+  guidevaultCustomizeSyncRequest = null;
+  if ($('settingsCustomizePanel')) $('settingsCustomizePanel').inert = false;
+  state.usersSettings = { users: [], libraries: [], permissions: [] };
+  const usersRuntime = usersSettingsRuntime();
+  usersRuntime.requestId++;
+  usersRuntime.loaded = false;
+  usersRuntime.loading = false;
+  usersRuntime.renderedHash = '';
+  window.clearTimeout(usersRuntime.loadTimer);
+  usersRuntime.loadTimer = 0;
   state.libraryLoadedOnce = false;
   state.libraryIsPartial = false;
   state.librarySummary = null;
@@ -2835,7 +2848,7 @@ function showAuthenticatedApp() {
   renderCustomSideNavItems();
   if (currentUserIsAdmin()) {
     syncReadingProfilesFromServer({ migrateLocal: true });
-    syncCustomizeSettingsFromServer(true);
+    syncCustomizeSettingsFromServer();
     syncOpdsSettingsFromServer(false);
   } else {
     loadReadingProfiles();
@@ -2915,7 +2928,7 @@ async function handleLoginSubmit(e) {
     if (!response.ok) throw new Error(data?.error || `Authentication failed. HTTP ${response.status}`);
     const previous = readLoginProfile() || readLoginProfileBackup() || {};
     const user = data?.user || {};
-    const previousMatches = profileMatchesLoginIdentity(previous, user.username || user.email || '');
+    const previousMatches = [user.email, user.username].some(identity => profileMatchesLoginIdentity(previous, identity));
     resetAuthenticatedUserRuntimeState();
     saveLoginProfile({
       username: user.username || form.username || form.identity || '',
@@ -3007,6 +3020,7 @@ async function handleAccountProfilePicFile(file) {
     renderAccountProfile();
     renderUserAvatarElement($('accountAvatarPreview'), profile);
     syncTopUserMenu();
+    if (usersSettingsRuntime().loaded) renderUsersSettings({ allowSkip: true });
     setAccountStatus('Profile picture updated.', 'success');
   } catch (err) {
     setAccountStatus(err?.message || 'Profile picture could not be updated.', 'error');
@@ -3020,6 +3034,7 @@ function removeAccountProfilePic() {
   renderAccountProfile();
   renderUserAvatarElement($('accountAvatarPreview'), profile);
   syncTopUserMenu();
+  if (usersSettingsRuntime().loaded) renderUsersSettings({ allowSkip: true });
   setAccountStatus('Profile picture removed.', 'info');
 }
 
@@ -3593,8 +3608,9 @@ async function initializeGuidevaultAuthAndApp() {
   renderAccountProfile();
 
   if (state.auth.serverAuth?.authenticated && !state.auth.pendingInvite) {
-    const existing = readLoginProfile() || readLoginProfileBackup() || {};
     const user = state.auth.serverAuth.user || {};
+    const previous = readLoginProfile() || readLoginProfileBackup() || {};
+    const existing = [user.email, user.username].some(identity => profileMatchesLoginIdentity(previous, identity)) ? previous : { avatarDataUrl: '' };
     saveLoginProfile({
       ...existing,
       username: user.username || existing.username || '',
@@ -6175,6 +6191,7 @@ async function loadUsersSettings(showStatus = false) {
     deferAfterVisiblePaint(() => renderUsersSettings(), 0);
     if (showStatus) setUsersStatus('Users refreshed.', 'success');
   } catch (err) {
+    if (requestId !== runtime.requestId) return;
     runtime.loading = false;
     console.warn('Unable to load users', err);
     deferAfterVisiblePaint(() => renderUsersSettings(), 0);
@@ -6190,8 +6207,16 @@ function renderUsersSettings(options = {}) {
   const users = Array.isArray(data.users) ? data.users : [];
   const libraries = data.libraries?.length ? data.libraries : (state.libraries || []);
   const permissions = data.permissions?.length ? data.permissions : ['Login', 'Bookmark', 'Download', 'Read Only'];
+  const account = authenticatedServerUser();
+  const profile = state.auth.profile || readLoginProfile() || {};
+  const avatar = [account?.email, account?.username].some(identity => profileMatchesLoginIdentity(profile, identity))
+    ? profile.avatarDataUrl || ''
+    : '';
+  const accountId = String(account?.userId || '');
   const renderHash = JSON.stringify({
-    users: users.map(user => [user.email, user.username, user.displayName, user.role, user.status, user.ageRatingRestriction, user.libraries, user.permissions]),
+    accountId,
+    avatar,
+    users: users.map(user => [user.id, user.email, user.username, user.displayName, user.role, user.status, user.ageRatingRestriction, user.libraries, user.permissions]),
     libraries,
     permissions
   });
@@ -6224,6 +6249,10 @@ function renderUsersSettings(options = {}) {
         <div class="user-access-summary"><strong>Libraries</strong><span>${escapeHtml(userLibraries)}</span><strong>Permissions</strong><span>${escapeHtml(userPermissions)}</span></div>
       </article>`;
     }).join('') || '<article class="settings-card"><p class="sub">No invited users yet.</p></article>';
+    if (accountId && avatar) {
+      const index = users.findIndex(user => String(user.id || '') === accountId);
+      if (index >= 0) renderUserAvatarElement(usersHost.querySelectorAll('.user-avatar-badge')[index], profile);
+    }
   }
 }
 async function inviteUser() {
@@ -8302,9 +8331,9 @@ function iconKeyKeepParen(value) {
 function platformIconUrl(name) {
   if (!name || !state.iconMap) return '';
   const raw = String(name || '').trim();
+  const exact = state.iconMap[iconKeyKeepParen(raw)] || state.iconMap[iconKey(raw)];
+  if (exact) return exact;
   const candidates = [
-    iconKeyKeepParen(raw),
-    iconKey(raw),
     iconKey(raw.replace(/\b(super nintendo)\b/i, 'Super Nintendo Entertainment System')),
     iconKey(raw.replace(/\bplaystation\s*\(?ps1\)?\b/i, 'Sony Playstation')),
     iconKey(raw.replace(/\bplaystation\s*2\b/i, 'Sony Playstation 2')),
@@ -8323,7 +8352,7 @@ function platformIconUrl(name) {
 }
 function platformIconHtml(name, sizeClass = 'platform-icon') {
   const url = platformIconUrl(name);
-  return url ? `<img class="${sizeClass}" src="${url}" alt="" loading="lazy" />` : '';
+  return url ? `<img class="${escapeForAttribute(sizeClass)}" src="${escapeForAttribute(url)}" alt="" loading="lazy" />` : '';
 }
 function normalizePlatformIconManifestUrl(url) {
   const raw = String(url || '').trim();
@@ -8334,7 +8363,7 @@ function normalizePlatformIconManifestUrl(url) {
 }
 
 function normalizePlatformIconManifest(map) {
-  const normalized = {};
+  const normalized = Object.create(null);
   Object.entries(map || {}).forEach(([key, value]) => {
     normalized[key] = normalizePlatformIconManifestUrl(value);
   });
@@ -8595,6 +8624,9 @@ function installCompleteLibrarySnapshot(items) {
   applyFilters();
   handleGuidevaultStartupDeepLink();
   if (!$('settingsReadingProfilesPanel')?.classList.contains('hidden')) renderReadingProfileSettings();
+  if (state.settingsActiveTab === 'customize' && $('settingsCustomizePanel')?.offsetParent) {
+    renderCollectionsSettings({ preserveDraft: true });
+  }
   if (serverFilesExampleWorkspaceVisible()) renderServerFilesWorkspace();
 }
 
@@ -8668,6 +8700,9 @@ async function loadLibrary() {
     if (current()) {
       state.libraryRequestController = null;
       state.libraryBackgroundLoad.running = false;
+      if (!state.libraryLoadedOnce && $('settingsCustomizePanel')?.offsetParent) {
+        renderCollectionsSettings({ preserveDraft: true });
+      }
     }
   }
 }
@@ -9376,33 +9411,32 @@ function clearLibrarySearchCaches() {
   guidevaultLibrarySearchCache = typeof WeakMap === 'function' ? new WeakMap() : null;
 }
 
+function filteredLibraryItems() {
+  const custom = state.customFilter;
+  const isCollection = custom?.type === 'collection';
+  const items = isCollection ? collectionItems(collectionById(custom.collectionId)) : state.items;
+  const query = ($('search')?.value || '').trim().toLowerCase();
+  return items.filter(item => {
+    const matchesFilter = state.filter === 'All Content'
+      || (state.filter === 'Favorites' ? isFavoriteItem(item) : item.kind === state.filter);
+    if (!matchesFilter || !itemMatchesCategoryFilter(item)) return false;
+    if (custom && !isCollection && !customSideNavItemMatches(item, custom)) return false;
+    return !query || libraryItemSearchHaystack(item).includes(query);
+  });
+}
 function applyFilters() {
   if (state.viewMode === 'dossiers') {
     state.filtered = [];
     render();
     return;
   }
-  const q = ($('search')?.value || '').trim().toLowerCase();
-  state.filtered = state.items.filter(item => {
-    const matchesFilter = state.filter === 'All Content' || (state.filter === 'Favorites' ? isFavoriteItem(item) : item.kind === state.filter);
-    if (!matchesFilter) return false;
-    const matchesCategory = itemMatchesCategoryFilter(item);
-    if (!matchesCategory) return false;
-    const matchesCustom = !state.customFilter || customSideNavItemMatches(item, state.customFilter);
-    if (!matchesCustom) return false;
-    return !q || libraryItemSearchHaystack(item).includes(q);
-  });
-
+  state.filtered = filteredLibraryItems();
   const sort = $('sort')?.value || defaultLibrarySortForCurrentView();
-  state.filtered.sort((a, b) => compareItemsForLibrarySort(a, b, sort));
-  if (state.customFilter?.sortMode && state.customFilter.sortMode !== 'default') {
-    if (state.customFilter.type === 'collection' && state.customFilter.sortMode === 'sequence') {
-      const collection = state.customFilter.collectionId ? collectionById(state.customFilter.collectionId) : null;
-      const order = new Map((collection?.itemIds || state.customFilter.itemIds || []).map((id, index) => [String(id), index]));
-      state.filtered.sort((a,b) => (order.get(String(a.id || a.Id || '')) ?? 999999) - (order.get(String(b.id || b.Id || '')) ?? 999999));
-    } else if (state.customFilter.sortMode === 'title') state.filtered.sort((a,b) => compareTextForSort(displayTitle(a), displayTitle(b)));
-    else if (state.customFilter.sortMode === 'sequence') state.filtered.sort(itemSequenceThenTitle);
-    else if (state.customFilter.sortMode === 'recent') state.filtered.sort((a,b) => itemRecentTimestamp(b) - itemRecentTimestamp(a));
+  if (state.customFilter?.type !== 'collection') {
+    state.filtered.sort((a, b) => compareItemsForLibrarySort(a, b, sort));
+    if (state.customFilter?.sortMode === 'title') state.filtered.sort((a,b) => compareTextForSort(displayTitle(a), displayTitle(b)));
+    else if (state.customFilter?.sortMode === 'sequence') state.filtered.sort(itemSequenceThenTitle);
+    else if (state.customFilter?.sortMode === 'recent') state.filtered.sort((a,b) => itemRecentTimestamp(b) - itemRecentTimestamp(a));
   }
   render();
 }
@@ -11058,8 +11092,9 @@ function normalizeCollection(value = {}, index = 0) {
   const rawId = String(value.id || value.collectionId || '').trim();
   const id = rawId || `collection-${Date.now()}-${index}-${Math.random().toString(36).slice(2, 7)}`;
   const name = String(value.name || value.title || `Collection ${index + 1}`).trim() || `Collection ${index + 1}`;
-  const items = Array.isArray(value.items) ? value.items : Array.isArray(value.itemIds) ? value.itemIds : [];
-  const itemIds = [...new Set(items.map(v => String(v || '').trim()).filter(Boolean))];
+  const itemIds = [...new Set((Array.isArray(value.itemIds) && value.itemIds.length ? value.itemIds : itemArray(value.items))
+    .map(v => String(v || '').trim().toLowerCase()).filter(Boolean))];
+  const keyword = String(value.keyword || '').trim();
   const requestedHomeDisplay = String(value.homeDisplay || value.collectionHomeDisplay || '').toLowerCase();
   const homeDisplay = ['shelf', 'card', 'hidden'].includes(requestedHomeDisplay)
     ? requestedHomeDisplay
@@ -11069,8 +11104,8 @@ function normalizeCollection(value = {}, index = 0) {
     name,
     title: name,
     description: String(value.description || '').trim(),
-    mode: String(value.mode || '').toLowerCase() === 'keyword' ? 'keyword' : 'manual',
-    keyword: String(value.keyword || '').trim(),
+    mode: String(value.mode || (keyword ? 'keyword' : '')).trim().toLowerCase() === 'keyword' ? 'keyword' : 'manual',
+    keyword,
     excludedItemIds: [...new Set((Array.isArray(value.excludedItemIds) ? value.excludedItemIds : []).map(v => String(v || '').trim().toLowerCase()).filter(Boolean))],
     homeDisplay,
     showOnHome: homeDisplay !== 'hidden',
@@ -11083,7 +11118,8 @@ function normalizeCollections(value = []) {
   const items = Array.isArray(value) ? value : [];
   const seen = new Set();
   const clean = [];
-  items.map((collection, index) => normalizeCollection(collection, index)).forEach(collection => {
+  items.filter(collection => collection && typeof collection === 'object')
+    .map((collection, index) => normalizeCollection(collection, index)).forEach(collection => {
     const key = collection.id.toLowerCase();
     if (!collection.name || seen.has(key)) return;
     seen.add(key);
@@ -11108,30 +11144,40 @@ function getHomeShelfOptions(settings = state.customize || loadCustomizeSettings
     }));
   return HOME_SHELF_OPTIONS.concat(collections);
 }
-function homeShelfOptionFor(id, settings = state.customize || loadCustomizeSettings()) {
-  return getHomeShelfOptions(settings).find(o => o.id === id) || HOME_SHELF_OPTIONS.find(o => o.id === id) || HOME_SHELF_OPTIONS[0];
-}
-function collectionKeywordMatches(item, keyword) {
-  const query = String(keyword || '').trim().toLowerCase();
-  if (!query || !item) return false;
-  const fields = item.kind === 'Magazine'
-    ? [...itemArray(item.coveredGames), ...itemArray(item.featuredGames), ...itemArray(item.mentionedGames)]
-    : [displayTitle(item), item.title, item.manualTitle, item.gameTitle];
-  return fields.some(value => String(value || '').toLowerCase().includes(query));
-}
-function collectionItems(collection, items = state.items) {
-  if (collection?.mode === 'keyword') {
-    const excluded = new Set(collection.excludedItemIds || []);
-    return (Array.isArray(items) ? items : []).filter(item => !excluded.has(itemIdOf(item).toLowerCase()) && collectionKeywordMatches(item, collection.keyword))
-      .sort((a,b) => compareTextForSort(displayTitle(a), displayTitle(b)));
+function collectionKeywordMatches(item, query) {
+  const titles = [displayTitle(item), item.title, item.manualTitle, item.gameTitle];
+  if (item.kind === 'Magazine') {
+    titles.push(item.magazineTitle, ...itemArray(item.coveredGames), ...itemArray(item.featuredGames), ...itemArray(item.mentionedGames));
   }
-  const ids = new Set((collection?.itemIds || collection?.items || []).map(v => String(v || '').trim()).filter(Boolean));
-  if (!ids.size) return [];
-  const lookup = new Map((Array.isArray(items) ? items : []).map(item => [String(item.id || item.Id || '').trim(), item]));
-  return [...ids].map(id => lookup.get(id)).filter(Boolean);
+  return titles.some(value => String(value || '').toLowerCase().includes(query));
 }
-function collectionHasLibraryItems(collection, items = state.items) {
-  return collectionItems(collection, items).length > 0;
+
+let collectionLibrarySnapshot = null;
+function collectionItems(collection) {
+  if (!collection) return [];
+  if (collectionLibrarySnapshot?.items !== state.items
+      || collectionLibrarySnapshot?.version !== state.libraryCategoryCacheVersion) {
+    collectionLibrarySnapshot = { items: state.items, version: state.libraryCategoryCacheVersion, results: new WeakMap(), byId: null };
+  }
+  const snapshot = collectionLibrarySnapshot;
+  if (snapshot.results.has(collection)) return snapshot.results.get(collection);
+  let members = [];
+  if (collection.mode === 'keyword') {
+    const query = collection.keyword.toLowerCase();
+    if (query) {
+      const excluded = new Set(collection.excludedItemIds);
+      members = state.items.filter(item => !excluded.has(itemIdOf(item).toLowerCase()) && collectionKeywordMatches(item, query))
+        .sort((a, b) => compareTextForSort(displayTitle(a), displayTitle(b)));
+    }
+  } else if (collection.itemIds.length) {
+    snapshot.byId ??= new Map(state.items.map(item => [itemIdOf(item).toLowerCase(), item]));
+    members = collection.itemIds.map(id => snapshot.byId.get(id)).filter(Boolean);
+  }
+  snapshot.results.set(collection, members);
+  return members;
+}
+function collectionHasLibraryItems(collection) {
+  return collectionItems(collection).length > 0;
 }
 
 function normalizeKeybinds(value = {}) {
@@ -11486,71 +11532,95 @@ function customizeSettingsHasUserContent(settings = {}) {
 function loadCustomizeSettings() {
   let parsed = {};
   try { parsed = JSON.parse(localStorage.getItem(GUIDEVAULT_CUSTOMIZE_KEY) || '{}') || {}; } catch {}
+  guidevaultCustomizePendingSave = parsed.pendingServerSave === true;
   state.customize = normalizeCustomize(parsed);
   return state.customize;
 }
 function persistCustomizeSettingsLocal() {
-  state.customize = normalizeCustomize(state.customize || {});
-  try { localStorage.setItem(GUIDEVAULT_CUSTOMIZE_KEY, JSON.stringify(state.customize)); } catch {}
-  return state.customize;
-}
-let guidevaultCustomizeSaveQueue = Promise.resolve();
-function saveCustomizeSettingsToServer(settings = state.customize) {
-  const snapshot = JSON.stringify(normalizeCustomize(settings || {}));
-  const save = async () => {
   try {
-    const response = await fetch('/api/customize/settings', {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: snapshot
-    });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  } catch (err) {
-    setCustomizeStatus('Home layout saved locally, but server save failed. ' + (err?.message || err), 'error');
-    console.warn('Customize settings could not be saved to the server.', err);
-  }
+    localStorage.setItem(GUIDEVAULT_CUSTOMIZE_KEY, JSON.stringify({
+      ...state.customize,
+      pendingServerSave: guidevaultCustomizePendingSave
+    }));
+  } catch {}
+}
+function saveCustomizeSettingsToServer() {
+  const snapshot = JSON.stringify(state.customize);
+  const mutation = guidevaultCustomizeMutation;
+  const accountId = authenticatedServerUser()?.userId;
+  const current = () => mutation === guidevaultCustomizeMutation && accountId === authenticatedServerUser()?.userId;
+  const save = async () => {
+    if (!accountId || !currentUserIsAdmin() || !current()) return;
+    try {
+      const response = await fetch('/api/customize/settings', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: snapshot
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      if (!current()) return;
+      guidevaultCustomizePendingSave = false;
+      persistCustomizeSettingsLocal();
+    } catch (err) {
+      if (!current()) return;
+      const message = 'Changes are saved in this browser. GuideVault will retry the server save when you reload.';
+      setCustomizeStatus(message, 'error');
+      setCollectionsStatus(message, 'error');
+      console.warn('Customize settings could not be saved to the server.', err);
+    }
   };
-  guidevaultCustomizeSaveQueue = guidevaultCustomizeSaveQueue.then(save, save);
+  guidevaultCustomizeSaveQueue = guidevaultCustomizeSaveQueue.then(save);
   return guidevaultCustomizeSaveQueue;
 }
-let guidevaultCustomizeMutation = 0;
-function saveCustomizeSettings(immediate = false) {
+function saveCustomizeSettings() {
   guidevaultCustomizeMutation++;
-  const saved = persistCustomizeSettingsLocal();
-  if (guidevaultCustomizeSaveTimer) window.clearTimeout(guidevaultCustomizeSaveTimer);
-  guidevaultCustomizeSaveTimer = null;
-  if (immediate) return saveCustomizeSettingsToServer(saved);
-  guidevaultCustomizeSaveTimer = window.setTimeout(() => {
-    guidevaultCustomizeSaveTimer = null;
-    saveCustomizeSettingsToServer(saved);
-  }, 160);
+  state.customize = normalizeCustomize(state.customize);
+  guidevaultCustomizePendingSave = true;
+  persistCustomizeSettingsLocal();
+  return saveCustomizeSettingsToServer();
 }
-async function syncCustomizeSettingsFromServer(renderAfter = false) {
-  if (guidevaultCustomizeSyncInFlight) return state.customize || loadCustomizeSettings();
-  guidevaultCustomizeSyncInFlight = true;
-  const local = state.customize || loadCustomizeSettings();
+async function syncCustomizeSettingsFromServer() {
+  if (guidevaultCustomizeSyncRequest) return guidevaultCustomizeSyncRequest;
   const mutation = guidevaultCustomizeMutation;
-  try {
-    const res = await fetch(`/api/customize/settings?_=${Date.now()}`, { cache: 'no-store' });
-    if (!res.ok) throw new Error(await res.text());
-    const server = normalizeCustomize(await res.json());
-    if (mutation !== guidevaultCustomizeMutation || guidevaultCustomizeSaveTimer) return state.customize;
-    const localHasContent = customizeSettingsHasUserContent(local);
-    const serverHasContent = customizeSettingsHasUserContent(server);
-    state.customize = serverHasContent || !localHasContent ? server : normalizeCustomize(local);
-    persistCustomizeSettingsLocal();
-    if (localHasContent && !serverHasContent) saveCustomizeSettingsToServer(state.customize);
-    if (renderAfter) {
-      renderCustomSideNavItems();
-      if (!$('settingsCustomizePanel')?.classList.contains('hidden')) renderCustomizeSettings();
+  const panel = $('settingsCustomizePanel');
+  if (panel) panel.inert = true;
+  const request = (async () => {
+    try {
+      const res = await fetch('/api/customize/settings', { cache: 'no-store' });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const payload = await res.json();
+      if (mutation !== guidevaultCustomizeMutation) return;
+
+      const local = state.customize;
+      if (guidevaultCustomizePendingSave) {
+        await saveCustomizeSettingsToServer();
+        return;
+      }
+      const server = normalizeCustomize(payload);
+      if (!payload.hasSavedSettings && !customizeSettingsHasUserContent(server) && customizeSettingsHasUserContent(local)) {
+        await saveCustomizeSettings();
+        return;
+      }
+      server.activeTab = local.activeTab;
+      state.customize = server;
+      persistCustomizeSettingsLocal();
+      if ($('settingsCustomizePanel')?.offsetParent) preserveCollectionEditorDraft(renderCustomizeSettings);
+      else renderCustomSideNavItems();
       updateNavActive();
+      if (state.libraryLoadedOnce && !$('libraryView')?.classList.contains('hidden')) applyFilters();
+    } catch (err) {
+      console.warn('Customize settings could not be loaded from the server; using local browser settings.', err);
     }
-  } catch (err) {
-    console.warn('Customize settings could not be loaded from the server; using local browser settings.', err);
+  })();
+  guidevaultCustomizeSyncRequest = request;
+  try {
+    await request;
   } finally {
-    guidevaultCustomizeSyncInFlight = false;
+    if (guidevaultCustomizeSyncRequest === request) {
+      guidevaultCustomizeSyncRequest = null;
+      if (panel) panel.inert = false;
+    }
   }
-  return state.customize;
 }
 function setCustomizeStatus(text, tone = '') {
   const el = $('customizeStatus');
@@ -11587,17 +11657,6 @@ function customSideNavItemMatches(item, custom = state.customFilter) {
   if (!custom) return true;
   const scope = custom.kindScope || 'all';
   if (scope !== 'all' && item.kind !== scope) return false;
-  if (custom.type === 'collection') {
-    const collection = custom.collectionId ? collectionById(custom.collectionId) : null;
-    if (custom.collectionId && !collection) return false;
-    if (collection?.mode === 'keyword') return !(collection.excludedItemIds || []).includes(itemIdOf(item).toLowerCase()) && collectionKeywordMatches(item, collection.keyword);
-    const collectionIds = (collection?.itemIds || custom.itemIds || custom.items || [])
-      .map(id => String(id || '').trim())
-      .filter(Boolean);
-    if (!collectionIds.length) return false;
-    const itemId = String(item.id || item.Id || '').trim();
-    return collectionIds.includes(itemId);
-  }
   const value = String(custom.value || '').trim().toLowerCase();
   if (!value) return true;
   const exact = custom.matchMode === 'exact';
@@ -11613,7 +11672,6 @@ function customSideNavItemMatches(item, custom = state.customFilter) {
     case 'publisher': return matchesText(item.publisher);
     case 'list': return matchesText(item.series) || matchesText(item.collectionTitle) || matchesAny(item.tags || []) || matchesAny(item.itemsCovered || []) || matchesText(item.title) || matchesText(item.summary) || matchesText(item.notes);
     case 'search': return exact ? sideNavSearchHaystack(item).split(/\s+/).includes(value) : sideNavSearchHaystack(item).includes(value);
-    case 'collection': return (custom.itemIds || custom.items || []).map(String).includes(String(item.id || item.Id || ''));
     default: return exact ? false : sideNavSearchHaystack(item).includes(value);
   }
 }
@@ -11713,6 +11771,10 @@ function setCollectionsStatus(text, tone = '') {
     el.dataset.tone = tone || '';
   }
 }
+function collectionCountLabel(count) {
+  if (state.libraryLoadedOnce) return `${count} item${count === 1 ? '' : 's'}`;
+  return state.libraryBackgroundLoad.running ? 'Loading library…' : 'Library unavailable';
+}
 function selectedCollectionId() {
   return $('collectionManageSelect')?.value || (state.customize?.collections || [])[0]?.id || '';
 }
@@ -11724,7 +11786,7 @@ function ensureCollectionShelfState(collection) {
   if (collection.homeDisplay === 'shelf' && !hasShelf) shelves.push(shelfId);
   if (collection.homeDisplay !== 'shelf' && hasShelf) state.customize.homeShelves = shelves.filter(id => id !== shelfId);
 }
-function renderCollectionsSettings() {
+function renderCollectionsSettings({ preserveDraft = false } = {}) {
   const settings = state.customize || loadCustomizeSettings();
   const collections = settings.collections || [];
   const entries = collections.map(collection => ({ collection, members: collectionItems(collection) }));
@@ -11732,7 +11794,7 @@ function renderCollectionsSettings() {
   if (select) {
     const current = select.value || collections[0]?.id || '';
     select.innerHTML = entries.length
-      ? entries.map(({ collection, members }) => `<option value="${escapeForAttribute(collection.id)}">${escapeHtml(collection.name)} (${members.length})</option>`).join('')
+      ? entries.map(({ collection, members }) => `<option value="${escapeForAttribute(collection.id)}">${escapeHtml(collection.name)} (${state.libraryLoadedOnce ? members.length : '…'})</option>`).join('')
       : '<option value="">No collections yet</option>';
     if (collections.some(collection => collection.id === current)) select.value = current;
   }
@@ -11744,25 +11806,36 @@ function renderCollectionsSettings() {
       const homeLabel = collection.homeDisplay === 'card' ? 'Compact Home card' : collection.homeDisplay === 'shelf' ? 'Full Home shelf' : 'Hidden from Home';
       const cover = members[0] ? coverUrl(members[0], { width: 240 }) : '';
       const counts = new Map();
-      for (const item of members) { const kind = item.kind || 'Other'; counts.set(kind, (counts.get(kind) || 0) + 1); }
+      const sampleTitles = new Set();
+      for (const item of members) {
+        const kind = item.kind || 'Other';
+        counts.set(kind, (counts.get(kind) || 0) + 1);
+        if (sampleTitles.size < 3) {
+          const title = displayTitle(item);
+          if (title) sampleTitles.add(title);
+        }
+      }
       const labels = { Manual: ['game manual', 'game manuals'], 'Hardware Manual': ['hardware manual', 'hardware manuals'], 'Strategy Guide': ['strategy guide', 'strategy guides'], Magazine: ['magazine', 'magazines'] };
       const breakdown = [...counts].map(([kind, n]) => `${n} ${labels[kind]?.[n === 1 ? 0 : 1] || (n === 1 ? 'other item' : 'other items')}`).join(' · ');
-      const samples = [...new Set(members.map(item => displayTitle(item)).filter(Boolean))].slice(0, 3).join(' · ');
+      const samples = [...sampleTitles].join(' · ');
       const id = escapeForAttribute(collection.id);
       return `<article class="collection-summary-row gv-collection-bar" data-collection-id="${id}">
         <button class="gv-collection-bar-cover" type="button" data-open-collection="${id}" aria-label="Open ${escapeForAttribute(collection.name)} collection" ${count ? '' : 'disabled'}><span aria-hidden="true">${count ? 'No cover' : 'Empty'}</span>${cover ? `<img src="${escapeForAttribute(cover)}" alt="" loading="lazy" decoding="async" />` : ''}</button>
         <div class="gv-collection-bar-copy">
-          <div class="gv-collection-bar-heading"><strong>${escapeHtml(collection.name)}</strong><span>${count} item${count === 1 ? '' : 's'}</span></div>
+          <div class="gv-collection-bar-heading"><strong>${escapeHtml(collection.name)}</strong><span>${collectionCountLabel(count)}</span></div>
           <p class="sub">${collection.mode === 'keyword' ? 'Keyword' : 'Manual (hand-picked)'} &middot; ${escapeHtml(homeLabel)}</p>
           ${collection.description ? `<p class="gv-collection-bar-description">${escapeHtml(collection.description)}</p>` : ''}
-          ${breakdown ? `<p class="sub gv-collection-bar-breakdown">${escapeHtml(breakdown)}</p>` : '<p class="sub">No items yet.</p>'}
+          ${breakdown ? `<p class="sub gv-collection-bar-breakdown">${escapeHtml(breakdown)}</p>` : (state.libraryLoadedOnce ? '<p class="sub">No matching items.</p>' : '')}
           ${samples ? `<p class="sub gv-collection-bar-samples" title="${escapeForAttribute(samples)}">Includes: ${escapeHtml(samples)}${count > 3 ? ' …' : ''}</p>` : ''}
           <div class="gv-collection-bar-actions"><button class="ghost" type="button" data-collection-action="select" aria-haspopup="dialog">Manage</button><button class="danger" type="button" data-collection-action="delete">Delete</button></div>
         </div>
       </article>`;
     }).join('') || '<p class="sub">No user-defined collections yet.</p>';
   }
-  if ($('collectionManageDialog')?.open) renderCollectionEditPanel();
+  if ($('collectionManageDialog')?.open) {
+    if (preserveDraft) preserveCollectionEditorDraft(renderCollectionEditPanel);
+    else renderCollectionEditPanel();
+  }
 }
 function openCollectionManageDialog(id) {
   const dialog = $('collectionManageDialog');
@@ -11789,11 +11862,11 @@ function renderCollectionEditPanel() {
     panel.innerHTML = '<div class="collection-manager-empty"><strong>No collection selected</strong><p class="sub">Create a collection or choose Manage Items from Your Collections below.</p></div>';
     return;
   }
-  const members = collectionItems(collection, state.items);
+  const members = collectionItems(collection);
   const automatic = collection.mode === 'keyword';
   const homeLabel = collection.homeDisplay === 'card' ? 'Compact Home card' : collection.homeDisplay === 'shelf' ? 'Full Home shelf' : 'Hidden from Home';
   panel.innerHTML = `<div class="collection-active-summary">
-    <div><strong>${escapeHtml(collection.name || 'Untitled Collection')}</strong><p class="sub">${members.length} item${members.length === 1 ? '' : 's'} &middot; ${escapeHtml(homeLabel)} &middot; ${automatic ? 'Keyword' : 'Manual'}</p></div>
+    <div><strong>${escapeHtml(collection.name || 'Untitled Collection')}</strong><p class="sub">${collectionCountLabel(members.length)} &middot; ${escapeHtml(homeLabel)} &middot; ${automatic ? 'Keyword' : 'Manual'}</p></div>
     <button class="ghost" type="button" data-open-collection="${escapeForAttribute(collection.id)}">Open Collection</button>
   </div>
   <div class="collection-edit-grid">
@@ -11803,7 +11876,7 @@ function renderCollectionEditPanel() {
     <label>Home Placement<select id="collectionEditHomeDisplay">${[['shelf','Full item shelf'],['card','Compact collection card'],['hidden','Hide from Home']].map(([value,label]) => `<option value="${value}" ${collection.homeDisplay === value ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
   </div><div class="settings-actions inline-actions"><button id="collectionSaveButton" class="primary" type="button">Save Changes</button></div>
   ${automatic ? '<p class="sub gv-collection-rule">Membership updates automatically from titles and magazine game coverage. Edit the keyword to change the results.</p>' : '<div class="gv-collection-picker"><label>Find a library item<input id="collectionItemSearch" type="text" placeholder="Search by title, platform or content type" /></label><div class="collection-add-row"><select id="collectionItemAddSelect" aria-label="Matching library items"></select><button id="collectionAddItemButton" class="ghost" type="button">Add Item</button></div><p id="collectionItemSearchHint" class="sub"></p></div>'}
-  <div class="settings-actions inline-actions gv-collection-view-actions"><button id="collectionViewItemsButton" class="primary" type="button" aria-haspopup="dialog">${automatic ? 'View Matching Items' : 'View Collection Items'} (${members.length})</button>${automatic && collection.excludedItemIds?.length ? `<span class="sub">${collection.excludedItemIds.length} excluded</span>` : ''}</div>`;
+  <div class="settings-actions inline-actions gv-collection-view-actions"><button id="collectionViewItemsButton" class="primary" type="button" aria-haspopup="dialog" ${state.libraryLoadedOnce ? '' : 'disabled'}>${automatic ? 'View Matching Items' : 'View Collection Items'}${state.libraryLoadedOnce ? ` (${members.length})` : ''}</button>${automatic && collection.excludedItemIds?.length ? `<span class="sub">${collection.excludedItemIds.length} excluded</span>` : ''}</div>`;
   if (!automatic) updateCollectionItemOptions();
 }
 
@@ -11814,7 +11887,7 @@ function updateCollectionItemOptions() {
   if (!collection || collection.mode === 'keyword') return;
   const existing = new Set(collection.itemIds || []);
   const q = String($('collectionItemSearch')?.value || '').trim().toLowerCase();
-  const matches = (state.items || []).filter(item => !existing.has(itemIdOf(item)) && (!q || [displayTitle(item), item.kind, preferredPlatformOf(item), categoryOf(item)].some(v => String(v || '').toLowerCase().includes(q))))
+  const matches = (state.items || []).filter(item => !existing.has(itemIdOf(item).toLowerCase()) && (!q || [displayTitle(item), item.kind, preferredPlatformOf(item), categoryOf(item)].some(v => String(v || '').toLowerCase().includes(q))))
     .sort((a,b) => compareTextForSort(displayTitle(a), displayTitle(b)));
   select.innerHTML = '<option value="">Select a library item</option>' + matches.slice(0,100).map(item => `<option value="${escapeForAttribute(itemIdOf(item))}">${escapeHtml(displayTitle(item))} &mdash; ${escapeHtml(item.kind || 'Item')} &middot; ${escapeHtml(preferredPlatformOf(item) || categoryOf(item) || 'Unsorted')}</option>`).join('');
   if ($('collectionItemSearchHint')) $('collectionItemSearchHint').textContent = matches.length > 100 ? `Showing 100 of ${matches.length} items. Search to narrow the list.` : `${matches.length} available item${matches.length === 1 ? '' : 's'}.`;
@@ -11829,8 +11902,7 @@ function collectionFilterFor(collection) {
     collectionId: collection.id,
     kindScope: 'all',
     matchMode: 'contains',
-    sortMode: collection.mode === 'keyword' ? 'title' : 'sequence',
-    itemIds: (collection.itemIds || collection.items || []).map(String)
+    sortMode: collection.mode === 'keyword' ? 'title' : 'sequence'
   };
 }
 function openUserCollection(collectionId) {
@@ -11849,12 +11921,9 @@ function openUserCollection(collectionId) {
   scrollMainToTop();
   applyFilters();
 }
-function collectionBestItem(collection) {
-  return collectionItems(collection, state.items)[0] || null;
-}
 function collectionCardMarkup(collection, options = {}) {
-  const members = collectionItems(collection, state.items);
-  const coverItem = collectionBestItem(collection);
+  const members = collectionItems(collection);
+  const coverItem = members.find(item => itemIdOf(item).toLowerCase() === collection.coverItemId.toLowerCase()) || members[0];
   const cover = coverItem ? coverUrl(coverItem, { width: 240 }) : '';
   const counts = members.reduce((acc, item) => {
     const kind = String(item.kind || '').trim();
@@ -11948,8 +12017,9 @@ async function deleteCollection(id) {
     ? await showAppConfirm({ title: 'Delete collection?', message: `Delete "${collection.name}"? Items stay in your library.`, okText: 'Delete collection', cancelText: 'Cancel', danger: true })
     : window.confirm(`Delete collection "${collection.name}"? Items stay in your library.`);
   if (!confirmed) return;
-  settings.collections = settings.collections.filter(c => c.id !== id);
-  settings.homeShelves = (settings.homeShelves || []).filter(shelfId => shelfId !== collectionShelfId(id));
+  const current = state.customize;
+  current.collections = current.collections.filter(c => c.id !== id);
+  current.homeShelves = current.homeShelves.filter(shelfId => shelfId !== collectionShelfId(id));
   saveCustomizeSettings();
   renderCustomizeSettings();
   renderHomeShelves();
@@ -11959,10 +12029,12 @@ async function deleteCollection(id) {
   setCollectionsStatus('Collection deleted. Library items were not removed.', 'success');
 }
 function addItemToCollection(collectionId, itemId) {
+  if (guidevaultCustomizeSyncRequest) return false;
   const settings = state.customize || loadCustomizeSettings();
   const collection = settings.collections.find(c => c.id === collectionId);
   if (!collection || collection.mode === 'keyword' || !itemId) return false;
-  if (!(state.items || []).some(item => itemIdOf(item) === itemId)) return false;
+  itemId = itemId.toLowerCase();
+  if (!state.items.some(item => itemIdOf(item).toLowerCase() === itemId)) return false;
   collection.itemIds = collection.itemIds || collection.items || [];
   if (!collection.itemIds.includes(itemId)) collection.itemIds.push(itemId);
   collection.items = collection.itemIds;
@@ -11980,7 +12052,7 @@ function removeItemFromCollection(collectionId, itemId) {
   if (collection.mode === 'keyword') {
     collection.excludedItemIds = [...new Set([...(collection.excludedItemIds || []), itemId.toLowerCase()])];
   } else {
-    collection.itemIds = (collection.itemIds || collection.items || []).filter(id => id !== itemId);
+    collection.itemIds = (collection.itemIds || collection.items || []).filter(id => id !== itemId.toLowerCase());
     collection.items = collection.itemIds;
   }
   saveCustomizeSettings();
@@ -11994,7 +12066,7 @@ function moveCollectionItem(collectionId, itemId, direction) {
   const collection = settings.collections.find(c => c.id === collectionId);
   if (!collection || collection.mode === 'keyword') return;
   const ids = (collection.itemIds || collection.items || []).slice();
-  const index = ids.indexOf(itemId);
+  const index = ids.indexOf(itemId.toLowerCase());
   const target = index + direction;
   if (index < 0 || target < 0 || target >= ids.length) return;
   [ids[index], ids[target]] = [ids[target], ids[index]];
@@ -12151,17 +12223,20 @@ function handleCollectionEditClick(e) {
 function renderCustomizeSettings() {
   const settings = state.customize || loadCustomizeSettings();
   const select = $('customizeShelfSelect');
+  const shelfOptions = getHomeShelfOptions(settings);
   if (select) {
     const active = new Set(settings.homeShelves || []);
-    select.innerHTML = getHomeShelfOptions(settings).map(opt => `<option value="${escapeForAttribute(opt.id)}" ${active.has(opt.id) ? 'disabled' : ''}>${escapeHtml(opt.label)}</option>`).join('');
+    select.innerHTML = shelfOptions.map(opt => `<option value="${escapeForAttribute(opt.id)}" ${active.has(opt.id) ? 'disabled' : ''}>${escapeHtml(opt.label)}</option>`).join('');
   }
   const list = $('customizeShelfList');
   if (list) {
     list.innerHTML = (settings.homeShelves || []).map((id) => {
-      const opt = homeShelfOptionFor(id, settings);
+      const label = shelfOptions.find(opt => opt.id === id)?.label
+        || collectionById(collectionIdFromShelfId(id))?.name
+        || 'Collection';
       return `<div class="customize-shelf-row" data-shelf-id="${escapeForAttribute(id)}">
-        <span class="customize-shelf-handle" draggable="true" role="button" aria-label="Drag ${escapeForAttribute(opt.label)} shelf" title="Drag to reorder">\u283F</span>
-        <div class="customize-shelf-copy"><strong>${escapeHtml(opt.label)}</strong><span class="customize-shelf-pill">Visible on Home</span></div>
+        <span class="customize-shelf-handle" draggable="true" role="button" aria-label="Drag ${escapeForAttribute(label)} shelf" title="Drag to reorder">\u283F</span>
+        <div class="customize-shelf-copy"><strong>${escapeHtml(label)}</strong><span class="customize-shelf-pill">Visible on Home</span></div>
         <div class="customize-shelf-actions">
           <button class="danger" data-shelf-action="remove" type="button">Remove</button>
         </div>
@@ -12179,7 +12254,7 @@ function handleCustomizeTabClick(e) {
   const btn = e.target.closest?.('.customize-tab');
   if (!btn) return;
   state.customize.activeTab = btn.dataset.customizeTab || 'home';
-  saveCustomizeSettings();
+  persistCustomizeSettingsLocal();
   renderCustomizeSettings();
 }
 function addCustomizeShelf() {
@@ -12209,7 +12284,7 @@ function handleCustomizeShelfAction(e) {
     if (collection) { collection.homeDisplay = 'hidden'; collection.showOnHome = false; }
   }
   state.customize.homeShelves = shelves;
-  saveCustomizeSettings(true);
+  saveCustomizeSettings();
   renderCustomizeSettings();
   render();
   setCustomizeStatus(action === 'remove' ? 'Home shelf removed.' : 'Home shelf layout updated.', 'success');
@@ -12317,7 +12392,7 @@ function shelfItemsFor(id, items = state.items, limit = HOME_SHELF_MAX_ITEMS) {
   let result = [];
   const collectionId = collectionIdFromShelfId(id);
   if (collectionId) {
-    result = collectionItems(collectionById(collectionId), all).slice(0, limit);
+    result = collectionItems(collectionById(collectionId)).slice(0, limit);
   } else if (id === 'recently-added') result = takeBestLibraryItems(all, limit, byRecent);
   else if (id === 'manuals') result = takeBestLibraryItems(all, limit, byRecent, i => i.kind === 'Manual');
   else if (id === 'strategy-guides') result = takeBestLibraryItems(all, limit, byRecent, i => i.kind === 'Strategy Guide');
@@ -12339,6 +12414,7 @@ function renderHomeShelves() {
   if (!host) return;
   const settings = state.customize || loadCustomizeSettings();
   const configuredShelves = Array.isArray(settings.homeShelves) ? settings.homeShelves : ['recently-added'];
+  const options = new Map(getHomeShelfOptions(settings).map(option => [option.id, option]));
   const nonEmptyShelves = configuredShelves.filter(id => {
     const collectionId = collectionIdFromShelfId(id);
     return !collectionId || collectionHasLibraryItems(collectionById(collectionId));
@@ -12348,7 +12424,7 @@ function renderHomeShelves() {
   state.homeShelfSlideDirection = state.homeShelfSlideDirection || {};
   cancelCoverLoadsForRoot(host);
   host.innerHTML = shelves.map(id => {
-    const opt = homeShelfOptionFor(id, settings);
+    const opt = options.get(id) || HOME_SHELF_OPTIONS[0];
     const items = shelfItemsFor(id, state.items);
     const maxOffset = Math.max(0, items.length - HOME_SHELF_PAGE_SIZE);
     const offset = Math.min(Math.max(0, Number(state.homeShelfOffsets[id] || 0)), maxOffset);
@@ -12429,8 +12505,7 @@ function cardActionMenuCollectionsHtml(itemId) {
     return `<button type="button" class="card-action-empty" data-card-action="manage-collections">Create a manual collection first</button>`;
   }
   return collections.map(collection => {
-    const ids = collection.itemIds || collection.items || [];
-    const included = ids.some(id => String(id) === String(itemId));
+    const included = collection.itemIds.includes(itemId.toLowerCase());
     return `<button type="button" data-card-action="add-collection" data-collection-id="${escapeForAttribute(collection.id)}" ${included ? 'disabled' : ''}>${included ? '<span aria-hidden="true">\u2713</span>' : '<span aria-hidden="true">+</span>'}<span>${escapeHtml(collection.name || 'Untitled Collection')}</span></button>`;
   }).join('');
 }
@@ -20489,7 +20564,7 @@ function updateDetailNavigationButtons(item) {
 function renderDetailCollectionMenu(item = state.selected) {
   const host = $('detailCollectionOptions');
   if (!host) return;
-  const id = itemIdOf(item);
+  const id = itemIdOf(item).toLowerCase();
   const collections = ((state.customize || loadCustomizeSettings()).collections || []).filter(c => c.mode !== 'keyword');
   host.innerHTML = collections.map(collection => {
     const included = (collection.itemIds || []).includes(id);
@@ -20945,15 +21020,7 @@ async function saveSelectedMetadata(extra = {}, options = {}) {
     renderDetails(optimistic);
     activateTab(options.tab || state.activeTab || 'metadata');
 
-    const updateFilteredListOnly = () => {
-      const q = ($('search')?.value || '').trim().toLowerCase();
-      state.filtered = state.items.filter(item => {
-        const matchesFilter = state.filter === 'All Content' || (state.filter === 'Favorites' ? isFavoriteItem(item) : item.kind === state.filter);
-        const matchesCategory = itemMatchesCategoryFilter(item);
-        const matchesCustom = !state.customFilter || customSideNavItemMatches(item, state.customFilter);
-        return matchesFilter && matchesCategory && matchesCustom && (!q || libraryItemSearchHaystack(item).includes(q));
-      });
-    };
+    const updateFilteredListOnly = () => { state.filtered = filteredLibraryItems(); };
     updateFilteredListOnly();
 
     // Report success immediately after the local snapshot is applied. The
@@ -26077,7 +26144,7 @@ function activateSettingsTab(tab = 'account') {
   if (active === 'launchbox-match-review') { loadLaunchBoxCoverage(false); populateLaunchBoxScanPlatforms(); }
   if (active === 'media') loadServerSettings(false);
   if (active === 'email') { if (!state.serverSettings) loadServerSettings(false); loadEmailSettings(false); loadEmailHistory(false); requestAnimationFrame(syncEmailTemplatePreview); }
-  if (active === 'users') { renderUsersLoadingState(); deferAfterVisiblePaint(() => openUsersSettingsPanel(), 120); }
+  if (active === 'users') openUsersSettingsPanel();
   if (active === 'tasks') loadTaskSettings(false);
   if (active === 'statistics') renderStatistics();
   if (active === 'info') { trimSystemUpdateHistory(); loadSystemInfo(false); loadSystemPerformance(); checkStableUpdates(false); }
@@ -26278,6 +26345,7 @@ if ($('deleteBtn')) $('deleteBtn').addEventListener('click', async e => {
   // Remove from the visible library immediately. The server request only persists
   // the untracked marker; the user should not wait on a rescan/cache write.
   state.items = (state.items || []).filter(i => String(i.id || i.Id || '') !== itemId);
+  markLibraryIndexesDirty();
   state.filtered = (state.filtered || []).filter(i => String(i.id || i.Id || '') !== itemId);
   state.selected = null;
   showLibraryScreen();
@@ -26306,7 +26374,7 @@ if ($('deleteBtn')) $('deleteBtn').addEventListener('click', async e => {
       alert(`Unable to remove item from Guidevault: ${err?.message || err}`);
       // Put the item back locally if the server did not accept the removal.
       if (!state.items.some(i => String(i.id || i.Id || '') === itemId)) {
-        state.items.push(item);
+        replaceItemInState(item);
         applyFilters();
       }
     });

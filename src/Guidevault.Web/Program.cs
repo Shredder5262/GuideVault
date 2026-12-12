@@ -14069,21 +14069,23 @@ public sealed class GuidevaultCustomizeSettingsStore
     {
         _path = path;
         _settings = Normalize(Load());
-        Save();
     }
 
     public GuidevaultCustomizeSettings GetSettings()
     {
-        lock (_gate) return Clone(_settings);
+        lock (_gate) return Normalize(_settings);
     }
 
     public GuidevaultCustomizeSettings SaveSettings(GuidevaultCustomizeSettings payload)
     {
         lock (_gate)
         {
-            _settings = Normalize(payload);
-            Save();
-            return Clone(_settings);
+            var next = Normalize(payload);
+            next.HasSavedSettings = true;
+            Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
+            GuidevaultAtomicFile.WriteAllText(_path, JsonSerializer.Serialize(next, JsonOptions));
+            _settings = next;
+            return Normalize(next);
         }
     }
 
@@ -14099,12 +14101,6 @@ public sealed class GuidevaultCustomizeSettingsStore
             // Fall through to defaults rather than blocking app startup.
         }
         return new GuidevaultCustomizeSettings();
-    }
-
-    private void Save()
-    {
-        Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
-        GuidevaultAtomicFile.WriteAllText(_path, JsonSerializer.Serialize(_settings, JsonOptions));
     }
 
     private static GuidevaultCustomizeSettings Normalize(GuidevaultCustomizeSettings? value)
@@ -14147,6 +14143,7 @@ public sealed class GuidevaultCustomizeSettingsStore
         return new GuidevaultCustomizeSettings
         {
             ActiveTab = activeTab,
+            HasSavedSettings = value.HasSavedSettings,
             HomeShelves = shelves,
             Collections = collections,
             SideNav = new GuidevaultCustomizeSideNavSettings { CustomItems = items }
@@ -14156,9 +14153,12 @@ public sealed class GuidevaultCustomizeSettingsStore
     private static GuidevaultUserCollection NormalizeCollection(GuidevaultUserCollection? collection, int index)
     {
         collection ??= new GuidevaultUserCollection();
-        var id = (collection.Id ?? collection.CollectionId ?? string.Empty).Trim();
+        var id = (string.IsNullOrWhiteSpace(collection.Id) ? collection.CollectionId : collection.Id)?.Trim();
         if (string.IsNullOrWhiteSpace(id)) id = $"collection-{Guid.NewGuid():N}";
-        var name = (collection.Name ?? collection.Title ?? $"Collection {index + 1}").Trim();
+        var name = (string.IsNullOrWhiteSpace(collection.Name) ? collection.Title : collection.Name)?.Trim();
+        if (string.IsNullOrWhiteSpace(name)) name = $"Collection {index + 1}";
+        var keyword = (collection.Keyword ?? string.Empty).Trim();
+        var mode = string.IsNullOrWhiteSpace(collection.Mode) && keyword.Length > 0 ? "keyword" : collection.Mode?.Trim();
         var itemIds = (collection.ItemIds?.Count > 0 ? collection.ItemIds : collection.Items ?? new List<string>())
             .Select(v => (v ?? string.Empty).Trim())
             .Where(v => !string.IsNullOrWhiteSpace(v))
@@ -14175,8 +14175,8 @@ public sealed class GuidevaultCustomizeSettingsStore
             Name = name,
             Title = name,
             Description = (collection.Description ?? string.Empty).Trim(),
-            Mode = string.Equals(collection.Mode, "keyword", StringComparison.OrdinalIgnoreCase) ? "keyword" : "manual",
-            Keyword = (collection.Keyword ?? string.Empty).Trim(),
+            Mode = string.Equals(mode, "keyword", StringComparison.OrdinalIgnoreCase) ? "keyword" : "manual",
+            Keyword = keyword,
             ExcludedItemIds = (collection.ExcludedItemIds ?? new List<string>())
                 .Select(v => (v ?? string.Empty).Trim().ToLowerInvariant())
                 .Where(v => !string.IsNullOrWhiteSpace(v))
@@ -14216,49 +14216,12 @@ public sealed class GuidevaultCustomizeSettingsStore
             Icon = icon
         };
     }
-
-    private static GuidevaultCustomizeSettings Clone(GuidevaultCustomizeSettings value) => Normalize(new GuidevaultCustomizeSettings
-    {
-        ActiveTab = value.ActiveTab,
-        HomeShelves = value.HomeShelves?.ToList() ?? new List<string>(),
-        Collections = value.Collections?.Select(collection => new GuidevaultUserCollection
-        {
-            Id = collection.Id,
-            CollectionId = collection.CollectionId,
-            Name = collection.Name,
-            Title = collection.Title,
-            Description = collection.Description,
-            Mode = collection.Mode,
-            Keyword = collection.Keyword,
-            ExcludedItemIds = collection.ExcludedItemIds?.ToList() ?? new List<string>(),
-            HomeDisplay = collection.HomeDisplay,
-            ShowOnHome = collection.ShowOnHome,
-            CoverItemId = collection.CoverItemId,
-            ItemIds = collection.ItemIds?.ToList() ?? new List<string>(),
-            Items = collection.Items?.ToList() ?? new List<string>()
-        }).ToList() ?? new List<GuidevaultUserCollection>(),
-        SideNav = new GuidevaultCustomizeSideNavSettings
-        {
-            CustomItems = value.SideNav?.CustomItems?.Select(item => new GuidevaultCustomSideNavItem
-            {
-                Id = item.Id,
-                Label = item.Label,
-                Type = item.Type,
-                Value = item.Value,
-                KindScope = item.KindScope,
-                Scope = item.Scope,
-                MatchMode = item.MatchMode,
-                SortMode = item.SortMode,
-                Icon = item.Icon,
-                IconPreset = item.IconPreset
-            }).ToList() ?? new List<GuidevaultCustomSideNavItem>()
-        }
-    });
 }
 
 public sealed class GuidevaultCustomizeSettings
 {
     public string ActiveTab { get; set; } = "home";
+    public bool HasSavedSettings { get; set; }
     public List<string> HomeShelves { get; set; } = new() { "recently-added" };
     public List<GuidevaultUserCollection> Collections { get; set; } = new();
     public GuidevaultCustomizeSideNavSettings SideNav { get; set; } = new();
@@ -14271,10 +14234,10 @@ public sealed class GuidevaultUserCollection
     public string Name { get; set; } = string.Empty;
     public string? Title { get; set; }
     public string Description { get; set; } = string.Empty;
-    public string Mode { get; set; } = "manual";
+    public string? Mode { get; set; }
     public string Keyword { get; set; } = string.Empty;
     public List<string> ExcludedItemIds { get; set; } = new();
-    public string HomeDisplay { get; set; } = "shelf";
+    public string? HomeDisplay { get; set; }
     public bool ShowOnHome { get; set; } = true;
     public string CoverItemId { get; set; } = string.Empty;
     public List<string> ItemIds { get; set; } = new();

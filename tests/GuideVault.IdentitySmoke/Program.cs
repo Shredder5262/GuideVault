@@ -45,6 +45,35 @@ Require(last.GetProperty("page").GetInt32() == 2 && last.GetProperty("total").Ge
 var root = Path.Combine(Path.GetTempPath(), "gv-identity-" + Guid.NewGuid().ToString("N"));
 try
 {
+    Directory.CreateDirectory(root);
+    var customizePath = Path.Combine(root, "customize.settings.json");
+    var firstLoad = new GuidevaultCustomizeSettingsStore(customizePath);
+    Require(!firstLoad.GetSettings().HasSavedSettings && !File.Exists(customizePath), "Reading default settings created a saved layout");
+    File.WriteAllText(customizePath, """
+        {
+          "collections": [
+            { "collectionId": "elite", "title": "Elite", "keyword": " Elite ", "excludedItemIds": ["M1"], "showOnHome": false },
+            { "id": "laserdisc", "name": "LaserDisc", "mode": "keyword", "keyword": "Dragon", "homeDisplay": "card" },
+            { "id": "manual", "name": "Manual", "items": ["B2", "A1"] }
+          ]
+        }
+        """);
+    var customizeStore = new GuidevaultCustomizeSettingsStore(customizePath);
+    var legacy = customizeStore.GetSettings();
+    Require(legacy.Collections[0].Id == "elite" && legacy.Collections[0].Name == "Elite"
+        && legacy.Collections[0].Mode == "keyword" && legacy.Collections[0].HomeDisplay == "hidden",
+        "Legacy collection identity, keyword mode, or placement was lost");
+    customizeStore.SaveSettings(legacy);
+    var reloaded = new GuidevaultCustomizeSettingsStore(customizePath).GetSettings();
+    Require(reloaded.HasSavedSettings && reloaded.Collections.Select(c => c.Keyword).SequenceEqual(new[] { "Elite", "Dragon", "" }),
+        "Collection keywords were lost after a server restart");
+    Require(reloaded.Collections[0].ExcludedItemIds.SequenceEqual(new[] { "m1" })
+        && reloaded.Collections[1].HomeDisplay == "card"
+        && reloaded.Collections[2].ItemIds.SequenceEqual(new[] { "B2", "A1" }),
+        "Exclusions, placement, or manual order were lost after a server restart");
+    customizeStore.SaveSettings(new GuidevaultCustomizeSettings());
+    Require(new GuidevaultCustomizeSettingsStore(customizePath).GetSettings().HasSavedSettings,
+        "An explicitly cleared layout was indistinguishable from first-run defaults");
     var folder = Path.Combine(root, "Images", platform, "Box - Front");
     Directory.CreateDirectory(Path.Combine(folder, "Europe"));
     File.WriteAllText(Path.Combine(folder, "Chavez II-01.jpg"), "placeholder");

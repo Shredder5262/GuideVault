@@ -12943,6 +12943,11 @@ select option:checked,
   font-weight:900;
   border:1px solid rgba(147,190,255,.24);
 }
+.user-avatar-badge.has-image{
+  background-position:center;
+  background-size:cover;
+  background-repeat:no-repeat;
+}
 .user-card-main h3{margin:0 0 3px;}
 .user-chip-list.left{justify-content:flex-start;margin-top:8px;}
 .user-access-summary{
