@@ -599,6 +599,24 @@ app.MapPut("/api/auth/profile", (HttpRequest request, GuidevaultAuthenticationPr
     return result.Success ? Results.Ok(new { user = result.User }) : Results.BadRequest(new { error = result.Message });
 });
 
+app.MapGet("/api/auth/avatar", (HttpRequest request) =>
+{
+    var user = CurrentGuidevaultUser(request);
+    return user is null ? Results.Unauthorized() : Results.Ok(new { avatarDataUrl = usersStore.GetAvatar(user.UserId) });
+});
+
+app.MapPut("/api/auth/avatar", (HttpRequest request, GuidevaultAvatarUpdate payload) =>
+{
+    var user = CurrentGuidevaultUser(request);
+    if (user is null) return Results.Unauthorized();
+    var avatar = payload.AvatarDataUrl;
+    if (avatar is null || (avatar.Length > 0 && !GuidevaultAvatarUpdate.TryReadJpeg(avatar, out _)))
+        return Results.BadRequest(new { error = "Upload a JPEG profile picture under 300 KB." });
+
+    var saved = usersStore.SaveAvatar(user.UserId, avatar, payload.OnlyIfUnset);
+    return saved is null ? Results.NotFound() : Results.Ok(new { avatarDataUrl = saved });
+});
+
 app.MapGet("/api/auth/invite", (string? token) =>
 {
     var invitation = authenticationStore.GetInvitation(token);
@@ -2074,6 +2092,15 @@ app.MapGet("/api/users", () => Results.Ok(new
     libraries = cache.Libraries.Select(l => l.Name).Where(n => !string.IsNullOrWhiteSpace(n)).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(n => n).ToArray(),
     permissions = GuidevaultUsersStore.DefaultPermissions
 }));
+
+app.MapGet("/api/users/avatar", (HttpRequest request, string? id, string? identity) =>
+{
+    request.HttpContext.Response.Headers.CacheControl = "private, no-store";
+    var avatar = usersStore.GetAvatar(id, identity);
+    return GuidevaultAvatarUpdate.TryReadJpeg(avatar, out var jpeg)
+        ? Results.File(jpeg, "image/jpeg")
+        : Results.NotFound();
+});
 
 app.MapPost("/api/users/invite", (HttpRequest request, GuidevaultUserInviteRequest payload) =>
 {
@@ -13295,6 +13322,39 @@ public sealed class GuidevaultUsersStore
         }
     }
 
+    public string? GetAvatar(string? id, string? identity = null)
+    {
+        lock (_gate)
+        {
+            var user = !string.IsNullOrWhiteSpace(id)
+                ? _settings.Users.FirstOrDefault(user => string.Equals(user.Id, id, StringComparison.OrdinalIgnoreCase))
+                : string.IsNullOrWhiteSpace(identity) ? null : _settings.Users.FirstOrDefault(user =>
+                    string.Equals(user.Username, identity, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(user.Email, identity, StringComparison.OrdinalIgnoreCase));
+            return user?.AvatarDataUrl;
+        }
+    }
+
+    public string? SaveAvatar(string id, string avatar, bool onlyIfUnset)
+    {
+        lock (_gate)
+        {
+            var user = _settings.Users.FirstOrDefault(user => string.Equals(user.Id, id, StringComparison.OrdinalIgnoreCase));
+            if (user is null) return null;
+            var previous = user.AvatarDataUrl;
+            if (onlyIfUnset && previous is not null) return previous;
+            if (avatar == previous) return previous;
+            user.AvatarDataUrl = avatar;
+            try { Save(); }
+            catch
+            {
+                user.AvatarDataUrl = previous;
+                throw;
+            }
+            return avatar;
+        }
+    }
+
     public GuidevaultUserRecord EnsurePrimaryAdministrator(string username, string email)
     {
         lock (_gate)
@@ -13443,6 +13503,7 @@ public sealed class GuidevaultUserRecord
     public string Username { get; set; } = string.Empty;
     public string Email { get; set; } = string.Empty;
     public string DisplayName { get; set; } = string.Empty;
+    public string? AvatarDataUrl { get; set; }
     public string Role { get; set; } = "Reader";
     public string[] Libraries { get; set; } = Array.Empty<string>();
     public string[] Permissions { get; set; } = Array.Empty<string>();
@@ -13452,6 +13513,25 @@ public sealed class GuidevaultUserRecord
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset? InvitedAt { get; set; }
     public DateTimeOffset? UpdatedAt { get; set; }
+}
+
+public sealed record GuidevaultAvatarUpdate(string? AvatarDataUrl, bool OnlyIfUnset = false)
+{
+    public static bool TryReadJpeg(string? dataUrl, out byte[] jpeg)
+    {
+        jpeg = [];
+        const string prefix = "data:image/jpeg;base64,";
+        if (string.IsNullOrEmpty(dataUrl) || dataUrl.Length > 400_023 || !dataUrl.StartsWith(prefix, StringComparison.Ordinal))
+            return false;
+
+        try
+        {
+            jpeg = Convert.FromBase64String(dataUrl[prefix.Length..]);
+            return jpeg.Length is >= 4 and <= 300_000 && jpeg[0] == 0xff && jpeg[1] == 0xd8
+                && jpeg[^2] == 0xff && jpeg[^1] == 0xd9;
+        }
+        catch (FormatException) { return false; }
+    }
 }
 
 public sealed class GuidevaultUserInviteRequest
@@ -13494,6 +13574,8 @@ public static class GuidevaultAuthorization
         if (!user.HasPermission("Login")) return Denied("This account does not have Login permission.", out message);
 
         var path = request.Path.Value ?? string.Empty;
+        if (path.Equals("/api/auth/avatar", StringComparison.OrdinalIgnoreCase)) return true;
+
         if (path.Equals("/api/auth/profile", StringComparison.OrdinalIgnoreCase))
             return user.HasPermission("Change Password") || Denied("Change Password permission is required.", out message);
 
@@ -14177,6 +14259,9 @@ public sealed class GuidevaultCustomizeSettingsStore
             Description = (collection.Description ?? string.Empty).Trim(),
             Mode = string.Equals(mode, "keyword", StringComparison.OrdinalIgnoreCase) ? "keyword" : "manual",
             Keyword = keyword,
+            ContentTypes = new[] { "Manual", "Strategy Guide", "Magazine" }
+                .Where(kind => (collection.ContentTypes ?? []).Any(value => string.Equals(value?.Trim(), kind, StringComparison.OrdinalIgnoreCase)))
+                .ToList(),
             ExcludedItemIds = (collection.ExcludedItemIds ?? new List<string>())
                 .Select(v => (v ?? string.Empty).Trim().ToLowerInvariant())
                 .Where(v => !string.IsNullOrWhiteSpace(v))
@@ -14236,6 +14321,7 @@ public sealed class GuidevaultUserCollection
     public string Description { get; set; } = string.Empty;
     public string? Mode { get; set; }
     public string Keyword { get; set; } = string.Empty;
+    public List<string> ContentTypes { get; set; } = new();
     public List<string> ExcludedItemIds { get; set; } = new();
     public string? HomeDisplay { get; set; }
     public bool ShowOnHome { get; set; } = true;

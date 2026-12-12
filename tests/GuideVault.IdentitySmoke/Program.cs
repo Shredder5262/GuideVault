@@ -54,7 +54,7 @@ try
         {
           "collections": [
             { "collectionId": "elite", "title": "Elite", "keyword": " Elite ", "excludedItemIds": ["M1"], "showOnHome": false },
-            { "id": "laserdisc", "name": "LaserDisc", "mode": "keyword", "keyword": "Dragon", "homeDisplay": "card" },
+            { "id": "laserdisc", "name": "LaserDisc", "mode": "keyword", "keyword": "Dragon", "homeDisplay": "card", "contentTypes": ["Magazine", " manual ", "Manual", "unsupported"] },
             { "id": "manual", "name": "Manual", "items": ["B2", "A1"] }
           ]
         }
@@ -72,6 +72,23 @@ try
         && reloaded.Collections[1].HomeDisplay == "card"
         && reloaded.Collections[2].ItemIds.SequenceEqual(new[] { "B2", "A1" }),
         "Exclusions, placement, or manual order were lost after a server restart");
+    Require(reloaded.Collections[0].ContentTypes.Count == 0
+        && reloaded.Collections[1].ContentTypes.SequenceEqual(new[] { "Manual", "Magazine" }),
+        "Collection content types were lost or normalized incorrectly");
+
+    var usersPath = Path.Combine(root, "avatar-test-users.json");
+    var users = new GuidevaultUsersStore(usersPath);
+    var owner = users.EnsurePrimaryAdministrator("Avatar owner", "avatar@example.test");
+    const string jpegAvatar = "data:image/jpeg;base64,/9j/2Q==";
+    Require(GuidevaultAvatarUpdate.TryReadJpeg(jpegAvatar, out _)
+        && !GuidevaultAvatarUpdate.TryReadJpeg("data:image/svg+xml;base64,/9j/2Q==", out _), "Avatar content type validation failed");
+    users.SaveAvatar(owner.Id, jpegAvatar, onlyIfUnset: true);
+    var reopenedUsers = new GuidevaultUsersStore(usersPath);
+    Require(reopenedUsers.GetAvatar(owner.Id) == jpegAvatar && reopenedUsers.GetUsers()[0].AvatarDataUrl is null,
+        "Avatar was lost on restart or included in the user listing");
+    reopenedUsers.SaveAvatar(owner.Id, string.Empty, onlyIfUnset: false);
+    Require(reopenedUsers.SaveAvatar(owner.Id, jpegAvatar, onlyIfUnset: true) == string.Empty,
+        "Browser migration restored a deliberately removed avatar");
     customizeStore.SaveSettings(new GuidevaultCustomizeSettings());
     Require(new GuidevaultCustomizeSettingsStore(customizePath).GetSettings().HasSavedSettings,
         "An explicitly cleared layout was indistinguishable from first-run defaults");

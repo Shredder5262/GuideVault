@@ -1934,6 +1934,7 @@ function guidevaultUserStorageKey(baseKey) {
   return `${baseKey}.${identity.replace(/[^a-z0-9_-]+/g, '_').slice(0, 100)}`;
 }
 function resetAuthenticatedUserRuntimeState() {
+  accountAvatarRevision++;
   state.items = [];
   state.filtered = [];
   state.selected = null;
@@ -2840,6 +2841,7 @@ function showUserProfilePage(options = {}) {
 function showAuthenticatedApp() {
   state.auth.profile = readLoginProfile();
   state.auth.authenticated = true;
+  syncAccountAvatar();
   document.body.classList.remove('auth-locked');
   applyAuthenticatedUserAccess();
   if ($('loginView')) $('loginView').classList.add('hidden');
@@ -3013,31 +3015,62 @@ function resizeProfilePicFile(file) {
   });
 }
 
-async function handleAccountProfilePicFile(file) {
+let accountAvatarRevision = 0;
+
+async function writeAccountAvatar(avatarDataUrl, onlyIfUnset = false) {
+  const response = await fetch('/api/auth/avatar', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ avatarDataUrl, onlyIfUnset })
+  });
+  if (!response.ok) throw new Error('Could not save the profile picture to the server.');
+  return (await response.json()).avatarDataUrl;
+}
+
+function applyAccountAvatar(avatarDataUrl) {
+  const profile = state.auth.profile || readLoginProfile();
+  if (!profile || profile.avatarDataUrl === avatarDataUrl) return;
+  const saved = saveLoginProfile({ ...profile, avatarDataUrl });
+  renderUserAvatarElement($('accountAvatarPreview'), saved);
+  syncTopUserMenu();
+  if (usersSettingsRuntime().loaded) renderUsersSettings({ allowSkip: true });
+  if (state.settingsActiveTab === 'statistics') renderStatisticsActiveUsers(filteredStatsEvents());
+}
+
+async function syncAccountAvatar() {
+  const revision = accountAvatarRevision;
   try {
-    const avatarDataUrl = await resizeProfilePicFile(file);
-    const profile = saveLoginProfile({ ...(state.auth.profile || readLoginProfile() || {}), avatarDataUrl });
-    renderAccountProfile();
-    renderUserAvatarElement($('accountAvatarPreview'), profile);
-    syncTopUserMenu();
-    if (usersSettingsRuntime().loaded) renderUsersSettings({ allowSkip: true });
-    setAccountStatus('Profile picture updated.', 'success');
-  } catch (err) {
-    setAccountStatus(err?.message || 'Profile picture could not be updated.', 'error');
-  } finally {
-    if ($('accountProfilePicInput')) $('accountProfilePicInput').value = '';
+    const response = await fetch('/api/auth/avatar', { cache: 'no-store' });
+    if (!response.ok || revision !== accountAvatarRevision) return;
+    let { avatarDataUrl } = await response.json();
+    if (revision !== accountAvatarRevision) return;
+    const localAvatar = currentProfileAvatarDataUrl();
+    if (avatarDataUrl === null && localAvatar) avatarDataUrl = await writeAccountAvatar(localAvatar, true);
+    if (typeof avatarDataUrl === 'string' && revision === accountAvatarRevision) applyAccountAvatar(avatarDataUrl);
+  } catch (error) {
+    console.warn('Could not sync profile picture.', error);
   }
 }
 
-function removeAccountProfilePic() {
-  const profile = saveLoginProfile({ ...(state.auth.profile || readLoginProfile() || {}), avatarDataUrl: '' });
-  renderAccountProfile();
-  renderUserAvatarElement($('accountAvatarPreview'), profile);
-  syncTopUserMenu();
-  if (usersSettingsRuntime().loaded) renderUsersSettings({ allowSkip: true });
-  setAccountStatus('Profile picture removed.', 'info');
+async function updateAccountAvatar(file) {
+  const revision = ++accountAvatarRevision;
+  const upload = $('accountUploadProfilePic');
+  const remove = $('accountRemoveProfilePic');
+  upload.disabled = remove.disabled = true;
+  try {
+    const avatarDataUrl = file ? await resizeProfilePicFile(file) : '';
+    if (revision !== accountAvatarRevision) return;
+    const saved = await writeAccountAvatar(avatarDataUrl);
+    if (revision !== accountAvatarRevision) return;
+    applyAccountAvatar(saved);
+    setAccountStatus(file ? 'Profile picture updated.' : 'Profile picture removed.', file ? 'success' : 'info');
+  } catch (err) {
+    if (revision === accountAvatarRevision) setAccountStatus(err?.message || 'Profile picture could not be updated.', 'error');
+  } finally {
+    upload.disabled = remove.disabled = false;
+    if ($('accountProfilePicInput')) $('accountProfilePicInput').value = '';
+  }
 }
-
 
 function defaultGuidevaultPreferences() {
   return {
@@ -4251,7 +4284,7 @@ function renderOpdsSettings() {
       ? settings.keys.map(key => `
         <tr data-key-id="${escapeForAttribute(key.id)}">
           <td><strong>${escapeHtml(key.name)}</strong></td>
-          <td><span class="opds-masked-key">${maskOpdsKey(key.secret)}</span><button class="opds-inline-copy" type="button" data-opds-action="copy-key" title="Copy key">\u29C9</button></td>
+          <td><div class="opds-key-value"><span class="opds-masked-key">${maskOpdsKey(key.secret)}</span><button class="opds-inline-copy" type="button" data-opds-action="copy-key" title="Copy key" aria-label="Copy key">\u29C9</button></div></td>
           <td>${escapeHtml(key.expiresAt ? formatOpdsDate(key.expiresAt) : 'Never')}</td>
           <td>${escapeHtml(formatOpdsDate(key.lastAccessed))}</td>
           <td class="opds-actions-cell"><button class="opds-action-button opds-rotate-key" type="button" data-opds-action="rotate" title="Rotate key">\u27F3</button><button class="opds-action-button danger" type="button" data-opds-action="delete" title="Delete key" aria-label="Delete key">${deviceIcon('trash')}</button></td>
@@ -11088,6 +11121,37 @@ const HOME_SHELF_OPTIONS = [
 
 function collectionShelfId(id) { return `collection:${String(id || '').trim()}`; }
 function collectionIdFromShelfId(id) { return String(id || '').startsWith('collection:') ? String(id).slice('collection:'.length) : ''; }
+const COLLECTION_CONTENT_TYPES = [['Manual', 'Manuals'], ['Strategy Guide', 'Strategy Guides'], ['Magazine', 'Magazines']];
+
+function collectionContentTypePicker(id, kinds = []) {
+  const labels = COLLECTION_CONTENT_TYPES.filter(([kind]) => kinds.includes(kind)).map(([, label]) => label);
+  return `<details class="collection-content-types" id="${id}">
+    <summary><span>Content Types</span><span data-collection-type-summary>${labels.join(', ') || 'All Items'}</span></summary>
+    <fieldset aria-label="Content Types">
+      <label><input type="checkbox" value="all" ${kinds.length ? '' : 'checked'} /> All Items</label>
+      ${COLLECTION_CONTENT_TYPES.map(([kind, label]) => `<label><input type="checkbox" value="${kind}" ${kinds.includes(kind) ? 'checked' : ''} /> ${label}</label>`).join('')}
+    </fieldset>
+  </details>`;
+}
+function readCollectionContentTypes(picker) {
+  return Array.from(picker?.querySelectorAll('input:checked:not([value="all"])') || [], input => input.value);
+}
+function setCollectionContentTypes(picker, kinds) {
+  if (!picker) return;
+  for (const input of picker.querySelectorAll('input')) {
+    input.checked = input.value === 'all' ? !kinds.length : kinds.includes(input.value);
+  }
+  const labels = COLLECTION_CONTENT_TYPES.filter(([kind]) => kinds.includes(kind)).map(([, label]) => label);
+  picker.querySelector('[data-collection-type-summary]').textContent = labels.join(', ') || 'All Items';
+}
+function handleCollectionContentTypeChange(event) {
+  const picker = event.target.closest('.collection-content-types');
+  if (!picker || !event.target.matches('input[type="checkbox"]')) return;
+  setCollectionContentTypes(picker, event.target.value === 'all' ? [] : readCollectionContentTypes(picker));
+}
+function collectionAllowsItem(collection, item) {
+  return !!item && (!collection.contentTypes.length || collection.contentTypes.includes(item.kind));
+}
 function normalizeCollection(value = {}, index = 0) {
   const rawId = String(value.id || value.collectionId || '').trim();
   const id = rawId || `collection-${Date.now()}-${index}-${Math.random().toString(36).slice(2, 7)}`;
@@ -11106,6 +11170,8 @@ function normalizeCollection(value = {}, index = 0) {
     description: String(value.description || '').trim(),
     mode: String(value.mode || (keyword ? 'keyword' : '')).trim().toLowerCase() === 'keyword' ? 'keyword' : 'manual',
     keyword,
+    contentTypes: COLLECTION_CONTENT_TYPES.map(([kind]) => kind).filter(kind =>
+      itemArray(value.contentTypes).some(value => value.toLowerCase() === kind.toLowerCase())),
     excludedItemIds: [...new Set((Array.isArray(value.excludedItemIds) ? value.excludedItemIds : []).map(v => String(v || '').trim().toLowerCase()).filter(Boolean))],
     homeDisplay,
     showOnHome: homeDisplay !== 'hidden',
@@ -11166,12 +11232,12 @@ function collectionItems(collection) {
     const query = collection.keyword.toLowerCase();
     if (query) {
       const excluded = new Set(collection.excludedItemIds);
-      members = state.items.filter(item => !excluded.has(itemIdOf(item).toLowerCase()) && collectionKeywordMatches(item, query))
+      members = state.items.filter(item => collectionAllowsItem(collection, item) && !excluded.has(itemIdOf(item).toLowerCase()) && collectionKeywordMatches(item, query))
         .sort((a, b) => compareTextForSort(displayTitle(a), displayTitle(b)));
     }
   } else if (collection.itemIds.length) {
     snapshot.byId ??= new Map(state.items.map(item => [itemIdOf(item).toLowerCase(), item]));
-    members = collection.itemIds.map(id => snapshot.byId.get(id)).filter(Boolean);
+    members = collection.itemIds.map(id => snapshot.byId.get(id)).filter(item => collectionAllowsItem(collection, item));
   }
   snapshot.results.set(collection, members);
   return members;
@@ -11858,12 +11924,18 @@ function renderCollectionEditPanel() {
   const panel = $('collectionEditPanel');
   if (!panel) return;
   const collection = collectionById(selectedCollectionId());
+  $('collectionSaveButton').disabled = !collection;
+  const viewItemsButton = $('collectionViewItemsButton');
+  viewItemsButton.disabled = !collection || !state.libraryLoadedOnce;
   if (!collection) {
+    viewItemsButton.textContent = 'View Collection Items';
     panel.innerHTML = '<div class="collection-manager-empty"><strong>No collection selected</strong><p class="sub">Create a collection or choose Manage Items from Your Collections below.</p></div>';
     return;
   }
   const members = collectionItems(collection);
   const automatic = collection.mode === 'keyword';
+  const itemsLabel = automatic ? 'View Matching Items' : 'View Collection Items';
+  viewItemsButton.textContent = state.libraryLoadedOnce ? `${itemsLabel} (${members.length})` : itemsLabel;
   const homeLabel = collection.homeDisplay === 'card' ? 'Compact Home card' : collection.homeDisplay === 'shelf' ? 'Full Home shelf' : 'Hidden from Home';
   panel.innerHTML = `<div class="collection-active-summary">
     <div><strong>${escapeHtml(collection.name || 'Untitled Collection')}</strong><p class="sub">${collectionCountLabel(members.length)} &middot; ${escapeHtml(homeLabel)} &middot; ${automatic ? 'Keyword' : 'Manual'}</p></div>
@@ -11874,9 +11946,10 @@ function renderCollectionEditPanel() {
     <label>Description<input id="collectionEditDescription" type="text" value="${escapeForAttribute(collection.description)}" /></label>
     ${automatic ? `<label>Keyword<input id="collectionEditKeyword" type="text" value="${escapeForAttribute(collection.keyword)}" /></label>` : ''}
     <label>Home Placement<select id="collectionEditHomeDisplay">${[['shelf','Full item shelf'],['card','Compact collection card'],['hidden','Hide from Home']].map(([value,label]) => `<option value="${value}" ${collection.homeDisplay === value ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
-  </div><div class="settings-actions inline-actions"><button id="collectionSaveButton" class="primary" type="button">Save Changes</button></div>
-  ${automatic ? '<p class="sub gv-collection-rule">Membership updates automatically from titles and magazine game coverage. Edit the keyword to change the results.</p>' : '<div class="gv-collection-picker"><label>Find a library item<input id="collectionItemSearch" type="text" placeholder="Search by title, platform or content type" /></label><div class="collection-add-row"><select id="collectionItemAddSelect" aria-label="Matching library items"></select><button id="collectionAddItemButton" class="ghost" type="button">Add Item</button></div><p id="collectionItemSearchHint" class="sub"></p></div>'}
-  <div class="settings-actions inline-actions gv-collection-view-actions"><button id="collectionViewItemsButton" class="primary" type="button" aria-haspopup="dialog" ${state.libraryLoadedOnce ? '' : 'disabled'}>${automatic ? 'View Matching Items' : 'View Collection Items'}${state.libraryLoadedOnce ? ` (${members.length})` : ''}</button>${automatic && collection.excludedItemIds?.length ? `<span class="sub">${collection.excludedItemIds.length} excluded</span>` : ''}</div>`;
+    ${collectionContentTypePicker('collectionEditContentTypes', collection.contentTypes)}
+  </div>
+  ${automatic ? '' : '<div class="gv-collection-picker"><label>Find a library item<input id="collectionItemSearch" type="text" placeholder="Search by title, platform or content type" /></label><div class="collection-add-row"><select id="collectionItemAddSelect" aria-label="Matching library items"></select><button id="collectionAddItemButton" class="ghost" type="button">Add Item</button></div><p id="collectionItemSearchHint" class="sub"></p></div>'}
+  ${automatic && collection.excludedItemIds?.length ? `<p class="sub">${collection.excludedItemIds.length} excluded</p>` : ''}`;
   if (!automatic) updateCollectionItemOptions();
 }
 
@@ -11887,7 +11960,7 @@ function updateCollectionItemOptions() {
   if (!collection || collection.mode === 'keyword') return;
   const existing = new Set(collection.itemIds || []);
   const q = String($('collectionItemSearch')?.value || '').trim().toLowerCase();
-  const matches = (state.items || []).filter(item => !existing.has(itemIdOf(item).toLowerCase()) && (!q || [displayTitle(item), item.kind, preferredPlatformOf(item), categoryOf(item)].some(v => String(v || '').toLowerCase().includes(q))))
+  const matches = (state.items || []).filter(item => collectionAllowsItem(collection, item) && !existing.has(itemIdOf(item).toLowerCase()) && (!q || [displayTitle(item), item.kind, preferredPlatformOf(item), categoryOf(item)].some(v => String(v || '').toLowerCase().includes(q))))
     .sort((a,b) => compareTextForSort(displayTitle(a), displayTitle(b)));
   select.innerHTML = '<option value="">Select a library item</option>' + matches.slice(0,100).map(item => `<option value="${escapeForAttribute(itemIdOf(item))}">${escapeHtml(displayTitle(item))} &mdash; ${escapeHtml(item.kind || 'Item')} &middot; ${escapeHtml(preferredPlatformOf(item) || categoryOf(item) || 'Unsorted')}</option>`).join('');
   if ($('collectionItemSearchHint')) $('collectionItemSearchHint').textContent = matches.length > 100 ? `Showing 100 of ${matches.length} items. Search to narrow the list.` : `${matches.length} available item${matches.length === 1 ? '' : 's'}.`;
@@ -11968,6 +12041,7 @@ function createCollection() {
   const settings = state.customize || loadCustomizeSettings();
   const collection = normalizeCollection({
     name, mode, keyword: mode === 'keyword' ? keyword : '',
+    contentTypes: readCollectionContentTypes($('collectionCreateContentTypes')),
     description: $('collectionDescriptionInput')?.value || '',
     homeDisplay: $('collectionHomeDisplayInput')?.value || 'shelf'
   }, settings.collections?.length || 0);
@@ -11977,6 +12051,9 @@ function createCollection() {
   saveCustomizeSettings();
   ['collectionNameInput','collectionDescriptionInput','collectionKeywordInput'].forEach(id => { if ($(id)) $(id).value = ''; });
   if ($('collectionHomeDisplayInput')) $('collectionHomeDisplayInput').value = 'shelf';
+  const typePicker = $('collectionCreateContentTypes');
+  setCollectionContentTypes(typePicker, []);
+  if (typePicker) typePicker.open = false;
   renderCustomizeSettings();
   renderHomeShelves();
   renderHomeCollections();
@@ -11994,6 +12071,7 @@ function saveSelectedCollection() {
   const keyword = String($('collectionEditKeyword')?.value || '').trim();
   if (collection.mode === 'keyword' && !keyword) { setCollectionsStatus('Enter a keyword first.', 'error'); return; }
   if (collection.mode === 'keyword') collection.keyword = keyword;
+  collection.contentTypes = readCollectionContentTypes($('collectionEditContentTypes'));
   collection.name = String($('collectionEditName')?.value || collection.name).trim() || collection.name;
   collection.title = collection.name;
   collection.description = String($('collectionEditDescription')?.value || '').trim();
@@ -12034,7 +12112,8 @@ function addItemToCollection(collectionId, itemId) {
   const collection = settings.collections.find(c => c.id === collectionId);
   if (!collection || collection.mode === 'keyword' || !itemId) return false;
   itemId = itemId.toLowerCase();
-  if (!state.items.some(item => itemIdOf(item).toLowerCase() === itemId)) return false;
+  const item = state.items.find(candidate => itemIdOf(candidate).toLowerCase() === itemId);
+  if (!collectionAllowsItem(collection, item)) return false;
   collection.itemIds = collection.itemIds || collection.items || [];
   if (!collection.itemIds.includes(itemId)) collection.itemIds.push(itemId);
   collection.items = collection.itemIds;
@@ -12065,10 +12144,13 @@ function moveCollectionItem(collectionId, itemId, direction) {
   const settings = state.customize || loadCustomizeSettings();
   const collection = settings.collections.find(c => c.id === collectionId);
   if (!collection || collection.mode === 'keyword') return;
-  const ids = (collection.itemIds || collection.items || []).slice();
-  const index = ids.indexOf(itemId.toLowerCase());
-  const target = index + direction;
-  if (index < 0 || target < 0 || target >= ids.length) return;
+  const ids = collection.itemIds.slice();
+  const visibleIds = collectionItems(collection).map(item => itemIdOf(item).toLowerCase());
+  const visibleIndex = visibleIds.indexOf(itemId.toLowerCase());
+  const neighbor = visibleIds[visibleIndex + direction];
+  if (visibleIndex < 0 || !neighbor) return;
+  const index = ids.indexOf(visibleIds[visibleIndex]);
+  const target = ids.indexOf(neighbor);
   [ids[index], ids[target]] = [ids[target], ids[index]];
   collection.itemIds = ids;
   collection.items = ids;
@@ -12164,9 +12246,16 @@ function preserveCollectionEditorDraft(action) {
   const selectedId = selectedCollectionId();
   const ids = ['collectionEditName','collectionEditDescription','collectionEditKeyword','collectionEditHomeDisplay','collectionItemSearch'];
   const draft = ids.filter(id => $(id)).map(id => [id, $(id).value]);
+  const oldPicker = $('collectionEditContentTypes');
+  const contentTypes = readCollectionContentTypes(oldPicker);
   action();
   if (selectedCollectionId() !== selectedId) return;
   for (const [id, value] of draft) if ($(id)) $(id).value = value;
+  const picker = $('collectionEditContentTypes');
+  if (oldPicker && picker) {
+    setCollectionContentTypes(picker, contentTypes);
+    picker.open = oldPicker.open;
+  }
   if ($('collectionItemSearch')) updateCollectionItemOptions();
 }
 function renderCollectionItemsDialog(collectionId, message = '') {
@@ -12205,8 +12294,6 @@ function handleCollectionEditClick(e) {
   const btn = e.target.closest?.('button');
   if (!btn) return;
   const collectionId = selectedCollectionId();
-  if (btn.id === 'collectionSaveButton') { saveSelectedCollection(); return; }
-  if (btn.id === 'collectionViewItemsButton') { openCollectionItemsDialog(collectionId); return; }
   if (btn.id === 'collectionAddItemButton') {
     const itemId = $('collectionItemAddSelect')?.value || '';
     preserveCollectionEditorDraft(() => {
@@ -12371,6 +12458,7 @@ function recordReadingActivity(item, action = 'view') {
     format: item.format || item.Format || fileExtensionOf(item).replace('.', '').toUpperCase(),
     pageCount: Number(item.pageCount || item.pages || item.PageCount || 0) || 0,
     user: profile.username || profile.email || 'local user',
+    userId: authenticatedServerUser()?.userId || '',
     action,
     at: new Date().toISOString()
   });
@@ -12499,13 +12587,15 @@ function closeCardActionMenu() {
   guidevaultCardActionTrigger = null;
 }
 
-function cardActionMenuCollectionsHtml(itemId) {
-  const collections = ((state.customize || loadCustomizeSettings()).collections || []).filter(c => c.mode !== 'keyword');
+function cardActionMenuCollectionsHtml(item) {
+  const itemId = itemIdOf(item).toLowerCase();
+  const collections = ((state.customize || loadCustomizeSettings()).collections || [])
+    .filter(collection => collection.mode !== 'keyword' && collectionAllowsItem(collection, item));
   if (!collections.length) {
-    return `<button type="button" class="card-action-empty" data-card-action="manage-collections">Create a manual collection first</button>`;
+    return '<button type="button" class="card-action-empty" data-card-action="manage-collections">Manage Collections</button>';
   }
   return collections.map(collection => {
-    const included = collection.itemIds.includes(itemId.toLowerCase());
+    const included = collection.itemIds.includes(itemId);
     return `<button type="button" data-card-action="add-collection" data-collection-id="${escapeForAttribute(collection.id)}" ${included ? 'disabled' : ''}>${included ? '<span aria-hidden="true">\u2713</span>' : '<span aria-hidden="true">+</span>'}<span>${escapeHtml(collection.name || 'Untitled Collection')}</span></button>`;
   }).join('');
 }
@@ -12529,7 +12619,7 @@ function cardActionMenuMarkup(item) {
       <button type="button" role="menuitem" data-card-action="favorite"><span class="card-action-icon" aria-hidden="true">&#x2605;</span><span>${favorite ? 'Remove from favorites' : 'Mark as favorite'}</span></button>
       <details class="card-action-submenu">
         <summary><span class="card-action-icon" aria-hidden="true">&#x25A6;</span><span>Add to collection</span><span class="card-action-caret" aria-hidden="true">&#x203A;</span></summary>
-        <div class="card-action-submenu-list">${cardActionMenuCollectionsHtml(itemId)}</div>
+        <div class="card-action-submenu-list">${cardActionMenuCollectionsHtml(item)}</div>
       </details>
     </div>`;
 }
@@ -20023,6 +20113,54 @@ function manualOverviewHtml(item) {
 }
 
 
+function hardwareManualOverviewHtml(item) {
+  const webLink = normalizeWebLink(item.webLink);
+  const contents = [
+    ['Included Sections', item.includedSections],
+    ['Physical Extras', item.includedExtras],
+    ['Equipment Covered', item.itemsCovered]
+  ].filter(([, values]) => itemArray(values).length)
+    .map(([label, values]) => magazineOverviewTagSection(label, values))
+    .concat([
+      magazineOverviewFieldIfValue('Controls / Scheme', item.controlScheme, 'wide'),
+      magazineOverviewFieldIfValue('Warranty / Support', item.warrantySupport, 'wide')
+    ]).filter(Boolean);
+  return `
+    <div class="manual-hero-overview">
+      <div class="manual-hero-copy">
+        <div class="manual-hero-kicker">Hardware Manual</div>
+        <h2>${escapeHtml(detailHeaderTitleForItem(item) || 'Hardware Manual')}</h2>
+        ${item.summary ? `<p>${escapeHtml(item.summary)}</p>` : ''}
+      </div>
+    </div>
+    <div class="manual-overview-board hardware-manual-overview-board">
+      <section class="overview-card manual-identity-card">
+        <h3>Hardware Details</h3>
+        <div class="manual-field-grid">
+          ${magazineOverviewField('Type', hardwareManualType(item))}
+          ${magazineOverviewField('Platform', detailSystemLabelForItem(item))}
+          ${magazineOverviewFieldIfValue('Region', item.region)}
+          ${magazineOverviewFieldIfValue('Language', item.languageTag)}
+        </div>
+      </section>
+      <section class="overview-card">
+        <h3>Publication Details</h3>
+        <div class="manual-field-grid">
+          ${magazineOverviewFieldIfValue('Manual Publisher', item.publisher)}
+          ${magazineOverviewFieldIfValue('Year', item.year)}
+          ${magazineOverviewFieldIfValue('Publication Date', item.publicationDate)}
+          ${magazineOverviewFieldIfValue('Writer', item.writer)}
+          ${magazineOverviewField('Pages', itemPageCountLabel(item))}
+          ${webLink ? `<div class="overview-field wide"><span>Web Link</span><a class="meta-link" href="${escapeForAttribute(webLink)}" target="_blank" rel="noopener noreferrer">${escapeHtml(item.webLink)}</a></div>` : ''}
+        </div>
+      </section>
+      ${contents.length ? `<section class="overview-card manual-content-card">
+        <h3>Manual Content</h3>
+        <div class="manual-content-grid">${contents.join('')}</div>
+      </section>` : ''}
+    </div>`;
+}
+
 function strategyOverviewHtml(item) {
   const guideTitle = strategyGuideTitleForItem(item);
   const gameTitle = strategyGameTitleForItem(item);
@@ -20565,11 +20703,12 @@ function renderDetailCollectionMenu(item = state.selected) {
   const host = $('detailCollectionOptions');
   if (!host) return;
   const id = itemIdOf(item).toLowerCase();
-  const collections = ((state.customize || loadCustomizeSettings()).collections || []).filter(c => c.mode !== 'keyword');
+  const collections = ((state.customize || loadCustomizeSettings()).collections || [])
+    .filter(collection => collection.mode !== 'keyword' && collectionAllowsItem(collection, item));
   host.innerHTML = collections.map(collection => {
     const included = (collection.itemIds || []).includes(id);
     return `<button class="ghost" type="button" data-detail-collection-id="${escapeForAttribute(collection.id)}" ${included || !id ? 'disabled' : ''}>${included ? '&#x2713; ' : '+ '}${escapeHtml(collection.name)}</button>`;
-  }).join('') || '<p class="sub">No manual collections yet.</p>';
+  }).join('') || '<p class="sub">No manual collections for this content type.</p>';
   if (currentUserIsAdmin()) host.innerHTML += '<button class="ghost" type="button" data-detail-collection-manage>Manage Collections</button>';
 }
 
@@ -20735,7 +20874,8 @@ function renderDetails(item) {
   document.body.classList.toggle('strategy-detail-mode', item.kind === 'Strategy Guide');
   document.body.classList.toggle('magazine-detail-mode', item.kind === 'Magazine');
   if (state.activeTab === 'magazine-scan') activateTab('overview');
-  document.body.classList.toggle('manual-detail-mode', item.kind === 'Manual');
+  const isManualDocument = item.kind === 'Manual' || item.kind === 'Hardware Manual';
+  document.body.classList.toggle('manual-detail-mode', isManualDocument);
   setDetailCoverPreview(item);
   applyColorscapeToDetail(item);
   if ($('readBtn')) $('readBtn').dataset.itemId = item.id || '';
@@ -20752,7 +20892,7 @@ function renderDetails(item) {
     $('detailSub').textContent = [detectedSystem, item.year || 'Unknown'].filter(Boolean).join(' - ');
   }
   $('description').textContent = item.summary || descriptionFor(item);
-  $('description').classList.toggle('hidden', item.kind === 'Magazine' || item.kind === 'Strategy Guide' || item.kind === 'Manual');
+  $('description').classList.toggle('hidden', item.kind === 'Magazine' || item.kind === 'Strategy Guide' || isManualDocument);
   $('tagList').innerHTML = (item.tags || []).map(t => `<span class="tag">${escapeHtml(t)}</span>`).join('');
   const webLink = normalizeWebLink(item.webLink);
   if ($('editAssociatedPlatformsLabel')) $('editAssociatedPlatformsLabel').classList.toggle('hidden', item.kind !== 'Strategy Guide');
@@ -20768,17 +20908,16 @@ function renderDetails(item) {
       metaEl.className = 'magazine-overview strategy-overview';
       metaEl.innerHTML = strategyOverviewHtml(item);
     }
-  } else if (item.kind === 'Manual') {
+  } else if (isManualDocument) {
     if (metaEl) {
       metaEl.className = 'magazine-overview manual-overview';
-      metaEl.innerHTML = manualOverviewHtml(item);
+      metaEl.innerHTML = item.kind === 'Hardware Manual' ? hardwareManualOverviewHtml(item) : manualOverviewHtml(item);
     }
   } else {
     const metaRows = [
-      ...(item.kind === 'Hardware Manual' ? [['Type', hardwareManualType(item)], ['Region', item.region || '\u2014'], ['Language', item.languageTag || '\u2014']] : []),
-      [item.kind === 'Hardware Manual' ? 'Platform' : 'Detected System', detectedSystem],
+      ['Detected System', detectedSystem],
       ...(webLink ? [['Web Link', `<a class="meta-link" href="${escapeHtml(webLink)}" target="_blank" rel="noopener noreferrer">${escapeHtml(item.webLink || webLink)}</a>`, true]] : []),
-      [item.kind === 'Hardware Manual' ? 'Manual Publisher' : 'Publisher', item.publisher || '\u2014'],
+      ['Publisher', item.publisher || '\u2014'],
       ['Year', item.year || '\u2014'],
       ['Writer', item.writer || '\u2014'],
       ['Pages', itemPageCountLabel(item)]
@@ -25661,11 +25800,25 @@ function renderStatistics() {
   ];
   if ($('statisticsTopLists')) $('statisticsTopLists').innerHTML = topDefs.map(([title, rows, unit]) => `<article class="settings-card statistics-top-card"><h3>${escapeHtml(title)}</h3>${topItemsHtml(rows, unit, 5)}</article>`).join('');
 
-  const profile = state.auth.profile || readLoginProfile() || {};
-  const userRows = countBy(events, e => e.user || profile.username || 'local user');
-  if ($('statisticsActiveUsers')) $('statisticsActiveUsers').innerHTML = (userRows.length ? userRows : [[profile.username || profile.email || 'local user', 0]]).slice(0,4).map(([user, total]) => `<article class="settings-card statistics-user-card"><div class="statistics-avatar">${escapeHtml(String(user).charAt(0).toUpperCase() || 'U')}</div><div><strong>${escapeHtml(user)}</strong><span>${escapeHtml(String(total))} events</span></div></article>`).join('');
-
+  renderStatisticsActiveUsers(events);
   renderStatisticsReadingActivity(events);
+}
+function renderStatisticsActiveUsers(events) {
+  const host = $('statisticsActiveUsers');
+  if (!host) return;
+  const profile = state.auth.profile || readLoginProfile() || {};
+  const accountId = authenticatedServerUser()?.userId;
+  const canonicalName = profile.username || profile.email || 'local user';
+  const userRows = countBy(events, event => event.user || canonicalName);
+  const userIds = new Map(events.filter(event => event.user && event.userId).map(event => [event.user, event.userId]));
+  host.innerHTML = (userRows.length ? userRows : [[canonicalName, 0]]).slice(0, 4).map(([user, total]) => {
+    const userId = userIds.get(user);
+    const isCurrent = userId ? userId === accountId : profileMatchesLoginIdentity(profile, user);
+    const query = new URLSearchParams(userId ? { id: userId } : { identity: user });
+    const avatar = isCurrent ? profile.avatarDataUrl : currentUserIsAdmin() ? `/api/users/avatar?${query}` : '';
+    const initial = String(user).charAt(0).toUpperCase() || 'U';
+    return `<article class="settings-card statistics-user-card"><div class="statistics-avatar" aria-hidden="true">${escapeHtml(initial)}${avatar ? `<img src="${escapeForAttribute(avatar)}" alt="" loading="lazy" />` : ''}</div><div><strong>${escapeHtml(user)}</strong><span>${escapeHtml(String(total))} events</span></div></article>`;
+  }).join('');
 }
 function decadeLabel(year) {
   const n = Number(String(year || '').match(/\d{4}/)?.[0] || 0);
@@ -26981,8 +27134,11 @@ document.querySelectorAll('.settings-nav, .settings-subnav').forEach(btn => btn.
 }));
 
 if ($('accountUploadProfilePic')) $('accountUploadProfilePic').addEventListener('click', e => { e.preventDefault(); $('accountProfilePicInput')?.click(); });
-if ($('accountProfilePicInput')) $('accountProfilePicInput').addEventListener('change', e => handleAccountProfilePicFile(e.currentTarget.files?.[0]));
-if ($('accountRemoveProfilePic')) $('accountRemoveProfilePic').addEventListener('click', e => { e.preventDefault(); removeAccountProfilePic(); });
+$('accountProfilePicInput')?.addEventListener('change', event => {
+  const file = event.currentTarget.files?.[0];
+  if (file) updateAccountAvatar(file);
+});
+if ($('accountRemoveProfilePic')) $('accountRemoveProfilePic').addEventListener('click', e => { e.preventDefault(); updateAccountAvatar(); });
 if ($('opdsEnabledToggle')) $('opdsEnabledToggle').addEventListener('change', async e => {
   state.opds = state.opds || loadOpdsSettings();
   state.opds.enabled = !!e.currentTarget.checked;
@@ -26994,9 +27150,18 @@ if ($('collectionCreateButton')) $('collectionCreateButton').addEventListener('c
 if ($('collectionModeInput')) $('collectionModeInput').addEventListener('change', () => {
   $('collectionKeywordRow')?.classList.toggle('hidden', $('collectionModeInput').value !== 'keyword');
 });
+$('statisticsActiveUsers')?.addEventListener('error', event => {
+  if (event.target.matches('.statistics-avatar img')) event.target.hidden = true;
+}, true);
+if ($('collectionCreateTypePicker')) {
+  $('collectionCreateTypePicker').innerHTML = collectionContentTypePicker('collectionCreateContentTypes');
+  $('collectionCreateTypePicker').addEventListener('change', handleCollectionContentTypeChange);
+}
 if ($('collectionManageDialog')) {
   const dialog = $('collectionManageDialog');
   $('collectionManageClose').addEventListener('click', () => closeCollectionManageDialog());
+  $('collectionSaveButton').addEventListener('click', saveSelectedCollection);
+  $('collectionViewItemsButton').addEventListener('click', () => openCollectionItemsDialog(selectedCollectionId()));
   dialog.addEventListener('close', () => {
     const id = dialog.dataset.collectionId;
     const navigating = dialog.dataset.navigating === 'true';
@@ -27014,7 +27179,10 @@ if ($('collectionsList')) $('collectionsList').addEventListener('error', e => {
 }, true);
 if ($('collectionEditPanel')) {
   $('collectionEditPanel').addEventListener('input', e => { if (e.target.id === 'collectionItemSearch') updateCollectionItemOptions(); });
-  $('collectionEditPanel').addEventListener('change', e => { if (e.target.id === 'collectionItemAddSelect' && $('collectionAddItemButton')) $('collectionAddItemButton').disabled = !e.target.value; });
+  $('collectionEditPanel').addEventListener('change', e => {
+    handleCollectionContentTypeChange(e);
+    if (e.target.id === 'collectionItemAddSelect' && $('collectionAddItemButton')) $('collectionAddItemButton').disabled = !e.target.value;
+  });
 }
 if ($('detailCollectionMenu')) {
   const menu = $('detailCollectionMenu');

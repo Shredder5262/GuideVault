@@ -6,7 +6,7 @@
   <title>Guidevault</title>
   <link rel="icon" type="image/x-icon" href="/assets/favicon.ico?v=0.9.228" />
   <link rel="shortcut icon" type="image/x-icon" href="/assets/favicon.ico?v=0.9.228" />
-  <link rel="stylesheet" href="/styles.css?v=1.4.2-collections" />
+  <link rel="stylesheet" href="/styles.css?v=1.4.2-collection-types" />
 <style id="gv-magazine-scan-workspace-v1">
 #detailMagazineScanHost .gv-scan-workspace{display:grid;gap:12px;min-width:0;padding:0}
 #detailMagazineScanHost .gv-scan-card{border:1px solid var(--border,rgba(139,157,205,.25));border-radius:12px;padding:16px;background:var(--panel,rgba(128,145,190,.055));min-width:0}
@@ -868,6 +868,7 @@ body.colorscape-active #detailMagazineScanHost .gv-verify-evidence{background:rg
                       <label>Collection Type<select id="collectionModeInput"><option value="keyword">Keyword (automatic)</option><option value="manual" selected>Manual (hand-picked)</option></select></label>
                       <label id="collectionKeywordRow" class="hidden">Keyword<input id="collectionKeywordInput" type="text" placeholder="Zelda" /><span class="sub">Matches titles and games covered, featured or mentioned in magazines.</span></label>
                       <label>Description<input id="collectionDescriptionInput" type="text" placeholder="Optional description" /></label>
+                      <div id="collectionCreateTypePicker"></div>
                       <label>Home Placement<select id="collectionHomeDisplayInput"><option value="shelf" selected>Full item shelf</option><option value="card">Compact collection card</option><option value="hidden">Hide from Home</option></select></label>
                     </div>
                     <div class="settings-actions inline-actions"><button id="collectionCreateButton" class="primary" type="button">&#xFF0B; Create Collection</button></div>
@@ -880,13 +881,17 @@ body.colorscape-active #detailMagazineScanHost .gv-verify-evidence{background:rg
                 <dialog id="collectionManageDialog" class="gv-collection-manage-dialog" aria-labelledby="collectionManageTitle">
                   <div class="gv-collection-modal-header">
                     <h2 id="collectionManageTitle">Manage Collection</h2>
-                    <button id="collectionManageClose" class="ghost" type="button" aria-label="Close collection settings">Close</button>
                   </div>
                   <div class="gv-collection-modal-body">
                     <select id="collectionManageSelect" aria-label="Selected collection" hidden></select>
                     <div id="collectionEditPanel" class="collection-edit-panel"></div>
                     <p id="collectionManageStatus" class="sub account-status" role="status" aria-live="polite"></p>
                   </div>
+                  <footer class="collection-manage-actions">
+                    <button id="collectionSaveButton" class="primary" type="button">Save Changes</button>
+                    <button id="collectionViewItemsButton" class="ghost" type="button" aria-haspopup="dialog">View Collection Items</button>
+                    <button id="collectionManageClose" class="ghost" type="button" aria-label="Close collection settings">Close</button>
+                  </footer>
                 </dialog>
               </div>
               <p id="collectionsStatus" class="sub account-status" aria-live="polite"></p>
@@ -971,7 +976,7 @@ body.colorscape-active #detailMagazineScanHost .gv-verify-evidence{background:rg
             <div class="settings-title-row opds-title-row">
               <div>
                 <h1>OPDS / Auth Keys</h1>
-                <p class="sub">Manage the local OPDS connection URL and authorization keys for third-party readers or future Guidevault clients.</p>
+                <p class="sub">Manage the OPDS connection URL and authorization keys for compatible readers.</p>
               </div>
             </div>
 
@@ -989,21 +994,26 @@ body.colorscape-active #detailMagazineScanHost .gv-verify-evidence{background:rg
             </article>
 
             <article class="settings-card opds-auth-card">
-              <div class="opds-section-kicker">Auth Keys / OPDS</div>
-              <p class="sub opds-private-note">Third-party clients will use either the OPDS URL or an auth key. Treat them like passwords.</p>
+              <h2>Client Connection</h2>
+              <p class="sub opds-private-note">Treat OPDS URLs and authorization keys like passwords.</p>
               <div class="opds-url-toolbar">
-                <label class="opds-url-label" for="opdsConnectionUrl">OPDS URL
-                  <input id="opdsConnectionUrl" type="password" readonly autocomplete="off" />
-                </label>
-                <button id="opdsCopyUrl" class="ghost opds-copy-button" type="button">Copy</button>
-                <select id="opdsUrlKeySelect" class="opds-url-key-select" aria-label="OPDS URL key selector"></select>
+                <div class="opds-url-field">
+                  <label class="opds-url-label" for="opdsConnectionUrl">OPDS URL</label>
+                  <div class="opds-url-input-row">
+                    <input id="opdsConnectionUrl" type="password" readonly autocomplete="off" />
+                    <button id="opdsCopyUrl" class="ghost opds-copy-button" type="button">Copy</button>
+                  </div>
+                </div>
+                <div class="opds-url-field">
+                  <label class="opds-url-label" for="opdsUrlKeySelect">Authorization Key</label>
+                  <select id="opdsUrlKeySelect" class="opds-url-key-select"></select>
+                </div>
               </div>
               <div class="opds-url-actions">
                 <button id="opdsEditUrl" class="ghost" type="button">Edit URL</button>
                 <button id="opdsSaveUrl" class="primary hidden" type="button">Save URL</button>
                 <button id="opdsCancelUrl" class="ghost hidden" type="button">Cancel</button>
                 <button id="opdsRevealUrl" class="ghost" type="button">Reveal</button>
-                <span class="opds-help-text">Saved URL is masked after entry and used when copying client connection links.</span>
               </div>
             </article>
 
@@ -3820,7 +3830,7 @@ body.colorscape-active #detailMagazineScanHost .gv-verify-evidence{background:rg
   </dialog>
 
 
-  <script src="/app.js?v=1.4.2-collections"></script>
+  <script src="/app.js?v=1.4.2-collection-types"></script>
 </body>
 </html>
 
