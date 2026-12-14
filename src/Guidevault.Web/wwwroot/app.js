@@ -17190,7 +17190,7 @@ function renderMetadataManager() {
         if (column.key === 'kind') return `<span class="metadata-kind-pill metadata-kind-preview-trigger" data-metadata-preview-id="${escapeForAttribute(metadataManagerItemId(item))}" title="Click and hold to preview cover">${libraryToolsKindHtml(item.kind)}</span>`;
         if (column.key === 'sourcePath') {
           const path = metadataManagerFieldValue(item, 'sourcePath');
-          return `<input class="metadata-manager-input wide readonly" value="${escapeForAttribute(path)}" readonly aria-readonly="true" aria-label="Source Path" title="${escapeForAttribute(path || 'Source path unavailable')}" />`;
+          return `<span class="metadata-manager-input readonly metadata-manager-source-path" title="${escapeForAttribute(path || 'Source path unavailable')}">${escapeHtml(path || '—')}</span>`;
         }
         if (column.key === 'metadataSource') return `<span class="metadata-source-text">${escapeHtml(item.metadataSource || '\u2014')}</span>`;
         if (column.key === 'category' && item.kind === 'Magazine') return '<span class="sub">—</span>';

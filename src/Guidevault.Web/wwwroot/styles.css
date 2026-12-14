@@ -22758,6 +22758,21 @@ body.guidevault-direct-reader-pending:not(.auth-locked) #guidevaultDirectReaderL
 #settingsMetadataManagerPanel .metadata-manager-table.gv-mm-compact .metadata-manager-input{width:100%;min-width:70px;max-width:100%;box-sizing:border-box}
 #settingsMetadataManagerPanel .metadata-manager-table.gv-mm-compact th:nth-child(1){width:32px}
 #settingsMetadataManagerPanel .metadata-manager-table.gv-mm-compact td{padding:7px 6px}
+/* Keep long server paths readable in both normal and compact Metadata Manager tables. */
+#settingsMetadataManagerPanel .metadata-manager-table .metadata-manager-input.metadata-manager-source-path{
+  display:block;
+  box-sizing:border-box;
+  width:520px;
+  min-width:520px;
+  max-width:520px;
+  height:auto;
+  white-space:normal;
+  overflow-wrap:anywhere;
+  line-height:1.4;
+  cursor:text!important;
+  user-select:text;
+  -webkit-user-select:text;
+}
 #settingsMetadataManagerPanel .metadata-manager-render-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 #settingsMetadataManagerPanel .metadata-manager-render-actions label{display:flex;align-items:center;gap:5px}
 #settingsMetadataManagerPanel .metadata-manager-table-footer{flex-wrap:wrap;gap:10px}
