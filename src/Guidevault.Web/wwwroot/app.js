@@ -16230,8 +16230,8 @@ const METADATA_MANAGER_ARRAY_FIELDS = new Set([
   'tags','associatedPlatforms','featuredGames','mentionedGames','featuredPlatforms','specialFeatures','includedExtras',
   'coveredGames','coveredPlatforms','guideTopics','charactersCovered','locationsCovered','includedSections','itemsCovered'
 ]);
-const METADATA_MANAGER_READONLY_COLUMNS = new Set(['kind','metadataSource']);
-const METADATA_MANAGER_WIDE_COLUMNS = new Set(['tags','magazineTitle','name','category','series','publisher','topics','summary','notes','webLink','associatedPlatforms','featuredGames','mentionedGames','featuredPlatforms','specialFeatures','includedExtras','coveredGames','coveredPlatforms','guideTopics','charactersCovered','locationsCovered','includedSections','itemsCovered','platformMatchTitle','platformResolverSource','coverSubject','barcodeUpcIssn']);
+const METADATA_MANAGER_READONLY_COLUMNS = new Set(['kind','metadataSource','sourcePath']);
+const METADATA_MANAGER_WIDE_COLUMNS = new Set(['tags','magazineTitle','name','category','series','publisher','topics','summary','notes','webLink','associatedPlatforms','featuredGames','mentionedGames','featuredPlatforms','specialFeatures','includedExtras','coveredGames','coveredPlatforms','guideTopics','charactersCovered','locationsCovered','includedSections','itemsCovered','platformMatchTitle','platformResolverSource','coverSubject','barcodeUpcIssn','sourcePath']);
 const METADATA_MANAGER_ALL_COLUMNS = [
   { key:'kind', label:'Type', description:'Manual, Strategy Guide, or Magazine.' },
   { key:'metadataStatus', label:'Status', description:'Metadata review workflow state.' },
@@ -16245,6 +16245,7 @@ const METADATA_MANAGER_ALL_COLUMNS = [
   { key:'publisher', label:'Publisher', description:'Publisher or game publisher.' },
   { key:'topics', label:'Topics / Games', description:'Main topic list used by the entry type.' },
   { key:'metadataSource', label:'Source', description:'Where the current metadata came from.' },
+  { key:'sourcePath', label:'Source Path', description:'Current file path as seen by the GuideVault server. Read-only; included in CSV exports when this column is visible.' },
   { key:'summary', label:'Summary', description:'Description or overview text.' },
   { key:'writer', label:'Writer', description:'Writer/author field.' },
   { key:'webLink', label:'Web Link', description:'Reference URL.' },
@@ -16295,7 +16296,7 @@ const METADATA_MANAGER_ALL_COLUMNS = [
 
 const METADATA_MANAGER_KIND_FILTERS = ['Manual', 'Hardware Manual', 'Strategy Guide', 'Magazine'];
 // GuideVault: content-specific Metadata Manager columns v1.
-const METADATA_MANAGER_COMMON_FIELDS = ['kind','metadataStatus','name','languageTag','region','publisher','pageCount','writer','summary','includedExtras','tags','notes','metadataSource'];
+const METADATA_MANAGER_COMMON_FIELDS = ['kind','metadataStatus','name','languageTag','region','publisher','pageCount','writer','summary','includedExtras','tags','notes','metadataSource','sourcePath'];
 const METADATA_MANAGER_GAME_FIELDS = ['gameTitle','category','franchise','developer','gamePublisher','gameReleaseYear','genre','charactersCovered'];
 const METADATA_MANAGER_AUTO_COLUMNS_BY_KIND = {
   'Hardware Manual': [...METADATA_MANAGER_COMMON_FIELDS,'category','manualType','year'],
@@ -16450,7 +16451,7 @@ function metadataManagerSearchText(item) {
     item.publisher, item.gamePublisher, item.year, item.gameReleaseYear, item.languageTag, item.region,
     item.coverSubject, ...itemArray(item.featuredGames), ...itemArray(item.mentionedGames),
     ...itemArray(item.coveredGames), metadataManagerTopicValue(item), item.metadataSource, item.summary,
-    ...itemArray(item.tags), item.fileName, item.relativePath, item.isbn10, item.isbn13, item.barcodeUpcIssn
+    ...itemArray(item.tags), item.fileName, item.relativePath, metadataManagerFieldValue(item, 'sourcePath'), item.isbn10, item.isbn13, item.barcodeUpcIssn
   ].join(' '));
 }
 
@@ -16533,6 +16534,7 @@ function metadataManagerSummaryStats(items) {
 }
 
 function metadataManagerFieldValue(item, field) {
+  if (field === 'sourcePath') return String(item?.path || item?.Path || '');
   if (field === 'metadataStatus') return metadataStatusOf(item);
   if (field === 'name') return metadataManagerItemName(item);
   if (field === 'manualType' && item?.kind === 'Manual') return gameManualTypeLabel(item.manualType);
@@ -16884,7 +16886,7 @@ function metadataManagerColumnGroupKey(column) {
   if (['guideType','edition','associatedPlatforms','coveredGames','coveredPlatforms','guideTopics','locationsCovered'].includes(key)) return 'strategy';
   if (['manualTitle','manualType','includedSections','controlScheme','itemsCovered','warrantySupport'].includes(key)) return 'manual';
   if (['magazineTitle','issueNumber','volume','coverDate','barcodeUpcIssn','issn','platformFocus','primarySystem','magazineCategory','coverSubject','featuredGames','mentionedGames','featuredPlatforms'].includes(key)) return 'magazine';
-  if (['metadataSource','platformMatchTitle','platformResolverSource'].includes(key)) return 'lookup';
+  if (['metadataSource','sourcePath','platformMatchTitle','platformResolverSource'].includes(key)) return 'lookup';
   return 'notes';
 }
 
@@ -17186,6 +17188,10 @@ function renderMetadataManager() {
           return `<select class="metadata-manager-input metadata-status-select" data-id="${escapeForAttribute(id)}" data-field="metadataStatus">${metadataStatusOptionsHtml(currentStatus)}</select>`;
         }
         if (column.key === 'kind') return `<span class="metadata-kind-pill metadata-kind-preview-trigger" data-metadata-preview-id="${escapeForAttribute(metadataManagerItemId(item))}" title="Click and hold to preview cover">${libraryToolsKindHtml(item.kind)}</span>`;
+        if (column.key === 'sourcePath') {
+          const path = metadataManagerFieldValue(item, 'sourcePath');
+          return `<input class="metadata-manager-input wide readonly" value="${escapeForAttribute(path)}" readonly aria-readonly="true" aria-label="Source Path" title="${escapeForAttribute(path || 'Source path unavailable')}" />`;
+        }
         if (column.key === 'metadataSource') return `<span class="metadata-source-text">${escapeHtml(item.metadataSource || '\u2014')}</span>`;
         if (column.key === 'category' && item.kind === 'Magazine') return '<span class="sub">—</span>';
         if (column.key === 'category' && preferredPlatformReadOnly) return `<input class="metadata-manager-input ${METADATA_MANAGER_WIDE_COLUMNS.has('category') ? 'wide' : ''} readonly" data-id="${escapeForAttribute(id)}" data-field="category" value="${escapeForAttribute(MULTI_PLATFORM_LABEL)}" readonly aria-readonly="true" title="Preferred Platform is read-only when Associated Platforms contains multiple systems." />`;
@@ -17315,7 +17321,7 @@ function metadataManagerSelectRendered(select = true) {
 }
 
 function metadataManagerMarkDirty(id, field, value) {
-  if (!id || !field) return;
+  if (!id || !field || METADATA_MANAGER_READONLY_COLUMNS.has(field)) return;
   const item = (state.items || []).find(i => metadataManagerItemId(i) === id);
   if (!item) return;
   if (field === 'category' && item.kind === 'Strategy Guide' && hasMultipleAssociatedPlatforms(item)) return;
