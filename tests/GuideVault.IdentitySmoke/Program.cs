@@ -345,6 +345,74 @@ try
     var injected = ItemMetadataJsonReader.Read(JsonSerializer.Deserialize<JsonElement>("""{"publisher":"New","fieldProvenance":{"publisher":{"source":"fake"}}}"""));
     Require(injected.FieldProvenance is null, "Untrusted payload could inject stored provenance");
     // Persistence failure must roll back both values and provenance in memory.
+    // Issue #25E: preview and write use identical conflict decisions; a stale
+    // revision rejects the entire chunk, not only the row that changed.
+    var conflictPath = Path.Combine(root, "metadata-conflicts.json");
+    var conflictStore = new MetadataStore(conflictPath);
+    var conflictItem = Manual("conflict", "Existing title") with
+    {
+        Publisher = "Original publication publisher", GamePublisher = "Original game publisher",
+        Year = "1997", GameReleaseYear = "1997", Region = "Japan", LanguageTag = "en",
+        Writer = "", Summary = "", Developer = ""
+    };
+    var deliberate = new MetadataWriteContext("Metadata save", "Manual edit");
+    var csvContext = new MetadataWriteContext("Bulk metadata save", "CSV import");
+    conflictStore.ResolveIncomingBatch(new[] { new BulkMetadataUpdateRequest(conflictItem.Id,
+        new ItemMetadataUpdate(Publisher: "Curated publisher"), WriteContext: deliberate, CurrentItem: conflictItem) });
+    var curated = conflictStore.GetDocumentCatalogOverride(conflictItem.Id)!;
+    var candidate = new BulkMetadataUpdateRequest(conflictItem.Id, new ItemMetadataUpdate(
+        Publisher: "Imported publisher", GamePublisher: "Imported game publisher", Writer: "New writer",
+        LanguageTag: "EN", Region: "", GameReleaseYear: "1998", MetadataSource: "CSV import"),
+        WriteContext: csvContext, CurrentItem: conflictItem);
+    var preview = conflictStore.ResolveIncomingBatch(new[] { candidate }, previewOnly: true).Single();
+    Require(preview.Conflicts.Any(c => c.Field == "publisher" && c.CurrentSource == "Manual edit" && c.IncomingSource == "CSV import")
+        && preview.Conflicts.Any(c => c.Field == "gamePublisher" && c.CurrentSource == "Legacy / unknown")
+        && preview.Update.Writer == "New writer" && preview.Update.Publisher is null && preview.Update.LanguageTag is null &&
+        preview.Update.Region is null && preview.Update.GameReleaseYear is null && preview.Update.Year is null,
+        "Preview did not preserve curated/legacy values, blanks and equivalent aliases");
+    Require(ReferenceEquals(curated, conflictStore.GetDocumentCatalogOverride(conflictItem.Id)), "Preview changed stored metadata");
+    var appliedConflict = conflictStore.ResolveIncomingBatch(new[] { candidate with { ExpectedRevision = preview.Revision } }).Single();
+    Require(appliedConflict.Conflicts.Count == preview.Conflicts.Count, "Preview and save conflicted differently");
+    var conflictReload = new MetadataStore(conflictPath);
+    var retained = conflictReload.ApplyOverride(conflictItem);
+    Require(retained.Publisher == "Curated publisher" && retained.GamePublisher == "Original game publisher" &&
+        retained.Writer == "New writer" && retained.GameReleaseYear == "1997", "Precedence failed after reload");
+    Require(conflictReload.GetDocumentCatalogOverride(conflictItem.Id)!.FieldProvenance!["publisher"].ChangedAt ==
+        curated.FieldProvenance!["publisher"].ChangedAt, "Held import rewrote curated provenance");
+    var other = Manual("other-conflict", "Other title") with { Writer = "" };
+    var otherRequest = new BulkMetadataUpdateRequest(other.Id, new ItemMetadataUpdate(Writer: "Should not save"), WriteContext: csvContext, CurrentItem: other);
+    var stale = false;
+    try { conflictReload.ResolveIncomingBatch(new[] { otherRequest, candidate with { ExpectedRevision = preview.Revision } }); }
+    catch (MetadataPreviewExpiredException) { stale = true; }
+    Require(stale && conflictReload.GetDocumentCatalogOverride(other.Id) is null, "Stale preview wrote part of a chunk");
+    var manualReplacement = conflictReload.ResolveIncomingBatch(new[] { candidate with
+    { Update = new ItemMetadataUpdate(Publisher: "Explicit replacement"), WriteContext = deliberate } }).Single();
+    Require(manualReplacement.Conflicts.Count == 0 && conflictReload.ApplyOverride(conflictItem).Publisher == "Explicit replacement",
+        "Deliberate unlocked edit blocked");
+    var invalidSource = conflictReload.ResolveIncomingBatch(new[] { candidate with {
+        Update = new ItemMetadataUpdate(Writer: "IGDB author", PublicationDate: "2024-99-99", Isbn13: "1234567890123"),
+        WriteContext = new MetadataWriteContext("Lookup", "IGDB") } }, previewOnly: true).Single();
+    Require(invalidSource.Update.Writer is null && invalidSource.Update.PublicationDate is null && invalidSource.Update.Isbn13 is null,
+        "Game provider wrote publication-owned fields");
+    var invalidDate = conflictReload.ResolveIncomingBatch(new[] { candidate with {
+        Update = new ItemMetadataUpdate(PublicationDate: "2024-99-99") } }, previewOnly: true).Single();
+    Require(invalidDate.Update.PublicationDate is null && invalidDate.Conflicts.Count == 1, "Invalid date was accepted");
+    var cold = conflictReload.ResolveIncomingBatch(new[] { new BulkMetadataUpdateRequest("cold-conflict",
+        new ItemMetadataUpdate(Publisher: "Unknown"), WriteContext: csvContext) }).Single();
+    Require(cold.Conflicts.Count == 1 && conflictReload.GetDocumentCatalogOverride("cold-conflict") is null,
+        "Cold cache import guessed that unknown fields were empty");
+    var lockedItem = Manual("locked-conflict", "Locked") with { Publisher = "Locked publisher",
+        MetadataLocks = new Dictionary<string, MetadataFieldLock> { ["publisher"] = new() } };
+    var lockedOutcome = conflictReload.ResolveIncomingBatch(new[] { new BulkMetadataUpdateRequest(lockedItem.Id,
+        new ItemMetadataUpdate(Publisher: "Import"), OverwriteLockedFields: true, WriteContext: csvContext, CurrentItem: lockedItem) }).Single();
+    Require(lockedOutcome.Update.Publisher is null && lockedOutcome.Conflicts.Any(c => c.Field == "publisher"),
+        "Import bypassed a locked field");
+    var spoofed = conflictReload.ResolveIncomingBatch(new[] { candidate with {
+        Update = new ItemMetadataUpdate(Publisher: "Spoofed embedded manual edit"),
+        WriteContext = new MetadataWriteContext("Native metadata import", "Manual edit", "Embedded GuideVault JSON") } }, previewOnly: true).Single();
+    Require(spoofed.Update.Publisher is null && spoofed.Conflicts.Single().IncomingSource == "Embedded GuideVault JSON",
+        "Embedded source label bypassed precedence");
+
     var failedProvenancePath = Path.Combine(root, "unwritable-provenance.json");
     Directory.CreateDirectory(failedProvenancePath);
     var failedProvenanceStore = new MetadataStore(failedProvenancePath);

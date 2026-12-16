@@ -25,9 +25,9 @@ public sealed record MetadataWriteContext(string Operation, string? ReportedSour
         var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var property in hints.EnumerateObject())
         {
-            if (!GuidevaultMetadataProvenance.IsTrackedField(property.Name) || property.Value.ValueKind != JsonValueKind.String) continue;
+            if (!(GuidevaultMetadataProvenance.IsTrackedField(property.Name) || property.Name is "metadataStatus" or "notes") || property.Value.ValueKind != JsonValueKind.String) continue;
             var value = property.Value.GetString();
-            if (value is "CSV import" or "JSON import" or "Manual edit" or "Magazine content scanner" or "Bulk normalize")
+            if (value is "CSV import" or "JSON import" or "Manual edit" or "Magazine content scanner" or "Bulk normalize" or "IGDB" or "Open Library")
                 result[property.Name] = value;
         }
         return result;
