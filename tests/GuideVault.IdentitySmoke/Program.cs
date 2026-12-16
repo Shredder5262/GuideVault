@@ -8,6 +8,28 @@ LibraryItem Manual(string id, string name, string region = "North America") => J
 { Id = id, Title = name, GameTitle = name, ManualTitle = name, Kind = "Manual", System = platform, Region = region,
     PrimarySystem = platform, PlatformFocus = "", GameReleaseYear = "", Year = "", AssociatedPlatforms = Array.Empty<string>(), CoveredPlatforms = Array.Empty<string>() }))!;
 void Require(bool condition, string message) { if (!condition) throw new Exception(message); }
+// DreamPause supplies absolute reader URLs; preserve the exact same-origin deep link.
+const string loginOrigin = "https://guidevault.example";
+Require(GuidevaultBrowserLoginTarget.TryNormalize(loginOrigin + "/?read=manual1&launchbox=1", loginOrigin, out var absoluteReaderTarget)
+    && absoluteReaderTarget == "/?read=manual1&launchbox=1", "Absolute DreamPause reader target was lost");
+Require(GuidevaultBrowserLoginTarget.TryNormalize("/?read=guide1", loginOrigin, out var relativeReaderTarget)
+    && relativeReaderTarget == "/?read=guide1", "Relative connector reader target was lost");
+foreach (var unsafeTarget in new[] { "//evil.example/", "https://evil.example/", "http://guidevault.example/", "/\\evil.example/", "/%2fevil.example/", "https://user@guidevault.example/", "javascript:alert(1)" })
+    Require(!GuidevaultBrowserLoginTarget.TryNormalize(unsafeTarget, loginOrigin, out _), "Unsafe browser login target accepted: " + unsafeTarget);
+// Resolve the checked-out web root from the test assembly, independent of the working directory.
+DirectoryInfo? sourceDir = new DirectoryInfo(AppContext.BaseDirectory);
+while (sourceDir != null && !Directory.Exists(Path.Combine(sourceDir.FullName, "src", "Guidevault.Web", "wwwroot")))
+    sourceDir = sourceDir.Parent;
+Require(sourceDir != null, "GuideVault source web root not found for icon validation");
+var webRoot = Path.Combine(sourceDir!.FullName, "src", "Guidevault.Web", "wwwroot");
+using (var iconManifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(webRoot, "assets", "icons", "platforms", "manifest.json"))))
+{
+    foreach (var icon in iconManifest.RootElement.EnumerateObject())
+    {
+        var relativeIcon = Uri.UnescapeDataString(icon.Value.GetString() ?? "").TrimStart('/');
+        Require(File.Exists(Path.Combine(webRoot, relativeIcon)), "Missing platform icon: " + icon.Name);
+    }
+}
 var games = new[] { Game("a", "Boxing Legends of the Ring", "Chavez II"), Game("b", "Chavez II", "Boxing Legends of the Ring"),
     Game("c", "Cannondale Cup", "Exertainment Mountain Bike Rally"), Game("d", "Exertainment Mountain Bike Rally", "Cannondale Cup"),
     Game("e", "Chavez", "Riddick Bowe Boxing"), Game("f", "Riddick Bowe Boxing", "Chavez") };

@@ -1821,7 +1821,12 @@ function readStoredLoginProfile(key = GUIDEVAULT_LOGIN_PROFILE_KEY, requirePassw
   try {
     const raw = localStorage.getItem(key);
     if (!raw) return null;
-    const profile = normalizeLoginProfile(JSON.parse(raw));
+    const stored = JSON.parse(raw);
+    if (stored && typeof stored === 'object' && stored.password) {
+      stored.password = '';
+      try { localStorage.setItem(key, JSON.stringify(stored)); } catch {}
+    }
+    const profile = normalizeLoginProfile(stored);
     if (!(profile.username || profile.email)) return null;
     if (requirePassword && !profile.password) return null;
     return profile;

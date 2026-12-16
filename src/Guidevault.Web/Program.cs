@@ -1653,6 +1653,8 @@ app.MapPost("/api/integrations/launchbox/open", (HttpRequest request, Guidevault
 
 app.MapPost("/api/integrations/launchbox/browser-login-link", (HttpRequest request, GuidevaultLaunchBoxBrowserLoginLinkRequest payload) =>
 {
+    request.HttpContext.Response.Headers.CacheControl = "no-store";
+    request.HttpContext.Response.Headers["Referrer-Policy"] = "no-referrer";
     var identity = string.IsNullOrWhiteSpace(payload?.Username) ? payload?.Email : payload.Username;
     if (!authenticationStore.ValidateCredentials(identity, payload?.Password, out var authenticatedUser) || authenticatedUser is null)
         return Results.Json(new { success = false, message = "The configured Guidevault username/email or password is incorrect." }, statusCode: StatusCodes.Status401Unauthorized);
@@ -1665,6 +1667,8 @@ app.MapPost("/api/integrations/launchbox/browser-login-link", (HttpRequest reque
 
 app.MapGet("/launchbox/browser-login", (HttpRequest request, HttpResponse response, string? token) =>
 {
+    response.Headers.CacheControl = "no-store";
+    response.Headers["Referrer-Policy"] = "no-referrer";
     var record = launchBoxBrowserLoginStore.Consume(token);
     if (record is null)
     {
@@ -1674,12 +1678,13 @@ app.MapGet("/launchbox/browser-login", (HttpRequest request, HttpResponse respon
 <h1>GuideVault LaunchBox link expired</h1>
 <p>Return to LaunchBox and open the manual or strategy guide again.</p>
 </body></html>
-""", "text/html");
+""", "text/html", statusCode: StatusCodes.Status401Unauthorized);
     }
 
     var authenticationSession = authenticationStore.CreateSessionForUser(record.UserId);
-    if (!string.IsNullOrWhiteSpace(authenticationSession))
-        SetGuidevaultAuthCookie(response, request, authenticationSession);
+    if (string.IsNullOrWhiteSpace(authenticationSession))
+        return Results.Content("GuideVault account is no longer available. Check your configured account.", "text/plain", statusCode: StatusCodes.Status401Unauthorized);
+    SetGuidevaultAuthCookie(response, request, authenticationSession);
 
     var profileJson = JsonSerializer.Serialize(new
     {
@@ -1706,9 +1711,6 @@ app.MapGet("/launchbox/browser-login", (HttpRequest request, HttpResponse respon
   const backupKey = 'guidevault.localLoginProfile.backup.v1';
   try {
     const existing = JSON.parse(localStorage.getItem(key) || '{}') || {};
-    if (existing && Object.keys(existing).length) {
-      try { localStorage.setItem(backupKey, JSON.stringify(existing)); } catch {}
-    }
     const now = new Date().toISOString();
     const merged = {
       ...existing,
@@ -1731,9 +1733,13 @@ app.MapGet("/launchbox/browser-login", (HttpRequest request, HttpResponse respon
 });
 
 
-app.MapGet("/launchbox/sign-in", (string? target) =>
+app.MapGet("/launchbox/sign-in", (HttpRequest request, HttpResponse response, string? target) =>
 {
-    var targetJson = JsonSerializer.Serialize(string.IsNullOrWhiteSpace(target) ? "/" : target);
+    response.Headers.CacheControl = "no-store";
+    response.Headers["Referrer-Policy"] = "no-referrer";
+    if (!GuidevaultBrowserLoginTarget.TryNormalize(target, PublicBaseUrl(request), out var safeTarget))
+        return Results.BadRequest(new { error = "Invalid GuideVault reader target." });
+    var targetJson = JsonSerializer.Serialize(safeTarget);
     var html = $$"""
 <!doctype html>
 <html>
@@ -1797,7 +1803,7 @@ app.MapGet("/launchbox/sign-in", (string? target) =>
     <div class="brand">Guide<span>Vault</span></div>
     <p class="small">LaunchBox connector browser sign-in</p>
     <h1>Sign in to GuideVault</h1>
-    <p>This creates or updates the local GuideVault browser profile for this browser, then opens the requested LaunchBox match.</p>
+    <p>Sign in securely to GuideVault, then open the requested LaunchBox match.</p>
     <label for="username">Username</label>
     <input id="username" name="username" autocomplete="username" required>
     <label for="email">Email</label>
@@ -1806,7 +1812,7 @@ app.MapGet("/launchbox/sign-in", (string? target) =>
     <input id="password" name="password" type="password" autocomplete="current-password" required>
     <button type="submit">Sign In and Open</button>
     <p class="status" id="status"></p>
-    <p class="small">GuideVault currently uses a local browser profile, so this only signs in this browser on this machine.</p>
+    <p class="small">Your password is verified by the server and is not saved in browser storage.</p>
   </form>
 <script>
 (() => {
@@ -1822,31 +1828,51 @@ app.MapGet("/launchbox/sign-in", (string? target) =>
     }
   } catch {}
   try { sessionStorage.setItem('guidevault.launchboxWebView.v1', '1'); } catch {}
-  form.addEventListener('submit', event => {
+  // Remove credentials left by earlier versions without deleting profile preferences.
+  for (const storageKey of [key, 'guidevault.localLoginProfile.backup.v1']) {
+    try {
+      const profile = JSON.parse(localStorage.getItem(storageKey) || 'null');
+      if (profile && typeof profile === 'object' && 'password' in profile) {
+        delete profile.password;
+        localStorage.setItem(storageKey, JSON.stringify(profile));
+      }
+    } catch {}
+  }
+  form.addEventListener('submit', async event => {
     event.preventDefault();
     const username = document.getElementById('username').value.trim();
-    const emailInput = document.getElementById('email').value.trim();
-    const password = document.getElementById('password').value;
-    if (!username || !password) {
+    const passwordInput = document.getElementById('password');
+    const button = form.querySelector('button');
+    if (!username || !passwordInput.value) {
       status.textContent = 'Username and password are required.';
       return;
     }
-    const email = emailInput || (username.includes('@') ? username : `${username}@guidevault.local`);
-    const now = new Date().toISOString();
-    let existing = {};
-    try { existing = JSON.parse(localStorage.getItem(key) || '{}') || {}; } catch {}
-    const profile = {
-      ...existing,
-      username,
-      email,
-      password,
-      avatarDataUrl: existing.avatarDataUrl || '',
-      createdAt: existing.createdAt || now,
-      updatedAt: now
-    };
-    localStorage.setItem(key, JSON.stringify(profile));
-    status.textContent = 'Signed in. Opening GuideVault...';
-    window.location.replace(target || '/');
+    button.disabled = true;
+    try {
+      const response = await fetch('/api/auth/login', {
+        method: 'POST', credentials: 'same-origin', cache: 'no-store',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ identity: username, password: passwordInput.value })
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || !data.authenticated) {
+        status.textContent = 'Sign-in failed. Verify your GuideVault credentials.';
+        return;
+      }
+      const user = data.user || {};
+      const profile = { username: user.username || username, email: user.email || '', password: '' };
+      try {
+        localStorage.setItem(key, JSON.stringify(profile));
+        localStorage.setItem('guidevault.localLoginProfile.backup.v1', JSON.stringify(profile));
+      } catch {}
+      status.textContent = 'Signed in. Opening GuideVault...';
+      window.location.replace(target || '/');
+    } catch {
+      status.textContent = 'GuideVault could not be reached. Try again.';
+    } finally {
+      passwordInput.value = '';
+      button.disabled = false;
+    }
   });
 })();
 </script>
@@ -12367,6 +12393,35 @@ internal sealed class GuidevaultLaunchBoxBrowserLoginRecord
     public DateTimeOffset ExpiresAt { get; set; } = DateTimeOffset.UtcNow.AddMinutes(3);
 }
 
+public static class GuidevaultBrowserLoginTarget
+{
+    public static bool TryNormalize(string? input, string baseUrl, out string target)
+    {
+        target = "/";
+        if (string.IsNullOrWhiteSpace(input)) return true;
+        var value = input.Trim();
+        if (value.Any(char.IsControl) || value.Contains('\\') || value.StartsWith("//", StringComparison.Ordinal)) return false;
+        if (!Uri.TryCreate(baseUrl, UriKind.Absolute, out var origin) ||
+            (origin.Scheme != Uri.UriSchemeHttp && origin.Scheme != Uri.UriSchemeHttps) ||
+            origin.UserInfo.Length != 0) return false;
+        Uri? destination;
+        if (value.StartsWith("/", StringComparison.Ordinal))
+        {
+            if (!Uri.TryCreate(origin, value, out destination)) return false;
+        }
+        else if (!Uri.TryCreate(value, UriKind.Absolute, out destination)) return false;
+        if (destination.Scheme != origin.Scheme || destination.Host != origin.Host ||
+            destination.Port != origin.Port || destination.UserInfo.Length != 0) return false;
+        var path = destination.AbsolutePath;
+        var decoded = Uri.UnescapeDataString(path);
+        if (!path.StartsWith("/", StringComparison.Ordinal) ||
+            decoded.StartsWith("//", StringComparison.Ordinal) || decoded.Contains('\\') ||
+            decoded.Any(char.IsControl)) return false;
+        target = destination.PathAndQuery + destination.Fragment;
+        return true;
+    }
+}
+
 internal sealed class GuidevaultLaunchBoxBrowserLoginStore
 {
     private readonly object syncRoot = new();
@@ -12379,10 +12434,8 @@ internal sealed class GuidevaultLaunchBoxBrowserLoginStore
     {
         var username = authenticatedUser.Username.Trim();
         var email = authenticatedUser.Email.Trim();
-        var target = (payload?.TargetUrl ?? string.Empty).Trim();
-        if (string.IsNullOrWhiteSpace(target)
-            || !target.StartsWith("/", StringComparison.Ordinal)
-            || target.StartsWith("//", StringComparison.Ordinal)) target = "/";
+        if (!GuidevaultBrowserLoginTarget.TryNormalize(payload?.TargetUrl, baseUrl, out var target))
+            return new GuidevaultLaunchBoxBrowserLoginLinkResult { Message = "Invalid GuideVault reader target." };
 
         var now = DateTimeOffset.UtcNow;
         var token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
