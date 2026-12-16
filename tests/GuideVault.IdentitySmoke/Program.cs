@@ -1,5 +1,6 @@
 using System.IO.Compression;
 using System.Text.Json;
+using Microsoft.AspNetCore.Http;
 
 const string platform = "Super Nintendo Entertainment System";
 GuidevaultLaunchBoxGame Game(string id, string name, string alias, string region = "North America") => new()
@@ -51,6 +52,94 @@ var coverageGames = games.Concat(new[] { Game("never", "No candidate", ""), Game
 coverageGames[^1].Platform = "Sega Dreamcast";
 var coverageManuals = manuals.Concat(new[] { Manual("orphan", "No title match"), Manual("otherManual", "Other platform") with { System = "Sega Dreamcast", PrimarySystem = "Sega Dreamcast" }, Manual("guide", "A guide") with { Kind = "Strategy Guide" } }).ToArray();
 GuidevaultLaunchBoxMatch Link(string game, string doc, string status, string kind = "Manual") => new() { LaunchBoxGameId = game, GuideVaultItemId = doc, MatchStatus = status, MatchType = kind };
+// Issue #21 Phase 2B: compatibility is explicit and only for the two old POST routes.
+const string openPath = "/api/integrations/launchbox/open";
+const string syncPath = "/api/integrations/launchbox/sync";
+const string pendingPath = openPath + "/pending";
+const string literaturePath = "/api/client/launchbox/game/goldeneye/literature";
+const string loginLinkPath = "/api/integrations/launchbox/browser-login-link";
+HttpRequest Request(string method, string path, string? cookie = null)
+{
+    var request = new DefaultHttpContext().Request;
+    request.Method = method;
+    request.Path = path;
+    if (cookie is not null) request.Headers.Cookie = GuidevaultLaunchBoxIngressPolicy.SessionCookieName + "=" + cookie;
+    return request;
+}
+Require(!GuidevaultLaunchBoxIngressPolicy.RequireAuthentication(null)
+    && !GuidevaultLaunchBoxIngressPolicy.RequireAuthentication("0")
+    && GuidevaultLaunchBoxIngressPolicy.RequireAuthentication("1"), "Unexpected legacy authentication mode");
+bool invalidModeRejected = false;
+try { GuidevaultLaunchBoxIngressPolicy.RequireAuthentication("typo"); }
+catch (InvalidOperationException) { invalidModeRejected = true; }
+Require(invalidModeRejected, "Invalid mode silently enabled anonymous compatibility");
+foreach (var route in new[] { openPath, syncPath, openPath.ToUpperInvariant() + "/", syncPath + "/" })
+{
+    Require(GuidevaultLaunchBoxIngressPolicy.AllowsAnonymous(Request("POST", route), false), "Legacy cookie-less POST contract changed: " + route);
+    Require(!GuidevaultLaunchBoxIngressPolicy.AllowsAnonymous(Request("POST", route), true), "Strict anonymous POST bypass: " + route);
+    Require(!GuidevaultLaunchBoxIngressPolicy.AllowsAnonymous(Request("POST", route, "expired"), false), "Invalid session can bypass authentication: " + route);
+    Require(!GuidevaultLaunchBoxIngressPolicy.AllowsAnonymous(Request("GET", route), false), "Incorrect HTTP method exempted: " + route);
+}
+foreach (var route in new[] { pendingPath, literaturePath, loginLinkPath, syncPath + "/cancel", openPath + "/unknown" })
+    Require(!GuidevaultLaunchBoxIngressPolicy.AllowsAnonymous(Request("POST", route), false), "Unexpected legacy exemption: " + route);
+
+var reader = new GuidevaultAuthenticatedUser("reader-a", "reader-a", "Reader A", "reader@example.test", "User",
+    new[] { "Login", "Read Only" }, new[] { "Game Manuals", "Strategy Guides" }, "Teen", false,
+    DateTimeOffset.UtcNow, DateTimeOffset.UtcNow);
+var noRead = reader with { Permissions = new[] { "Login" } };
+var noLogin = reader with { Permissions = new[] { "Read Only" } };
+var administrator = reader with { Role = "Admin" };
+Require(GuidevaultAuthorization.IsAllowed(reader, Request("POST", openPath), out _)
+    && GuidevaultAuthorization.IsAllowed(reader, Request("GET", pendingPath), out _)
+    && GuidevaultAuthorization.IsAllowed(reader, Request("GET", literaturePath), out _), "Reader's authenticated client routes were denied");
+Require(!GuidevaultAuthorization.IsAllowed(reader, Request("POST", syncPath), out _)
+    && GuidevaultAuthorization.IsAllowed(administrator, Request("POST", syncPath), out _), "Catalog writes must require an administrator");
+foreach (var account in new[] { noRead, noLogin })
+{
+    Require(!GuidevaultAuthorization.IsAllowed(account, Request("POST", openPath), out _)
+        && !GuidevaultAuthorization.IsAllowed(account, Request("GET", pendingPath), out _)
+        && !GuidevaultAuthorization.IsAllowed(account, Request("GET", literaturePath), out _), "Reader permissions were bypassed");
+}
+var goldeneyeManual = Manual("goldeneye-manual", "GoldenEye 007") with { LibraryName = "Game Manuals", Rating = "T" };
+var goldeneyeGuide = Manual("goldeneye-guide", "GoldenEye Strategy Guide") with { LibraryName = "Strategy Guides", Rating = "T", Kind = "Strategy Guide" };
+var hiddenManual = Manual("hidden", "Restricted manual") with { LibraryName = "Restricted", Rating = "T" };
+var matureManual = Manual("mature", "Age restricted manual") with { LibraryName = "Game Manuals", Rating = "M" };
+var goldeneyeItems = new[] { goldeneyeManual, goldeneyeGuide, hiddenManual, matureManual };
+var goldeneyeSnapshot = new GuidevaultLaunchBoxIntegrationData
+{
+    Games = new() { Game("goldeneye", "007:GoldenEye", "") },
+    Matches = new() { Link("goldeneye", goldeneyeManual.Id, "Confirmed"), Link("goldeneye", goldeneyeGuide.Id, "Confirmed", "Strategy Guide"),
+        Link("goldeneye", hiddenManual.Id, "Confirmed"), Link("goldeneye", matureManual.Id, "Confirmed") }
+};
+var visibleItems = GuidevaultUserAccess.Filter(reader, goldeneyeItems);
+Require(visibleItems.Select(item => item.Id).SequenceEqual(new[] { goldeneyeManual.Id, goldeneyeGuide.Id }), "Library or age restrictions not applied");
+GuidevaultLaunchBoxOpenResult Resolve(GuidevaultLaunchBoxOpenRequest request) =>
+    GuidevaultLaunchBoxMatcher.ResolveOpenRequest(goldeneyeSnapshot, visibleItems, request, loginOrigin, requireExactItemId: true);
+var resolvedManual = Resolve(new() { LaunchBoxGameId = "goldeneye", MatchType = "Manual" });
+Require(resolvedManual.Found && resolvedManual.ItemId == goldeneyeManual.Id
+    && resolvedManual.AbsoluteReaderUrl == loginOrigin + "/?read=goldeneye-manual", "Confirmed manual link failed when titles differ");
+Require(Resolve(new() { LaunchBoxGameId = "goldeneye", Kind = "Strategy Guide" }).ItemId == goldeneyeGuide.Id, "Legacy Kind alias failed");
+Require(Resolve(new() { ItemId = goldeneyeGuide.Id }).ItemId == goldeneyeGuide.Id, "Legacy ItemId alias failed");
+foreach (var id in new[] { hiddenManual.Id, matureManual.Id, "missing" })
+{
+    var denied = Resolve(new() { GuideVaultItemId = id, LaunchBoxGameId = "goldeneye" });
+    Require(!denied.Found && denied.ItemId == "" && denied.ItemTitle == "", "Restricted or missing explicit ID fell back to another item");
+}
+var legacyResolved = GuidevaultLaunchBoxMatcher.ResolveOpenRequest(goldeneyeSnapshot, goldeneyeItems,
+    new() { LaunchBoxGameId = "goldeneye", MatchType = "Manual" }, loginOrigin);
+Require(legacyResolved.Found && legacyResolved.ReaderUrl == "/?read=goldeneye-manual", "Legacy open DTO changed");
+var signals = new GuidevaultLaunchBoxOpenSignalStore();
+var firstSignal = signals.Enqueue(resolvedManual, reader.UserId);
+Require(signals.GetLatestAfter(0, "other-reader", true) is null, "Authenticated open signal leaked to another account");
+var secondSignal = signals.Enqueue(Resolve(new() { ItemId = goldeneyeGuide.Id }), "other-reader");
+Require(signals.GetLatestAfter(0, reader.UserId, true)?.SignalId == firstSignal.SignalId
+    && signals.GetLatestAfter(firstSignal.SignalId, reader.UserId, true) is null
+    && signals.GetLatestAfter(0, "other-reader", true)?.SignalId == secondSignal.SignalId, "Open signal cursor or account ownership failed");
+var legacySignal = signals.Enqueue(legacyResolved, null);
+Require(signals.GetLatestAfter(0, "other-reader", true)?.SignalId == legacySignal.SignalId
+    && signals.GetLatestAfter(0, "other-reader", false)?.SignalId == secondSignal.SignalId
+    && signals.GetLatestAfter(0, "third-reader", false) is null, "Legacy broadcast compatibility leaked into strict mode");
+
 var coverageSnapshot = new GuidevaultLaunchBoxIntegrationData { Games = coverageGames, Matches = new() {
     Link("a", "ma", "Confirmed"), Link("b", "mb", "AutoMatched"), Link("c", "mc", "Rejected"),
     Link("d", "md", "Ambiguous"), Link("e", "me", "NeedsMetadata"), Link("f", "missing", "Confirmed"),

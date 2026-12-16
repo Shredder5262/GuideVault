@@ -464,7 +464,11 @@ app.UseStaticFiles(new StaticFileOptions
     }
 });
 
-const string GuidevaultAuthCookieName = "guidevault_session";
+const string GuidevaultAuthCookieName = GuidevaultLaunchBoxIngressPolicy.SessionCookieName;
+var requireAuthenticatedLaunchBoxIngress = GuidevaultLaunchBoxIngressPolicy.RequireAuthentication(
+    Environment.GetEnvironmentVariable("GUIDEVAULT_REQUIRE_AUTHENTICATED_LAUNCHBOX_INGRESS"));
+if (!requireAuthenticatedLaunchBoxIngress)
+    app.Logger.LogWarning("Legacy LaunchBox anonymous sync/open compatibility is enabled. Verify the Windows connector before setting GUIDEVAULT_REQUIRE_AUTHENTICATED_LAUNCHBOX_INGRESS=1.");
 const string GuidevaultUserContextKey = "guidevault.authenticated-user";
 void SetGuidevaultAuthCookie(HttpResponse response, HttpRequest request, string token)
 {
@@ -491,13 +495,13 @@ bool IsGuidevaultPublicApiRequest(HttpRequest request)
         || path.Equals("/api/auth/invite", StringComparison.OrdinalIgnoreCase)
         || path.Equals("/api/auth/invite/accept", StringComparison.OrdinalIgnoreCase)) return true;
 
-    // These are existing connector ingress endpoints. Their payload/token
-    // protocols remain backward compatible while browser and administrative
-    // APIs are protected by the server session below.
+    // Only truly cookie-less legacy sync/open callers may use the temporary
+    // compatibility path. A supplied session (even an expired one) is validated.
+    if (GuidevaultLaunchBoxIngressPolicy.AllowsAnonymous(request, requireAuthenticatedLaunchBoxIngress)) return true;
+
+    // These endpoints authenticate their own credential/token payloads.
     if (HttpMethods.IsPost(request.Method)
-        && (path.Equals("/api/integrations/launchbox/sync", StringComparison.OrdinalIgnoreCase)
-            || path.Equals("/api/integrations/launchbox/open", StringComparison.OrdinalIgnoreCase)
-            || path.Equals("/api/integrations/launchbox/browser-login-link", StringComparison.OrdinalIgnoreCase)
+        && (path.Equals("/api/integrations/launchbox/browser-login-link", StringComparison.OrdinalIgnoreCase)
             || path.Equals("/api/home-assistant/command", StringComparison.OrdinalIgnoreCase))) return true;
 
     return false;
@@ -1612,22 +1616,28 @@ app.MapGet("/api/integrations/launchbox/manual-match/items", (string? q, string?
 
 app.MapGet("/api/integrations/launchbox/open/pending", (HttpRequest request, long? after) =>
 {
-    var signal = launchBoxOpenSignalStore.GetLatestAfter(after.GetValueOrDefault());
+    request.HttpContext.Response.Headers.CacheControl = "no-store";
     var currentUser = CurrentGuidevaultUser(request);
-    if (signal is null || currentUser is null) return Results.Ok((GuidevaultLaunchBoxOpenSignal?)null);
-    if (!currentUser.IsAdmin)
-    {
-        var item = cache.TryGetCachedItem(signal.ItemId);
-        if (item is null || !GuidevaultUserAccess.CanAccess(currentUser, item)) return Results.Ok((GuidevaultLaunchBoxOpenSignal?)null);
-    }
+    if (currentUser is null) return Results.Ok((GuidevaultLaunchBoxOpenSignal?)null);
+    var signal = launchBoxOpenSignalStore.GetLatestAfter(after.GetValueOrDefault(), currentUser.UserId,
+        allowLegacyBroadcast: !requireAuthenticatedLaunchBoxIngress);
+    if (signal is null) return Results.Ok((GuidevaultLaunchBoxOpenSignal?)null);
+    var item = cache.TryGetCachedItem(signal.ItemId);
+    if (item is null || !GuidevaultUserAccess.CanAccess(currentUser, item)) return Results.Ok((GuidevaultLaunchBoxOpenSignal?)null);
     return Results.Ok(signal);
 });
 
 app.MapPost("/api/integrations/launchbox/open", (HttpRequest request, GuidevaultLaunchBoxOpenRequest payload) =>
 {
+    request.HttpContext.Response.Headers.CacheControl = "no-store";
+    var currentUser = CurrentGuidevaultUser(request);
     var snapshot = launchBoxIntegrationStore.GetSnapshot();
-    var items = cache.GetItemsSnapshot();
-    var result = GuidevaultLaunchBoxMatcher.ResolveOpenRequest(snapshot, items, payload, PublicBaseUrl(request));
+    var allItems = cache.GetItemsSnapshot();
+    // Legacy cookie-less callers retain the old contract until strict mode is
+    // enabled. Authenticated callers must never resolve another user's items.
+    var items = currentUser is null ? allItems : VisibleLibraryItems(request, allItems);
+    var result = GuidevaultLaunchBoxMatcher.ResolveOpenRequest(snapshot, items, payload, PublicBaseUrl(request),
+        requireExactItemId: currentUser is not null);
     if (!result.Found) return Results.NotFound(result);
     launchBoxIntegrationStore.MarkConnectedSinceBoot();
 
@@ -1640,7 +1650,7 @@ app.MapPost("/api/integrations/launchbox/open", (HttpRequest request, Guidevault
     // for the legacy "open in active GuideVault tab" behavior.
     if (payload.BroadcastOpenSignal && !payload.SuppressOpenSignal)
     {
-        var signal = launchBoxOpenSignalStore.Enqueue(result);
+        var signal = launchBoxOpenSignalStore.Enqueue(result, currentUser?.UserId);
         RecordSystemEvent("Integration", "LaunchBox opened Guidevault item", $"{result.ItemTitle} was requested from LaunchBox and queued for open signal {signal.SignalId}.", "launchbox", result.ItemId, result.ItemTitle);
     }
     else
@@ -11533,15 +11543,21 @@ public static class GuidevaultLaunchBoxMatcher
         };
     }
 
-    public static GuidevaultLaunchBoxOpenResult ResolveOpenRequest(GuidevaultLaunchBoxIntegrationData data, IReadOnlyList<LibraryItem> guidevaultItems, GuidevaultLaunchBoxOpenRequest? request, string baseUrl)
+    public static GuidevaultLaunchBoxOpenResult ResolveOpenRequest(GuidevaultLaunchBoxIntegrationData data, IReadOnlyList<LibraryItem> guidevaultItems, GuidevaultLaunchBoxOpenRequest? request, string baseUrl, bool requireExactItemId = false)
     {
         var payload = request ?? new GuidevaultLaunchBoxOpenRequest();
-        var itemId = (payload.GuideVaultItemId ?? payload.ItemId ?? string.Empty).Trim();
+        var itemId = (string.IsNullOrWhiteSpace(payload.GuideVaultItemId) ? payload.ItemId ?? string.Empty : payload.GuideVaultItemId).Trim();
         LibraryItem? item = null;
         if (!string.IsNullOrWhiteSpace(itemId))
+        {
             item = guidevaultItems.FirstOrDefault(i => string.Equals(i.Id, itemId, StringComparison.OrdinalIgnoreCase));
+            // Do not substitute another document when an authenticated caller
+            // explicitly requests a missing or inaccessible item identifier.
+            if (item is null && requireExactItemId)
+                return new GuidevaultLaunchBoxOpenResult { Found = false, Message = "Requested GuideVault item was not found." };
+        }
 
-        var matchType = NormalizeMatchType(payload.MatchType ?? payload.Kind);
+        var matchType = NormalizeMatchType(string.IsNullOrWhiteSpace(payload.MatchType) ? payload.Kind : payload.MatchType);
         if (item is null)
         {
             var gameId = (payload.LaunchBoxGameId ?? string.Empty).Trim();
@@ -12502,13 +12518,14 @@ public sealed class GuidevaultLaunchBoxOpenSignal
     public string Message { get; set; } = string.Empty;
 }
 
-internal sealed class GuidevaultLaunchBoxOpenSignalStore
+public sealed class GuidevaultLaunchBoxOpenSignalStore
 {
     private readonly object syncRoot = new();
     private long nextSignalId;
-    private GuidevaultLaunchBoxOpenSignal? latest;
+    private GuidevaultLaunchBoxOpenSignal? latestLegacy;
+    private readonly Dictionary<string, GuidevaultLaunchBoxOpenSignal> latestByUser = new(StringComparer.OrdinalIgnoreCase);
 
-    public GuidevaultLaunchBoxOpenSignal Enqueue(GuidevaultLaunchBoxOpenResult result)
+    public GuidevaultLaunchBoxOpenSignal Enqueue(GuidevaultLaunchBoxOpenResult result, string? userId)
     {
         lock (syncRoot)
         {
@@ -12527,15 +12544,20 @@ internal sealed class GuidevaultLaunchBoxOpenSignalStore
                 DetailsUrl = result.DetailsUrl,
                 Message = result.Message
             };
-            latest = signal;
+            if (string.IsNullOrWhiteSpace(userId)) latestLegacy = signal;
+            else latestByUser[userId] = signal;
             return signal;
         }
     }
 
-    public GuidevaultLaunchBoxOpenSignal? GetLatestAfter(long afterSignalId)
+    public GuidevaultLaunchBoxOpenSignal? GetLatestAfter(long afterSignalId, string userId, bool allowLegacyBroadcast)
     {
         lock (syncRoot)
         {
+            latestByUser.TryGetValue(userId, out var latest);
+            if (allowLegacyBroadcast && latestLegacy is not null
+                && (latest is null || latestLegacy.SignalId > latest.SignalId))
+                latest = latestLegacy;
             return latest is not null && latest.SignalId > afterSignalId ? latest : null;
         }
     }
@@ -13617,6 +13639,35 @@ public sealed class GuidevaultUserInviteRequest
 
 public sealed record GuidevaultUserInviteResult(GuidevaultUserRecord User);
 
+// Phase 2B: explicit opt-in enforcement until the external Windows connector
+// has been verified. The credential-based browser login link is not exempted
+// here; it continues to validate its own credentials at its existing handler.
+public static class GuidevaultLaunchBoxIngressPolicy
+{
+    public const string SessionCookieName = "guidevault_session";
+
+    public static bool RequireAuthentication(string? value) => value?.Trim() switch
+    {
+        null or "" or "0" => false,
+        "1" => true,
+        _ => throw new InvalidOperationException("GUIDEVAULT_REQUIRE_AUTHENTICATED_LAUNCHBOX_INGRESS must be 0 or 1.")
+    };
+
+    public static bool IsOpen(HttpRequest request) =>
+        HttpMethods.IsPost(request.Method) && HasPath(request, "/api/integrations/launchbox/open");
+
+    public static bool IsPending(HttpRequest request) =>
+        (HttpMethods.IsGet(request.Method) || HttpMethods.IsHead(request.Method))
+        && HasPath(request, "/api/integrations/launchbox/open/pending");
+
+    public static bool AllowsAnonymous(HttpRequest request, bool requireAuthentication) =>
+        !requireAuthentication && !request.Cookies.ContainsKey(SessionCookieName)
+        && (IsOpen(request) || (HttpMethods.IsPost(request.Method) && HasPath(request, "/api/integrations/launchbox/sync")));
+
+    private static bool HasPath(HttpRequest request, string expected) =>
+        string.Equals(request.Path.Value?.TrimEnd('/'), expected, StringComparison.OrdinalIgnoreCase);
+}
+
 public static class GuidevaultAuthorization
 {
     private static readonly string[] AdministrativeGetPrefixes =
@@ -13653,10 +13704,12 @@ public static class GuidevaultAuthorization
             && path.EndsWith("/file", StringComparison.OrdinalIgnoreCase))
             return user.HasPermission("Download") || Denied("Download permission is required.", out message);
 
+        if (GuidevaultLaunchBoxIngressPolicy.IsOpen(request) || GuidevaultLaunchBoxIngressPolicy.IsPending(request))
+            return user.HasPermission("Read Only") || Denied("Read Only permission is required.", out message);
+
         if (HttpMethods.IsGet(request.Method) || HttpMethods.IsHead(request.Method))
         {
-            if (path.Equals("/api/integrations/launchbox/open/pending", StringComparison.OrdinalIgnoreCase)
-                || path.Equals("/api/tasks", StringComparison.OrdinalIgnoreCase)) return true;
+            if (path.Equals("/api/tasks", StringComparison.OrdinalIgnoreCase)) return true;
             if (AdministrativeGetPrefixes.Any(prefix => path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)))
                 return Denied("Administrator access is required.", out message);
             if (path.StartsWith("/api/client/", StringComparison.OrdinalIgnoreCase))
