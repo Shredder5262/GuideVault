@@ -6,7 +6,7 @@
   <title>Guidevault</title>
   <link rel="icon" type="image/x-icon" href="/assets/favicon.ico?v=0.9.228" />
   <link rel="shortcut icon" type="image/x-icon" href="/assets/favicon.ico?v=0.9.228" />
-  <link rel="stylesheet" href="/styles.css?v=1.4.2-collection-types" />
+  <link rel="stylesheet" href="/styles.css?v=1.4.2-issue21-phase1" />
 <style id="gv-magazine-scan-workspace-v1">
 #detailMagazineScanHost .gv-scan-workspace{display:grid;gap:12px;min-width:0;padding:0}
 #detailMagazineScanHost .gv-scan-card{border:1px solid var(--border,rgba(139,157,205,.25));border-radius:12px;padding:16px;background:var(--panel,rgba(128,145,190,.055));min-width:0}
@@ -1855,7 +1855,7 @@ body.colorscape-active #detailMagazineScanHost .gv-verify-evidence{background:rg
                   <span class="integration-source-icon integration-source-icon-image"><img src="assets/integrations/launchbox.png" alt="" /></span>
                   <div class="integration-accordion-title">
                     <h2>LaunchBox</h2><p class="sub">Read-only game catalog, platform imports, and literature coverage.</p>
-                    <p class="sub launchbox-connection-line"><span id="launchBoxConnectionBadge" class="launchbox-connection-badge disconnected">Disconnected</span><span id="launchBoxConnectionText">No successful LaunchBox connection since this server boot.</span></p>
+                    <p class="sub launchbox-connection-line"><span id="launchBoxConnectionBadge" class="launchbox-connection-badge unverified">Not tested</span><span id="launchBoxConnectionText">Use Test Connection to verify the saved source.</span></p>
                   </div>
                 <span class="integration-accordion-chevron" aria-hidden="true"><svg class="integration-chevron-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" focusable="false"><path d="M8.5 5 L15.5 12 L8.5 19" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg></span></summary>
                 <div class="integration-accordion-body">
@@ -1905,6 +1905,17 @@ body.colorscape-active #detailMagazineScanHost .gv-verify-evidence{background:rg
                       </div>
                     </div>
                     <p class="sub account-status launchbox-connector-status-line" id="launchBoxSourceStatus" aria-live="polite"></p>
+                    <dl class="launchbox-diagnostics-grid" aria-label="LaunchBox diagnostics">
+                      <div><dt>Source mode</dt><dd id="launchBoxDiagnosticMode">Unknown</dd></div>
+                      <div><dt>Last XML test attempt</dt><dd id="launchBoxDiagnosticAttempt">Not recorded</dd></div>
+                      <div><dt>Last successful XML test</dt><dd id="launchBoxDiagnosticSuccess">Not recorded</dd></div>
+                      <div><dt>Last catalog import</dt><dd id="launchBoxDiagnosticImport">Not recorded</dd></div>
+                      <div><dt>Last connector activity (this boot)</dt><dd id="launchBoxDiagnosticActivity">Not recorded</dd></div>
+                      <div><dt>Reported plugin version</dt><dd id="launchBoxDiagnosticVersion">Not reported</dd></div>
+                      <div><dt>Sampled platform XML</dt><dd id="launchBoxDiagnosticSample">Not tested</dd></div>
+                      <div><dt>Diagnostic code</dt><dd id="launchBoxDiagnosticCode">Not available</dd></div>
+                    </dl>
+                    <p id="launchBoxDiagnosticGuidance" class="sub" aria-live="polite"></p>
                     <p id="launchBoxCoverageStatus" class="sub account-status launchbox-connector-status-line" aria-live="polite"></p>
                     <div id="launchBoxJobSummary" class="server-files-writeback-callout launchbox-job-summary hidden"></div>
                     <div id="launchBoxCatalogPreview" class="launchbox-catalog-preview">
@@ -3830,7 +3841,7 @@ body.colorscape-active #detailMagazineScanHost .gv-verify-evidence{background:rg
   </dialog>
 
 
-  <script src="/app.js?v=1.4.2-collection-types"></script>
+  <script src="/app.js?v=1.4.2-issue21-phase1"></script>
 </body>
 </html>
 

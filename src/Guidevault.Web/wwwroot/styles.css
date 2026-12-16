@@ -23524,3 +23524,10 @@ body.colorscape-active.detail-page-mode #detailMagazineScanHost input[type=check
 #book .reader-cover-boundary-stack{border-radius:2px;overflow:hidden;}
 #book .reader-cover-boundary-sheet{display:block;pointer-events:none;z-index:3;max-width:none!important;max-height:none!important;background:transparent;}
 #book .reader-cover-boundary-shade{position:absolute;pointer-events:none;z-index:4;box-sizing:border-box;}
+
+/* LaunchBox direct XML diagnostics: neutral historical/unverified state. */
+.launchbox-connection-badge.unverified { color: #d8e5f3; background: rgba(132,150,171,.12); }
+.launchbox-diagnostics-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%, 190px),1fr)); gap:12px 20px; margin:12px 0; }
+.launchbox-diagnostics-grid div { min-width:0; }
+.launchbox-diagnostics-grid dt { font-size: .78rem; opacity:.8; }
+.launchbox-diagnostics-grid dd { margin:4px 0 0; font-weight:600; overflow-wrap:anywhere; }

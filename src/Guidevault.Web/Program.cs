@@ -104,6 +104,8 @@ var launchBoxIntegrationStore = new GuidevaultLaunchBoxIntegrationStore(launchBo
 // GUIDEVAULT_LAUNCHBOX_CONTROLLED_V1: Source configuration never includes machine-specific IDs in links.
 var launchBoxSourceSettingsStore = new GuidevaultLaunchBoxSourceSettingsStore(
     Path.Combine(dataRoot, "config", "launchbox.source.json"));
+var launchBoxDiagnosticsStore = new GuidevaultLaunchBoxDiagnosticsStore(
+    Path.Combine(dataRoot, "config", "launchbox.diagnostics.json"));
 // Confirmed edition relationships survive LaunchBox resyncs and are backed up with /data/config.
 var launchBoxEditionGroupsStore = new GuidevaultLaunchBoxEditionGroupsStore(
     Path.Combine(dataRoot, "config", "launchbox.edition-groups.json"));
@@ -765,6 +767,7 @@ app.MapGet("/api/integrations/launchbox/status", () =>
     var job = launchBoxIntegrationStore.GetJobSnapshot();
     var connection = launchBoxIntegrationStore.GetConnectionSnapshot();
     var coverage = GuidevaultLaunchBoxMatcher.BuildCoverage(snapshot, cache.GetItemsSnapshot());
+    var sourceRoot = launchBoxSourceSettingsStore.Get().RootPath;
     return Results.Ok(new
     {
         enabled = true,
@@ -772,6 +775,9 @@ app.MapGet("/api/integrations/launchbox/status", () =>
         configured = snapshot.Games.Count > 0,
         connectedSinceBoot = connection.ConnectedSinceBoot,
         connectedSinceBootAt = connection.ConnectedSinceBootAt,
+        lastConnectorActivityAt = connection.LastConnectedAt,
+        directSourceConfigured = !string.IsNullOrWhiteSpace(sourceRoot),
+        sourceDiagnostics = launchBoxDiagnosticsStore.Get(sourceRoot),
         source = snapshot.Source,
         pluginVersion = snapshot.PluginVersion,
         lastSyncedAt = snapshot.LastSyncedAt,
@@ -809,26 +815,30 @@ app.MapGet("/api/integrations/launchbox/source", () =>
 
 app.MapPut("/api/integrations/launchbox/source", (GuidevaultLaunchBoxSourceSettings input) =>
 {
-    try { return (IResult)Results.Ok(launchBoxSourceSettingsStore.Save(input)); }
+    try
+    {
+        var saved = launchBoxSourceSettingsStore.Save(input);
+        launchBoxDiagnosticsStore.Invalidate(saved.RootPath);
+        return (IResult)Results.Ok(saved);
+    }
     catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException)
     { return (IResult)Results.BadRequest(new { error = ex.Message }); }
 });
 
-// GUIDEVAULT_LAUNCHBOX_DIRECT_SOURCE_BADGE_FIX_V1
+// Phase 1: test direct XML health independently of legacy connector activity.
 app.MapGet("/api/integrations/launchbox/source/test", () =>
 {
-    try
+    var root = launchBoxSourceSettingsStore.Get().RootPath;
+    var test = launchBoxDiagnosticsStore.Test(root);
+    if (test.Ok)
     {
-        var root = launchBoxSourceSettingsStore.Get().RootPath;
-        var inspection = GuidevaultLaunchBoxCatalogReader.Inspect(root);
-        // An XML source is a successful LaunchBox connection even when the legacy plugin is absent.
-        // Do not mark connected if the directory exists but contains no platform XML files.
-        if (Directory.EnumerateFiles(Path.Combine(root, "Data", "Platforms"), "*.xml", SearchOption.TopDirectoryOnly).Any())
-            launchBoxIntegrationStore.MarkConnectedSinceBoot();
-        return (IResult)Results.Ok(inspection);
+        launchBoxIntegrationStore.MarkConnectedSinceBoot(connectorActivity: false);
+        return (IResult)Results.Ok(new { test.Ok, test.RootPath, test.PlatformCount, test.Platforms, test.Diagnostics,
+            note = "Only catalog XML is read; LaunchBox is never modified. Paths inside game XML are not used as match keys." });
     }
-    catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or IOException or UnauthorizedAccessException)
-    { return (IResult)Results.BadRequest(new { error = ex.Message }); }
+    return (IResult)Results.BadRequest(new { error = test.Diagnostics.Message,
+        code = test.Diagnostics.Code, guidance = test.Diagnostics.Guidance,
+        diagnostics = test.Diagnostics, platforms = test.Platforms });
 });
 
 app.MapPost("/api/integrations/launchbox/catalog/preview", (GuidevaultLaunchBoxScopedRequest payload) =>
@@ -9300,6 +9310,7 @@ public sealed class GuidevaultLaunchBoxConnectionState
 {
     public bool ConnectedSinceBoot { get; set; }
     public DateTimeOffset? ConnectedSinceBootAt { get; set; }
+    public DateTimeOffset? LastConnectedAt { get; set; }
 }
 
 public sealed class GuidevaultLaunchBoxIntegrationStore
@@ -9310,6 +9321,7 @@ public sealed class GuidevaultLaunchBoxIntegrationStore
     private GuidevaultLaunchBoxIntegrationData _data;
     private GuidevaultLaunchBoxSyncJobStatus _job = new();
     private DateTimeOffset? _connectedSinceBootAt;
+    private DateTimeOffset? _lastConnectedAt;
     private CancellationTokenSource? _jobCancellation;
     private int _jobSequence;
 
@@ -9370,16 +9382,19 @@ public sealed class GuidevaultLaunchBoxIntegrationStore
             return new GuidevaultLaunchBoxConnectionState
             {
                 ConnectedSinceBoot = _connectedSinceBootAt.HasValue,
-                ConnectedSinceBootAt = _connectedSinceBootAt
+                ConnectedSinceBootAt = _connectedSinceBootAt,
+                LastConnectedAt = _lastConnectedAt
             };
         }
     }
 
-    public void MarkConnectedSinceBoot()
+    public void MarkConnectedSinceBoot(bool connectorActivity = true)
     {
         lock (_gate)
         {
-            _connectedSinceBootAt ??= DateTimeOffset.UtcNow;
+            var now = DateTimeOffset.UtcNow;
+            if (connectorActivity) _lastConnectedAt = now;
+            _connectedSinceBootAt ??= now;
         }
     }
 
@@ -9454,7 +9469,6 @@ public sealed class GuidevaultLaunchBoxIntegrationStore
             _data.LaunchBoxRoot = safeRequest.LaunchBoxRoot?.Trim() ?? string.Empty;
             _data.PluginVersion = safeRequest.PluginVersion?.Trim() ?? string.Empty;
             _data.LastSyncedAt = DateTimeOffset.UtcNow;
-            _connectedSinceBootAt ??= _data.LastSyncedAt;
 
             if (mergeSelectedPlatforms)
             {
@@ -9483,9 +9497,12 @@ public sealed class GuidevaultLaunchBoxIntegrationStore
                 .ToList();
 
             Save();
+            _connectedSinceBootAt ??= _data.LastSyncedAt;
+            if (!string.Equals(_data.Source, "LaunchBox XML", StringComparison.OrdinalIgnoreCase))
+                _lastConnectedAt = _data.LastSyncedAt;
             var message = mergeSelectedPlatforms
                 ? $"LaunchBox selected platform sync imported {games.Count} game(s) across {selectedPlatforms.Count} platform(s). Other previously synced platforms were preserved."
-                : "LaunchBox games imported. Matching will run in the background.";
+                : "LaunchBox games imported. No automatic matching was started.";
             return BuildImportResultLocked(message);
         }
     }

@@ -4317,25 +4317,56 @@ function launchBoxCoverageMetric(label, value, sub = '') {
 
 function renderLaunchBoxConnectionIndicators() {
   const status = state.launchBox.status || {};
-  const connected = !!status.connectedSinceBoot;
-  const connectedAt = status.connectedSinceBootAt || status.lastConnectedAt || '';
-  const label = connected ? 'Connected' : 'Disconnected';
-  const detail = connected
-    ? `LaunchBox connected to GuideVault during this server boot${connectedAt ? ` at ${new Date(connectedAt).toLocaleString()}` : ''}.`
-    : 'No successful LaunchBox connection since this server boot.';
-  const badgeIds = ['launchBoxConnectionBadge'];
-  badgeIds.forEach(id => {
-    const el = $(id);
-    if (!el) return;
-    el.textContent = label;
-    el.title = detail;
-    el.classList.toggle('connected', connected);
-    el.classList.toggle('disconnected', !connected);
-    el.dataset.state = connected ? 'connected' : 'disconnected';
-  });
+  const diagnostics = status.sourceDiagnostics || {};
+  const format = value => value && Number.isFinite(Date.parse(value)) && new Date(value).getUTCFullYear() > 1
+    ? new Date(value).toLocaleString() : 'Not recorded';
+  let health = 'untested';
+  let label = 'Not tested';
+  let detail = 'Connection status is not available. Use Test Connection to verify the saved source.';
+  if (status.statusUnavailable) {
+    health = 'failed'; label = 'Unavailable';
+    detail = 'GuideVault status request failed. Check the server connection or sign in again.';
+  } else if (status.directSourceConfigured) {
+    health = diagnostics.state || 'untested';
+    // A positive test is evidence at a point in time, not a persistent heartbeat.
+    if (health === 'connected' && Date.now() - Date.parse(diagnostics.lastAttemptAt) >= 5 * 60 * 1000) health = 'stale';
+    label = ({connected:'Connected', failed:'Disconnected', stale:'Retest required', untested:'Not tested'})[health] || 'Not tested';
+    detail = health === 'stale' ? 'Previous XML connection test succeeded; current availability is unverified.' : (diagnostics.message || detail);
+  } else if (status.directSourceConfigured === false) {
+    health = 'untested';
+    label = status.lastConnectorActivityAt ? 'Connector activity' : 'Not configured';
+    detail = status.lastConnectorActivityAt
+      ? 'Legacy connector contacted GuideVault; ongoing connectivity and reader health are unverified.'
+      : 'No direct XML source configured. Save a source path or use the legacy connector.';
+  }
+  const badge = $('launchBoxConnectionBadge');
+  if (badge) {
+    badge.textContent = label; badge.title = detail;
+    badge.classList.toggle('connected', health === 'connected');
+    badge.classList.toggle('disconnected', health === 'failed');
+    badge.classList.toggle('unverified', health !== 'connected' && health !== 'failed');
+    badge.dataset.state = health;
+  }
   const text = $('launchBoxConnectionText');
   if (text) text.textContent = detail;
+  const fields = {
+    launchBoxDiagnosticMode: status.statusUnavailable || status.directSourceConfigured === undefined ? 'Unknown' : status.directSourceConfigured ? 'Direct XML' : 'Legacy connector / no direct source',
+    launchBoxDiagnosticAttempt: format(diagnostics.lastAttemptAt),
+    launchBoxDiagnosticSuccess: format(diagnostics.lastSuccessfulAt),
+    launchBoxDiagnosticImport: format(status.lastSyncedAt),
+    launchBoxDiagnosticActivity: format(status.lastConnectorActivityAt),
+    launchBoxDiagnosticVersion: status.pluginVersion || 'Not reported',
+    launchBoxDiagnosticSample: diagnostics.samplePlatform || 'Not tested',
+    launchBoxDiagnosticCode: health === 'stale' ? 'RETEST_REQUIRED' : diagnostics.code || 'Not available',
+    launchBoxDiagnosticGuidance: (health === 'stale' ? 'Run Test Connection again.' : diagnostics.guidance || '') +
+      (diagnostics.historySaved === false ? ' Diagnostic history could not be saved to the server data directory.' : '')
+  };
+  for (const [id, value] of Object.entries(fields)) { const el = $(id); if (el) el.textContent = value; }
 }
+setInterval(() => {
+  const badge = $('launchBoxConnectionBadge');
+  if (badge && badge.getClientRects().length && state.launchBox.status) renderLaunchBoxConnectionIndicators();
+}, 30000);
 function renderLaunchBoxCoverage() {
   const status = state.launchBox.status || {};
   renderLaunchBoxConnectionIndicators();
@@ -4403,7 +4434,7 @@ async function loadLaunchBoxCoverage(showStatus = false, suppressToast = false) 
     await loadLaunchBoxReview(false, suppressToast);
   } catch (err) {
     console.error('Unable to load LaunchBox coverage', err);
-    state.launchBox.status = { connectedSinceBoot: false };
+    state.launchBox.status = { statusUnavailable: true };
     renderLaunchBoxConnectionIndicators();
     setLaunchBoxCoverageStatus(`Unable to load LaunchBox coverage: ${err?.message || err}`, 'error', suppressToast);
   }
@@ -28859,7 +28890,7 @@ initializeGuidevaultAuthAndApp();
 async function launchBoxControlledApi(url, options = {}) {
   const response = await fetch(url, { cache: 'no-store', ...options });
   const json = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(json.error || `HTTP ${response.status}`);
+  if (!response.ok) { const error = new Error(json.error || `HTTP ${response.status}`); error.details = json; throw error; }
   return json;
 }
 function launchBoxControlledMessage(id, text, ok = false) {
@@ -28897,23 +28928,45 @@ async function saveLaunchBoxSource() {
       body: JSON.stringify({ rootPath: $('launchBoxSourceRoot')?.value.trim() || '' })
     });
     launchBoxControlledMessage('launchBoxSourceStatus', `Source saved: ${data.rootPath || '(unset)'}. Test connection to inspect the XML files.`, true);
-    await testLaunchBoxSource(false);
+    if (data.rootPath) await testLaunchBoxSource(false);
+    else {
+      const select = $('launchBoxCatalogPlatform');
+      if (select) select.innerHTML = '<option value="">Test connection to list platforms</option>';
+      await loadLaunchBoxCoverage(false, true);
+    }
   } catch (err) { launchBoxControlledMessage('launchBoxSourceStatus', err.message); }
 }
 async function testLaunchBoxSource(showStatus = true) {
   invalidateLaunchBoxXmlPreview();
+  const button = $('launchBoxTestSource');
+  if (button) button.disabled = true;
+  const select = $('launchBoxCatalogPlatform');
+  if (select) select.innerHTML = '<option value="">Testing connection…</option>';
+  let unverifiedRequest = false;
+  setConnectorTestStatus('launchBoxSourceStatus', 'LaunchBox', 'Testing saved XML source…', 'info');
   try {
     const result = await launchBoxControlledApi('/api/integrations/launchbox/source/test');
-    const select = $('launchBoxCatalogPlatform');
+    if (!result.ok) throw new Error('No readable platform XML was verified.');
     if (select) select.innerHTML = '<option value="">Select platform XML</option>' +
       (result.platforms || []).map(p => `<option value="${escapeForAttribute(p)}">${escapeHtml(p)}</option>`).join('');
-    if (showStatus) setConnectorTestStatus('launchBoxSourceStatus', 'LaunchBox', `Read-only connection verified: ${(result.platforms || []).length} platform XML files.`, 'success');
-    // GUIDEVAULT_LAUNCHBOX_DIRECT_SOURCE_BADGE_REFRESH_V1
-    // The status badge is based on /status, not /source/test, so refresh it after a successful test.
-    await loadLaunchBoxCoverage(false, true);
+    const message = result.diagnostics?.message || 'Read-only XML connection verified.';
+    if (showStatus) setConnectorTestStatus('launchBoxSourceStatus', 'LaunchBox', message, 'success');
+    else launchBoxControlledMessage('launchBoxSourceStatus', message, true);
   } catch (err) {
-    if (showStatus) setConnectorTestStatus('launchBoxSourceStatus', 'LaunchBox', `Connection failed: ${err?.message || err}`, 'error');
-    else launchBoxControlledMessage('launchBoxSourceStatus', err.message);
+    unverifiedRequest = !err?.details?.diagnostics;
+    if (select) select.innerHTML = '<option value="">Select platform XML</option>' +
+      (err?.details?.platforms || []).map(p => `<option value="${escapeForAttribute(p)}">${escapeHtml(p)}</option>`).join('');
+    const message = `Connection failed: ${err?.message || err}${err?.details?.guidance ? ' ' + err.details.guidance : ''}`;
+    if (showStatus) setConnectorTestStatus('launchBoxSourceStatus', 'LaunchBox', message, 'error');
+    else launchBoxControlledMessage('launchBoxSourceStatus', message);
+  } finally {
+    // Refresh after BOTH outcomes so the badge never retains an earlier successful test.
+    await loadLaunchBoxCoverage(false, true);
+    if (unverifiedRequest) {
+      state.launchBox.status = { ...state.launchBox.status, statusUnavailable: true };
+      renderLaunchBoxConnectionIndicators();
+    }
+    if (button) button.disabled = false;
   }
 }
 async function previewLaunchBoxCatalog() {

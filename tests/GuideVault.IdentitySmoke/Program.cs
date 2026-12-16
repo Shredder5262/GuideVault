@@ -47,6 +47,41 @@ var root = Path.Combine(Path.GetTempPath(), "gv-identity-" + Guid.NewGuid().ToSt
 try
 {
     Directory.CreateDirectory(root);
+    // Issue #21: source tests must never mutate LaunchBox or infer health from connector traffic.
+    var diagnosticRoot = Path.Combine(root, "lb-source");
+    var diagnosticPath = Path.Combine(root, "launchbox.diagnostics.json");
+    var diagnosticClock = new DiagnosticTestClock();
+    var diagnostics = new GuidevaultLaunchBoxDiagnosticsStore(diagnosticPath, diagnosticClock);
+    Require(diagnostics.Get(diagnosticRoot).State == "untested", "Untested source appeared connected");
+    Require(diagnostics.Test(diagnosticRoot).Diagnostics.Code == "PLATFORM_FOLDER_MISSING", "Missing XML folder misclassified");
+    var platformFolder = Path.Combine(diagnosticRoot, "Data", "Platforms");
+    Directory.CreateDirectory(platformFolder);
+    Require(diagnostics.Test(diagnosticRoot).Diagnostics.Code == "NO_PLATFORM_XML", "Empty XML folder passed connection test");
+    var testXml = Path.Combine(platformFolder, "Test.xml");
+    File.WriteAllText(testXml, "<LaunchBox><Game>");
+    Require(diagnostics.Test(diagnosticRoot).Diagnostics.Code == "PLATFORM_XML_INVALID", "Malformed XML passed connection test");
+    File.WriteAllText(testXml, "<LaunchBox><Game><ID>test-id</ID><Title>Test Game</Title><Platform>Test</Platform></Game></LaunchBox>");
+    var originalXml = File.ReadAllText(testXml);
+    var success = diagnostics.Test(diagnosticRoot);
+    Require(success.Ok && success.PlatformCount == 1 && success.Diagnostics.LastSuccessfulAt.HasValue, "Valid XML failed diagnostics");
+    Require(File.ReadAllText(testXml) == originalXml, "Diagnostics modified LaunchBox XML");
+    var restarted = new GuidevaultLaunchBoxDiagnosticsStore(diagnosticPath, diagnosticClock);
+    Require(restarted.Get(diagnosticRoot).State == "stale" && restarted.Get(diagnosticRoot).LastSuccessfulAt == success.Diagnostics.LastSuccessfulAt, "Restart lost history or claimed live connection");
+    diagnosticClock.Advance(TimeSpan.FromMinutes(6));
+    Require(diagnostics.Get(diagnosticRoot).State == "stale", "Old test still claimed live connection");
+    File.Delete(testXml);
+    var failed = diagnostics.Test(diagnosticRoot);
+    Require(!failed.Ok && diagnostics.Get(diagnosticRoot).State == "failed" && failed.Diagnostics.LastSuccessfulAt == success.Diagnostics.LastSuccessfulAt, "Failure did not preserve last success and invalidate health");
+    Require(new GuidevaultLaunchBoxDiagnosticsStore(diagnosticPath, diagnosticClock).Get(diagnosticRoot).State == "failed", "Failure not persisted");
+    var changedRoot = Path.Combine(root, "different-lb-source");
+    diagnostics.Invalidate(changedRoot);
+    Require(diagnostics.Get(changedRoot).State == "untested" && diagnostics.Get(changedRoot).LastSuccessfulAt is null, "New path inherited old source health");
+    var legacyStatus = new GuidevaultLaunchBoxIntegrationStore(Path.Combine(root, "diagnostic-legacy.json"));
+    legacyStatus.MarkConnectedSinceBoot(connectorActivity: false);
+    Require(legacyStatus.GetConnectionSnapshot().LastConnectedAt is null, "XML test counted as legacy connector activity");
+    legacyStatus.MarkConnectedSinceBoot();
+    Require(legacyStatus.GetConnectionSnapshot().LastConnectedAt.HasValue, "Legacy activity timestamp missing");
+
     var customizePath = Path.Combine(root, "customize.settings.json");
     var firstLoad = new GuidevaultCustomizeSettingsStore(customizePath);
     Require(!firstLoad.GetSettings().HasSavedSettings && !File.Exists(customizePath), "Reading default settings created a saved layout");
@@ -155,3 +190,10 @@ try
 }
 finally { Directory.Delete(root, true); }
 Console.WriteLine("GuideVault identity smoke tests passed.");
+
+sealed class DiagnosticTestClock : TimeProvider
+{
+    private DateTimeOffset _now = new(2026, 12, 16, 12, 0, 0, TimeSpan.Zero);
+    public override DateTimeOffset GetUtcNow() => _now;
+    public void Advance(TimeSpan duration) => _now += duration;
+}
