@@ -4358,7 +4358,7 @@ function renderLaunchBoxConnectionIndicators() {
     launchBoxDiagnosticVersion: status.pluginVersion || 'Not reported',
     launchBoxDiagnosticSample: diagnostics.samplePlatform || 'Not tested',
     launchBoxDiagnosticCode: health === 'stale' ? 'RETEST_REQUIRED' : diagnostics.code || 'Not available',
-    launchBoxDiagnosticGuidance: (health === 'stale' ? 'Run Test Connection again.' : diagnostics.guidance || '') +
+    launchBoxDiagnosticGuidance: (health === 'stale' ? 'Run Test Connection again.' : health === 'connected' && diagnostics.code === 'OK' ? 'One platform XML sampled; Windows reader not tested.' : diagnostics.guidance || '') +
       (diagnostics.historySaved === false ? ' Diagnostic history could not be saved to the server data directory.' : '')
   };
   for (const [id, value] of Object.entries(fields)) { const el = $(id); if (el) el.textContent = value; }
@@ -28905,12 +28905,18 @@ function launchBoxControlledMessage(id, text, ok = false) {
 function renderLaunchBoxCatalogPlaceholder() {
   const host = $('launchBoxCatalogPreview');
   if (!host) return;
-  host.innerHTML = `<div class="launchbox-catalog-placeholder"><strong>No platform preview yet.</strong><span>Test the connection, choose a platform XML, then preview the import to review counts, additions, removals, and warnings here.</span></div>`;
+  host.innerHTML = `<div class="launchbox-catalog-placeholder"><strong>No platform preview yet.</strong><span>Choose a platform XML and select Preview Platform Import.</span></div>`;
 }
 function invalidateLaunchBoxXmlPreview() {
   launchBoxXmlPreview = null;
   if ($('launchBoxImportCatalog')) $('launchBoxImportCatalog').disabled = true;
   renderLaunchBoxCatalogPlaceholder();
+  launchBoxControlledMessage('launchBoxImportStatus', '');
+}
+function setLaunchBoxImportStatus(message, tone = '') {
+  launchBoxControlledMessage('launchBoxImportStatus', message, tone === 'success');
+  const el = $('launchBoxImportStatus');
+  if (el) el.dataset.tone = tone;
 }
 async function loadLaunchBoxSource() {
   try {
@@ -28949,9 +28955,9 @@ async function testLaunchBoxSource(showStatus = true) {
     if (!result.ok) throw new Error('No readable platform XML was verified.');
     if (select) select.innerHTML = '<option value="">Select platform XML</option>' +
       (result.platforms || []).map(p => `<option value="${escapeForAttribute(p)}">${escapeHtml(p)}</option>`).join('');
-    const message = result.diagnostics?.message || 'Read-only XML connection verified.';
-    if (showStatus) setConnectorTestStatus('launchBoxSourceStatus', 'LaunchBox', message, 'success');
-    else launchBoxControlledMessage('launchBoxSourceStatus', message, true);
+    // The header already renders the verified result; do not repeat it in the source card.
+    if (showStatus) setConnectorTestStatus('launchBoxSourceStatus', 'LaunchBox', '', 'success');
+    else launchBoxControlledMessage('launchBoxSourceStatus', '');
   } catch (err) {
     unverifiedRequest = !err?.details?.diagnostics;
     if (select) select.innerHTML = '<option value="">Select platform XML</option>' +
@@ -28972,7 +28978,8 @@ async function testLaunchBoxSource(showStatus = true) {
 async function previewLaunchBoxCatalog() {
   invalidateLaunchBoxXmlPreview();
   const platform = $('launchBoxCatalogPlatform')?.value || '';
-  if (!platform) return launchBoxControlledMessage('launchBoxSourceStatus', 'Select one platform first.');
+  if (!platform) return setLaunchBoxImportStatus('Select one platform first.', 'error');
+  setLaunchBoxImportStatus('Preparing platform preview…', 'info');
   try {
     const result = await launchBoxControlledApi('/api/integrations/launchbox/catalog/preview', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ platform })
@@ -28987,10 +28994,10 @@ async function previewLaunchBoxCatalog() {
       (result.possibleChangedIds ? ` · <strong>${Number(result.possibleChangedIds)} possible changed IDs</strong>` : '') +
       `</div>${result.warning && result.warning !== 'No document associations will be created. Check counts and changes before importing.' ? `<p class="sub">${escapeHtml(result.warning)}</p>` : ''}`;
     if ($('launchBoxImportCatalog')) $('launchBoxImportCatalog').disabled = !!result.possibleChangedIds;
-    launchBoxControlledMessage('launchBoxSourceStatus', result.possibleChangedIds
+    setLaunchBoxImportStatus(result.possibleChangedIds
       ? 'Possible game-ID changes detected. Import is blocked until investigated.'
-      : 'Preview ready. Importing updates only this platform and does not run the matcher.', !result.possibleChangedIds);
-  } catch (err) { launchBoxControlledMessage('launchBoxSourceStatus', err.message); }
+      : 'Preview ready. Importing updates only this platform and does not run the matcher.', result.possibleChangedIds ? 'error' : 'success');
+  } catch (err) { setLaunchBoxImportStatus(err.message, 'error'); }
 }
 async function importLaunchBoxCatalog() {
   const preview = launchBoxXmlPreview;
@@ -29002,10 +29009,10 @@ async function importLaunchBoxCatalog() {
       body: JSON.stringify({ platform: preview.platform, expectedSha256: preview.sha256 })
     });
     invalidateLaunchBoxXmlPreview();
-    launchBoxControlledMessage('launchBoxSourceStatus', `Imported ${result.imported} ${result.platform} games; no matching job started.`, true);
+    setLaunchBoxImportStatus(`Imported ${result.imported} ${result.platform} games; no matching job started.`, 'success');
     await loadLaunchBoxCoverage(false);
     populateLaunchBoxScanPlatforms();
-  } catch (err) { launchBoxControlledMessage('launchBoxSourceStatus', err.message); }
+  } catch (err) { setLaunchBoxImportStatus(err.message, 'error'); }
 }
 // GUIDEVAULT_MANUAL_RECOVERY_V18 — counts represent unlinked manual publications,
 // never the number of LaunchBox games missing documents.

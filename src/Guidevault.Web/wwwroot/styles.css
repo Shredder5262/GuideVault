@@ -23531,3 +23531,21 @@ body.colorscape-active.detail-page-mode #detailMagazineScanHost input[type=check
 .launchbox-diagnostics-grid div { min-width:0; }
 .launchbox-diagnostics-grid dt { font-size: .78rem; opacity:.8; }
 .launchbox-diagnostics-grid dd { margin:4px 0 0; font-weight:600; overflow-wrap:anywhere; }
+
+/* LaunchBox import feedback stays visible independently of collapsed diagnostics. */
+.launchbox-import-preview-panel,
+.launchbox-diagnostics-details,
+.launchbox-connector-layout > .launchbox-job-summary { grid-column:1 / -1; }
+.launchbox-import-preview-panel { display:grid; gap:8px; }
+.launchbox-import-preview-panel h3 { margin:0; }
+.launchbox-import-preview-panel .launchbox-preview-guidance { margin:0; }
+.launchbox-connector-source-card > .launchbox-connector-status-line { margin-top:10px!important; }
+.launchbox-connector-layout .launchbox-import-preview-panel .launchbox-catalog-preview { min-height:0; padding:10px 12px!important; }
+.launchbox-connector-layout .launchbox-diagnostics-details { display:block; margin:0; }
+.launchbox-diagnostics-details:not([open]) > .launchbox-diagnostics-body { display:none; }
+.launchbox-diagnostics-body { display:grid; gap:12px; padding:0 15px 14px; }
+.launchbox-diagnostics-group { min-width:0; border-top:1px solid rgba(126,184,255,.14); padding-top:10px; }
+.launchbox-diagnostics-group h4 { margin:0 0 8px; color:#e9f4ff; font-size:14px; }
+.launchbox-diagnostics-group .launchbox-diagnostics-grid { margin:0; gap:10px 16px; }
+.launchbox-diagnostics-group > .sub { margin:8px 0 0; }
+.launchbox-diagnostics-group > .sub:empty { display:none; }
