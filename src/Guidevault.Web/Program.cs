@@ -3033,7 +3033,8 @@ app.MapPut("/api/items/{id}/metadata", (string id, JsonElement payload) =>
     // rebuild, making a simple metadata save feel like it is hanging.
     var cached = cache.TryGetCachedItem(id);
     var update = ItemMetadataJsonReader.Read(payload);
-    var effectiveUpdate = metadataStore.PrepareIncomingOverride(id, update, MetadataPayloadOptions.OverwriteLockedFields(payload), cached?.Kind);
+    var effectiveUpdate = metadataStore.PrepareIncomingOverride(id, update, MetadataPayloadOptions.OverwriteLockedFields(payload),
+        cached?.Kind, cached, MetadataPayloadOptions.AllowExplicitClears(payload), MetadataPayloadOptions.IsLockOnlyUpdate(payload));
     metadataStore.MergeOverride(id, effectiveUpdate);
 
     // If the item is already loaded, update the active/persisted cache immediately
@@ -3349,8 +3350,8 @@ app.MapPost("/api/items/metadata/bulk", (JsonElement payload) =>
                 var cachedItem = cache.TryGetCachedItem(itemId);
                 return new BulkMetadataUpdateRequest(
                     itemId,
-                    metadataStore.PrepareIncomingOverride(itemId, request.Update, request.OverwriteLockedFields, cachedItem?.Kind),
-                    request.OverwriteLockedFields);
+                    metadataStore.PrepareIncomingOverride(itemId, request.Update, request.OverwriteLockedFields, cachedItem?.Kind, cachedItem, request.AllowExplicitClears),
+                    request.OverwriteLockedFields, request.AllowExplicitClears);
             })
             .ToArray();
 
@@ -3452,9 +3453,6 @@ app.MapPost("/api/items/{id}/metadata/native-export", async (string id, JsonElem
         return Results.BadRequest(new { error = "Item id is required." });
 
     var update = ItemMetadataJsonReader.Read(payload);
-    var effectiveUpdate = metadataStore.PrepareIncomingOverride(id, update, true);
-    metadataStore.MergeOverride(id, effectiveUpdate);
-
     var cached = cache.TryGetCachedItem(id);
     if (cached is null)
     {
@@ -3472,6 +3470,8 @@ app.MapPost("/api/items/{id}/metadata/native-export", async (string id, JsonElem
 
     try
     {
+        var effectiveUpdate = metadataStore.PrepareIncomingOverride(id, update, currentItem: cached);
+        metadataStore.MergeOverride(id, effectiveUpdate);
         var updated = metadataStore.ApplyOverride(cached);
         updated = MetadataStore.ApplyUpdateSnapshot(updated, effectiveUpdate);
         cache.ReplaceCachedItem(updated, persist: false);
@@ -3985,7 +3985,7 @@ app.MapPost("/api/items/{id}/metadata/enrich-native", async (string id) =>
             MetadataSource = string.IsNullOrWhiteSpace(nativeUpdate.MetadataSource) ? "Guidevault JSON" : nativeUpdate.MetadataSource
         };
 
-        var effectiveUpdate = metadataStore.PrepareIncomingOverride(id, normalizedUpdate, false);
+        var effectiveUpdate = metadataStore.PrepareIncomingOverride(id, normalizedUpdate, currentItem: cached);
         metadataStore.MergeOverride(id, effectiveUpdate);
         var updated = metadataStore.ApplyOverride(cached);
         updated = MetadataStore.ApplyUpdateSnapshot(updated, effectiveUpdate);
@@ -4009,9 +4009,6 @@ app.MapPost("/api/items/{id}/file/rename-to-suggested", async (string id, JsonEl
         return Results.BadRequest(new { error = "Item id is required." });
 
     var update = ItemMetadataJsonReader.Read(payload);
-    var effectiveUpdate = metadataStore.PrepareIncomingOverride(id, update, true);
-    metadataStore.MergeOverride(id, effectiveUpdate);
-
     var cached = cache.TryGetCachedItem(id);
     if (cached is null)
     {
@@ -4027,6 +4024,8 @@ app.MapPost("/api/items/{id}/file/rename-to-suggested", async (string id, JsonEl
     if (string.IsNullOrWhiteSpace(cached.Path) || !File.Exists(cached.Path))
         return Results.BadRequest(new { error = "The source file could not be found. Refresh the library before renaming." });
 
+    var effectiveUpdate = metadataStore.PrepareIncomingOverride(id, update, currentItem: cached);
+    metadataStore.MergeOverride(id, effectiveUpdate);
     var updated = metadataStore.ApplyOverride(cached);
     updated = MetadataStore.ApplyUpdateSnapshot(updated, effectiveUpdate);
 
@@ -4140,7 +4139,7 @@ app.MapPost("/api/items/{id}/strategy-platforms/resolve", async (string id) =>
         PlatformResolverSource: resolution.Source,
         PlatformResolverConfidence: resolution.Confidence,
         MetadataSource: "Strategy platform resolver");
-    metadataStore.MergeOverride(id, metadataStore.PrepareIncomingOverride(id, platformUpdate, false));
+    metadataStore.MergeOverride(id, metadataStore.PrepareIncomingOverride(id, platformUpdate, currentItem: item));
 
     cache.Invalidate();
     var updated = (await cache.GetItemsAsync()).FirstOrDefault(i => i.Id == id);
@@ -9501,6 +9500,20 @@ public sealed class GuidevaultLaunchBoxIntegrationStore
 
         lock (_gate)
         {
+            var previousById = _data.Games.GroupBy(game => game.Id, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(group => group.Key, group => group.First(), StringComparer.OrdinalIgnoreCase);
+            foreach (var game in games)
+            {
+                if (!previousById.TryGetValue(game.Id, out var previous)
+                    || !string.Equals(CleanPlatformKey(game.Platform), CleanPlatformKey(previous.Platform), StringComparison.OrdinalIgnoreCase)) continue;
+                if (string.IsNullOrWhiteSpace(game.SortTitle)) game.SortTitle = previous.SortTitle;
+                if (string.IsNullOrWhiteSpace(game.Region)) game.Region = previous.Region;
+                if (string.IsNullOrWhiteSpace(game.ReleaseYear)) game.ReleaseYear = previous.ReleaseYear;
+                if (string.IsNullOrWhiteSpace(game.Series)) game.Series = previous.Series;
+                if (string.IsNullOrWhiteSpace(game.DatabaseId)) game.DatabaseId = previous.DatabaseId;
+                if (string.IsNullOrWhiteSpace(game.Developer)) game.Developer = previous.Developer;
+                if (string.IsNullOrWhiteSpace(game.Publisher)) game.Publisher = previous.Publisher;
+            }
             _data.Source = string.IsNullOrWhiteSpace(safeRequest.Source) ? "LaunchBox" : safeRequest.Source.Trim();
             _data.LaunchBoxRoot = safeRequest.LaunchBoxRoot?.Trim() ?? string.Empty;
             _data.PluginVersion = safeRequest.PluginVersion?.Trim() ?? string.Empty;
@@ -15191,6 +15204,91 @@ public sealed record ItemMetadataUpdate(
     string? LaunchBoxMatchedAt = null,
     Dictionary<string, MetadataFieldLock>? MetadataLocks = null);
 
+// Issue #25B: a blank import is not an instruction to delete metadata.
+public static class MetadataWriteSafeguards
+{
+    public static ItemMetadataUpdate PreserveBlankImports(ItemMetadataUpdate update, bool allowExplicitClears = false)
+    {
+        static string? Nonblank(string? value) => string.IsNullOrWhiteSpace(value) ? null : value;
+        string[]? List(string[]? values)
+        {
+            if (values is null) return null;
+            var cleaned = values.Where(value => !string.IsNullOrWhiteSpace(value)).ToArray();
+            return cleaned.Length > 0 || allowExplicitClears ? cleaned : null;
+        }
+        return update with
+        {
+            Title = Nonblank(update.Title),
+            Kind = Nonblank(update.Kind),
+            System = Nonblank(update.System),
+            Category = Nonblank(update.Category),
+            Publisher = Nonblank(update.Publisher),
+            Year = Nonblank(update.Year),
+            Summary = allowExplicitClears ? update.Summary : Nonblank(update.Summary),
+            Series = Nonblank(update.Series),
+            Writer = Nonblank(update.Writer),
+            IssueNumber = Nonblank(update.IssueNumber),
+            Rating = Nonblank(update.Rating),
+            WebLink = Nonblank(update.WebLink),
+            Asin = Nonblank(update.Asin),
+            Isbn10 = Nonblank(update.Isbn10),
+            Isbn13 = Nonblank(update.Isbn13),
+            LanguageTag = Nonblank(update.LanguageTag),
+            PlatformMatchTitle = Nonblank(update.PlatformMatchTitle),
+            PlatformResolverSource = Nonblank(update.PlatformResolverSource),
+            MagazineTitle = Nonblank(update.MagazineTitle),
+            Volume = Nonblank(update.Volume),
+            CoverDate = Nonblank(update.CoverDate),
+            PublicationDate = Nonblank(update.PublicationDate),
+            Region = Nonblank(update.Region),
+            PlatformFocus = Nonblank(update.PlatformFocus),
+            PrimarySystem = Nonblank(update.PrimarySystem),
+            MagazineCategory = Nonblank(update.MagazineCategory),
+            CoverSubject = allowExplicitClears ? update.CoverSubject : Nonblank(update.CoverSubject),
+            BarcodeUpcIssn = Nonblank(update.BarcodeUpcIssn),
+            Issn = Nonblank(update.Issn),
+            GameTitle = Nonblank(update.GameTitle),
+            GuideType = Nonblank(update.GuideType),
+            Edition = Nonblank(update.Edition),
+            Franchise = Nonblank(update.Franchise),
+            Developer = Nonblank(update.Developer),
+            GamePublisher = Nonblank(update.GamePublisher),
+            GameReleaseYear = Nonblank(update.GameReleaseYear),
+            Genre = Nonblank(update.Genre),
+            ManualTitle = Nonblank(update.ManualTitle),
+            ManualType = Nonblank(update.ManualType),
+            ControlScheme = Nonblank(update.ControlScheme),
+            WarrantySupport = Nonblank(update.WarrantySupport),
+            MetadataSource = Nonblank(update.MetadataSource),
+            MetadataStatus = Nonblank(update.MetadataStatus),
+            Notes = Nonblank(update.Notes),
+            LaunchBoxGameId = Nonblank(update.LaunchBoxGameId),
+            LaunchBoxGameTitle = Nonblank(update.LaunchBoxGameTitle),
+            LaunchBoxPlatform = Nonblank(update.LaunchBoxPlatform),
+            LaunchBoxDatabaseId = Nonblank(update.LaunchBoxDatabaseId),
+            LaunchBoxMatchType = Nonblank(update.LaunchBoxMatchType),
+            LaunchBoxMatchStatus = Nonblank(update.LaunchBoxMatchStatus),
+            LaunchBoxMatchSource = Nonblank(update.LaunchBoxMatchSource),
+            LaunchBoxMatchedAt = Nonblank(update.LaunchBoxMatchedAt),
+            Tags = update.Tags?.Any(value => !string.IsNullOrWhiteSpace(value)) == true ? List(update.Tags) : null,
+            AssociatedPlatforms = List(update.AssociatedPlatforms),
+            FeaturedGames = List(update.FeaturedGames),
+            MentionedGames = List(update.MentionedGames),
+            FeaturedPlatforms = List(update.FeaturedPlatforms),
+            SpecialFeatures = List(update.SpecialFeatures),
+            IncludedExtras = List(update.IncludedExtras),
+            CoveredGames = List(update.CoveredGames),
+            CoveredPlatforms = List(update.CoveredPlatforms),
+            GuideTopics = List(update.GuideTopics),
+            CharactersCovered = List(update.CharactersCovered),
+            LocationsCovered = List(update.LocationsCovered),
+            IncludedSections = List(update.IncludedSections),
+            ItemsCovered = List(update.ItemsCovered),
+            PageCount = update.PageCount is > 0 ? update.PageCount : null
+        };
+    }
+}
+
 public static class MagazineIdentifiers
 {
     public static bool IsIssn(string? value) => !string.IsNullOrWhiteSpace(value) &&
@@ -15376,7 +15474,7 @@ public static class ItemMetadataJsonReader
                 .Select(v => v!.Trim())),
             JsonValueKind.True => "true",
             JsonValueKind.False => "false",
-            JsonValueKind.Null => string.Empty,
+            JsonValueKind.Null => null,
             _ => value.ToString()
         };
     }
@@ -15386,8 +15484,10 @@ public static class ItemMetadataJsonReader
         if (!TryGetProperty(json, camelName, out var value)) return null;
         if (value.ValueKind == JsonValueKind.Array)
         {
+            // Malformed arrays are not a request to erase an existing list.
+            if (value.EnumerateArray().Any(v => v.ValueKind != JsonValueKind.String)) return null;
             return value.EnumerateArray()
-                .Select(v => v.ValueKind == JsonValueKind.String ? v.GetString() : v.ToString())
+                .Select(v => v.GetString())
                 .Where(HasText)
                 .Select(v => v!.Trim())
                 .Distinct(StringComparer.OrdinalIgnoreCase)
@@ -15399,7 +15499,8 @@ public static class ItemMetadataJsonReader
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToArray() ?? Array.Empty<string>();
         }
-        return Array.Empty<string>();
+        // Invalid/null values are absent, not an explicitly empty array.
+        return null;
     }
 
     private static int? GetInt(JsonElement json, string camelName)
@@ -15468,7 +15569,7 @@ public static class ItemMetadataJsonReader
     private static bool HasText(string? value) => !string.IsNullOrWhiteSpace(value);
 }
 
-public sealed record BulkMetadataUpdateRequest(string Id, ItemMetadataUpdate Update, bool OverwriteLockedFields = false);
+public sealed record BulkMetadataUpdateRequest(string Id, ItemMetadataUpdate Update, bool OverwriteLockedFields = false, bool AllowExplicitClears = false);
 
 public static class BulkMetadataJsonReader
 {
@@ -15490,7 +15591,7 @@ public static class BulkMetadataJsonReader
             var metadataPayload = ResolveMetadataPayload(entry);
             if (metadataPayload.ValueKind != JsonValueKind.Object) continue;
 
-            results.Add(new BulkMetadataUpdateRequest(id.Trim(), ItemMetadataJsonReader.Read(metadataPayload), rowOverwriteLockedFields));
+            results.Add(new BulkMetadataUpdateRequest(id.Trim(), ItemMetadataJsonReader.Read(metadataPayload), rowOverwriteLockedFields, MetadataPayloadOptions.AllowExplicitClears(metadataPayload)));
         }
 
         return results;
@@ -15776,10 +15877,19 @@ public static class MetadataStatusHelper
 
 public static class MetadataPayloadOptions
 {
-    public static bool OverwriteLockedFields(JsonElement payload)
+    public static bool OverwriteLockedFields(JsonElement payload) => Flag(payload, "overwriteLockedFields");
+    public static bool AllowExplicitClears(JsonElement payload) => Flag(payload, "allowExplicitClears");
+
+    // Lock mutations come from the dedicated lock control, not imported metadata.
+    public static bool IsLockOnlyUpdate(JsonElement payload) =>
+        payload.ValueKind == JsonValueKind.Object
+        && TryGet(payload, "metadataLocks", out var locks) && locks.ValueKind == JsonValueKind.Object
+        && payload.EnumerateObject().All(property => property.Name.Equals("metadataLocks", StringComparison.OrdinalIgnoreCase));
+
+    private static bool Flag(JsonElement payload, string name)
     {
         if (payload.ValueKind != JsonValueKind.Object) return false;
-        if (!TryGet(payload, "overwriteLockedFields", out var value)) return false;
+        if (!TryGet(payload, name, out var value)) return false;
         return value.ValueKind switch
         {
             JsonValueKind.True => true,
@@ -15861,13 +15971,6 @@ public static class MetadataLockHelper
             if (locks.TryGetValue(key, out var fieldLock) && fieldLock.Locked) return true;
         }
         return false;
-    }
-
-    public static bool ShouldRespectLocks(ItemMetadataUpdate update)
-    {
-        var source = update.MetadataSource?.Trim() ?? string.Empty;
-        if (string.IsNullOrWhiteSpace(source)) return false;
-        return !source.Contains("Manual edit", StringComparison.OrdinalIgnoreCase);
     }
 
     public static ItemMetadataUpdate FilterLockedFields(ItemMetadataUpdate update, Dictionary<string, MetadataFieldLock>? locks)
@@ -16207,19 +16310,40 @@ public sealed class MetadataStore
         }
     }
 
-    public ItemMetadataUpdate PrepareIncomingOverride(string id, ItemMetadataUpdate update, bool overwriteLockedFields = false, string? kindHint = null)
+    public ItemMetadataUpdate PrepareIncomingOverride(string id, ItemMetadataUpdate update, bool overwriteLockedFields = false,
+        string? kindHint = null, LibraryItem? currentItem = null, bool allowExplicitClears = false, bool allowLockChanges = false)
     {
         lock (_gate)
         {
             _overrides.TryGetValue(id, out var existing);
-            var effectiveKind = First(update.Kind, First(existing?.Kind, kindHint ?? string.Empty));
-            update = ApplyManualYearRule(update, effectiveKind);
-            if (!overwriteLockedFields && MetadataLockHelper.ShouldRespectLocks(update))
+            update = MetadataWriteSafeguards.PreserveBlankImports(update, allowExplicitClears);
+            // Do not import lock changes out of CSV, native files or enrichment.
+            // The lock-only endpoint payload is the explicit user action.
+            if (!allowLockChanges) update = update with { MetadataLocks = null };
+            else if (existing?.MetadataLocks is null && currentItem?.MetadataLocks is not null && update.MetadataLocks is not null)
             {
-                update = MetadataLockHelper.FilterLockedFields(update, existing?.MetadataLocks);
-                update = ApplyManualYearRule(update, effectiveKind);
+                var lockPatch = new Dictionary<string, MetadataFieldLock>(currentItem.MetadataLocks, StringComparer.OrdinalIgnoreCase);
+                foreach (var pair in update.MetadataLocks) lockPatch[pair.Key] = pair.Value;
+                update = update with { MetadataLocks = lockPatch };
             }
-            return update;
+            var priorKind = First(existing?.Kind, currentItem?.Kind ?? kindHint ?? string.Empty);
+            var effectiveKind = First(update.Kind, priorKind);
+            if (!overwriteLockedFields)
+            {
+                // A persisted empty lock map represents an explicit unlock; when
+                // no server lock override exists, honor locks from native metadata.
+                var locks = MetadataLockHelper.NormalizeLocks(existing?.MetadataLocks ?? currentItem?.MetadataLocks);
+                update = MetadataLockHelper.FilterLockedFields(update, locks);
+                effectiveKind = First(update.Kind, priorKind);
+                if ((effectiveKind.Equals("Manual", StringComparison.OrdinalIgnoreCase)
+                    || priorKind.Equals("Manual", StringComparison.OrdinalIgnoreCase))
+                    && MetadataLockHelper.IsLocked(locks, "year", "publishYear", "gameReleaseYear"))
+                {
+                    // The manual Year/GameReleaseYear mirror must not bypass either lock.
+                    update = update with { Year = null, GameReleaseYear = null };
+                }
+            }
+            return ApplyManualYearRule(update, effectiveKind);
         }
     }
 

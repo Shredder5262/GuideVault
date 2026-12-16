@@ -158,6 +158,75 @@ var root = Path.Combine(Path.GetTempPath(), "gv-identity-" + Guid.NewGuid().ToSt
 try
 {
     Directory.CreateDirectory(root);
+    // Issue #25B: blank inputs and source labels cannot destroy curated metadata.
+    var safeguardsPath = Path.Combine(root, "metadata-safeguards.json");
+    var safeguards = new MetadataStore(safeguardsPath);
+    var protectedLocks = new Dictionary<string, MetadataFieldLock>(StringComparer.OrdinalIgnoreCase)
+    {
+        ["publisher"] = new(), ["year"] = new()
+    };
+    safeguards.MergeOverride("protected", new ItemMetadataUpdate(Kind: "Manual", Publisher: "Manual publisher",
+        GamePublisher: "Game publisher", Year: "1997", GameReleaseYear: "1997", LanguageTag: "ja",
+        Region: "Japan", PageCount: 12, AssociatedPlatforms: new[] { platform }, MetadataLocks: protectedLocks));
+    var blankImport = JsonSerializer.Deserialize<JsonElement>("""{"publisher":" ","gamePublisher":null,"region":"","languageTag":" ","associatedPlatforms":[],"pageCount":0,"metadataSource":"CSV import"}""");
+    safeguards.MergeOverride("protected", safeguards.PrepareIncomingOverride("protected", ItemMetadataJsonReader.Read(blankImport)));
+    var protectedRecord = new MetadataStore(safeguardsPath).GetDocumentCatalogOverride("protected")!;
+    Require(protectedRecord.Publisher == "Manual publisher" && protectedRecord.GamePublisher == "Game publisher"
+        && protectedRecord.LanguageTag == "ja" && protectedRecord.Region == "Japan"
+        && protectedRecord.PageCount == 12 && protectedRecord.AssociatedPlatforms!.SequenceEqual(new[] { platform }),
+        "Blank metadata import overwrote stored values");
+    var spoofedManualEdit = new ItemMetadataUpdate(Publisher: "Wrong", GamePublisher: "New game publisher",
+        GameReleaseYear: "2001", MetadataSource: "Manual edit", MetadataLocks: new() { ["publisher"] = new(false) });
+    var guardedEdit = safeguards.PrepareIncomingOverride("protected", spoofedManualEdit);
+    Require(guardedEdit.Publisher is null && guardedEdit.GameReleaseYear is null && guardedEdit.Year is null
+        && guardedEdit.MetadataLocks is null && guardedEdit.GamePublisher == "New game publisher",
+        "Source label or manual year alias bypassed metadata locks");
+    safeguards.MergeOverride("protected", guardedEdit);
+    protectedRecord = new MetadataStore(safeguardsPath).GetDocumentCatalogOverride("protected")!;
+    Require(protectedRecord.Publisher == "Manual publisher" && protectedRecord.GamePublisher == "New game publisher"
+        && protectedRecord.Year == "1997" && protectedRecord.GameReleaseYear == "1997"
+        && protectedRecord.MetadataLocks!["publisher"].Locked, "Separate publisher or saved locks were lost");
+    var forcedEdit = safeguards.PrepareIncomingOverride("protected", spoofedManualEdit, overwriteLockedFields: true);
+    Require(forcedEdit.Publisher == "Wrong" && forcedEdit.Year == "2001" && forcedEdit.MetadataLocks is null,
+        "Explicit overwrite did not work or silently changed locks");
+    var unlock = JsonSerializer.Deserialize<JsonElement>("""{"metadataLocks":{"publisher":{"locked":false}}}""");
+    Require(MetadataPayloadOptions.IsLockOnlyUpdate(unlock) && !MetadataPayloadOptions.IsLockOnlyUpdate(blankImport),
+        "Lock-only payload classification failed");
+    safeguards.MergeOverride("protected", safeguards.PrepareIncomingOverride("protected", ItemMetadataJsonReader.Read(unlock),
+        allowLockChanges: MetadataPayloadOptions.IsLockOnlyUpdate(unlock)));
+    var afterUnlock = new MetadataStore(safeguardsPath);
+    Require(afterUnlock.PrepareIncomingOverride("protected", new ItemMetadataUpdate(Publisher: "Edited")).Publisher == "Edited"
+        && afterUnlock.PrepareIncomingOverride("protected", new ItemMetadataUpdate(Year: "2001")).Year is null,
+        "Explicit unlock did not survive reload or unlocked another field");
+    var nativeLocked = Manual("native-locked", "Native") with { MetadataLocks = new() { ["gameReleaseYear"] = new() } };
+    Require(safeguards.PrepareIncomingOverride(nativeLocked.Id, new ItemMetadataUpdate(Year: "2000"), currentItem: nativeLocked).Year is null,
+        "Native metadata lock was ignored");
+    safeguards.MergeOverride("magazine", new ItemMetadataUpdate(Kind: "Magazine", MentionedGames: new[] { "Game" }, CoverSubject: "Cover"));
+    var blankList = new ItemMetadataUpdate(MentionedGames: Array.Empty<string>(), CoverSubject: "");
+    safeguards.MergeOverride("magazine", safeguards.PrepareIncomingOverride("magazine", blankList));
+    Require(safeguards.GetDocumentCatalogOverride("magazine")!.MentionedGames!.Length == 1, "Import cleared nonempty list");
+    safeguards.MergeOverride("magazine", safeguards.PrepareIncomingOverride("magazine", blankList, allowExplicitClears: true));
+    var clearedRecord = new MetadataStore(safeguardsPath).GetDocumentCatalogOverride("magazine")!;
+    Require(clearedRecord.MentionedGames!.Length == 0 && clearedRecord.CoverSubject == "", "Explicit clear did not persist");
+    var malformed = ItemMetadataJsonReader.Read(JsonSerializer.Deserialize<JsonElement>("""{"mentionedGames":null,"featuredGames":42,"coveredGames":[null],"publisher":null}"""));
+    Require(malformed.MentionedGames is null && malformed.FeaturedGames is null && malformed.CoveredGames is null
+        && malformed.Publisher is null, "Malformed/null values were converted to clears");
+    var bulkClear = BulkMetadataJsonReader.Read(JsonSerializer.Deserialize<JsonElement>("""{"updates":[{"id":"magazine","metadata":{"mentionedGames":[],"allowExplicitClears":true}}]}""")).Single();
+    Require(bulkClear.AllowExplicitClears && bulkClear.Update.MentionedGames!.Length == 0 && !bulkClear.OverwriteLockedFields,
+        "Bulk explicit-clear flag not parsed correctly");
+
+    var catalogPath = Path.Combine(root, "metadata-safeguards-launchbox.json");
+    var catalog = new GuidevaultLaunchBoxIntegrationStore(catalogPath);
+    catalog.SyncImportOnly(new() { Games = new() { new() { Id = "persist", Title = "Title", Platform = platform,
+        Region = "Japan", Publisher = "Game publisher", Developer = "Developer", ReleaseYear = "1997", DatabaseId = "123" } } });
+    catalog.SyncImportOnly(new() { Games = new() { new() { Id = "persist", Title = "Updated title", Platform = platform, Publisher = " " } } });
+    var synced = new GuidevaultLaunchBoxIntegrationStore(catalogPath).GetSnapshot().Games.Single();
+    Require(synced.Title == "Updated title" && synced.Publisher == "Game publisher" && synced.Developer == "Developer"
+        && synced.Region == "Japan" && synced.ReleaseYear == "1997" && synced.DatabaseId == "123", "LaunchBox blank resync lost metadata");
+    catalog.SyncImportOnly(new() { Games = new() { new() { Id = "persist", Title = "Updated title", Platform = platform, Publisher = "Updated publisher" } } });
+    Require(catalog.GetSnapshot().Games.Single().Publisher == "Updated publisher", "Nonempty LaunchBox change was blocked");
+    catalog.SyncImportOnly(new() { Games = new() { new() { Id = "persist", Title = "Other title", Platform = "Sega Dreamcast" } } });
+    Require(catalog.GetSnapshot().Games.Single().Publisher == "", "Metadata crossed platforms during catalog sync");
     // Issue #21: source tests must never mutate LaunchBox or infer health from connector traffic.
     var diagnosticRoot = Path.Combine(root, "lb-source");
     var diagnosticPath = Path.Combine(root, "launchbox.diagnostics.json");

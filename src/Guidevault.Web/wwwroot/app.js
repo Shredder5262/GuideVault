@@ -13253,19 +13253,35 @@ function isMetadataFieldLocked(item = state.selected || {}, key = '') {
 }
 
 function metadataPayloadShouldRespectLocks(payload = {}) {
-  const source = String(payload?.metadataSource || '').trim();
-  return !!source && !/manual edit/i.test(source) && payload?.overwriteLockedFields !== true;
+  return payload?.overwriteLockedFields !== true;
 }
 
+// Match the server's write safeguards before applying optimistic values.
+// Importing an empty field is not the same as a user explicitly clearing a list.
 function filterLockedMetadataPayload(item, payload = {}) {
-  if (!metadataPayloadShouldRespectLocks(payload)) return { payload, skipped: [] };
   const filtered = {};
   const skipped = [];
-  const alwaysKeep = new Set(['metadataSource','metadataStatus','metadataLocks','overwriteLockedFields','igdbId','igdbUrl','esrbId','esrbUrl','sourceUrl','savedAt']);
+  const allowClears = payload.allowExplicitClears === true;
+  const respectLocks = metadataPayloadShouldRespectLocks(payload);
+  const controls = new Set(['metadataSource','metadataStatus','overwriteLockedFields','allowExplicitClears','igdbId','igdbUrl','esrbId','esrbUrl','sourceUrl','savedAt']);
+  const lockOnly = Object.keys(payload).every(key => key === 'metadataLocks');
+  const manualYearLocked = respectLocks && String(item?.kind || payload.kind || '').toLowerCase() === 'manual'
+    && ['year','publishYear','gameReleaseYear'].some(key => isMetadataFieldLocked(item, key));
   Object.entries(payload || {}).forEach(([key, value]) => {
-    if (alwaysKeep.has(key)) { filtered[key] = value; return; }
+    if (value == null) return;
+    if (key === 'metadataLocks') { if (lockOnly) filtered[key] = value; return; }
+    if (Array.isArray(value)) {
+      if (value.some(entry => typeof entry !== 'string')) return;
+      value = value.filter(entry => entry.trim());
+      if (!value.length && (!allowClears || key === 'tags')) return;
+    } else if (typeof value === 'string' && !value.trim()) {
+      if (!allowClears || String(item?.kind || payload.kind || '').toLowerCase() !== 'magazine' || !['summary','coverSubject'].includes(key)) return;
+    }
+    if (['pageCount','metadataPageCount'].includes(key) && !(Number(value) > 0)) return;
+    if (controls.has(key)) { filtered[key] = value; return; }
     const keys = metadataLockKeysForPayloadKey(key);
-    const locked = keys.some(lockKey => isMetadataFieldLocked(item, lockKey));
+    const locked = respectLocks && (keys.some(lockKey => isMetadataFieldLocked(item, lockKey))
+      || (manualYearLocked && ['year','publishYear','gameReleaseYear'].includes(key)));
     if (locked) { skipped.push(key); return; }
     filtered[key] = value;
   });
@@ -14130,7 +14146,7 @@ function buildCurrentMetadataPayloadFromForm(extra = {}) {
     category: preferredPlatform,
     preferredPlatform,
     system: preferredPlatform,
-    associatedPlatforms: selectedKind === 'Strategy Guide' ? associatedPlatforms : [],
+    associatedPlatforms: selectedKind === 'Strategy Guide' ? associatedPlatforms : undefined,
     series: $('editSeries')?.value || '',
     issueNumber: selectedKind === 'Magazine' ? ($('editIssue')?.value || '') : '',
     publisher: $('editPublisher')?.value || '',
@@ -14211,13 +14227,7 @@ async function exportSelectedGuidevaultMetadata() {
     }
     setMetadataExportStatus('Writing Guidevault metadata into the source package...', '');
 
-    const metadata = buildCurrentMetadataPayloadFromForm({ metadataSource: 'Guidevault JSON' });
-    const optimistic = mergeSavedMetadataClientSide(state.selected, {}, metadata);
-    optimistic.id = optimistic.id || selectedId;
-    optimistic.Id = optimistic.Id || selectedId;
-    replaceItemInState(optimistic);
-    state.selected = optimistic;
-    rememberClientMetadataOverride(selectedId, metadata);
+    const metadata = filterLockedMetadataPayload(state.selected, buildCurrentMetadataPayloadFromForm({ metadataSource: 'Guidevault JSON' })).payload;
 
     const res = await fetch(`/api/items/${encodeURIComponent(selectedId)}/metadata/native-export`, {
       method: 'POST',
@@ -14230,6 +14240,7 @@ async function exportSelectedGuidevaultMetadata() {
     if (!res.ok) throw new Error(data?.error || data?.message || `Metadata export failed. HTTP ${res.status}`);
 
     if (data?.item) {
+      clearClientMetadataOverride(selectedId);
       replaceItemInState(data.item);
       state.selected = data.item;
       renderDetails(data.item);
@@ -16107,9 +16118,10 @@ async function renameSelectedFileToSuggestedName() {
   const btn = $('renameToSuggestedFileNameBtn');
   const originalText = btn?.textContent || 'Rename file';
   const schema = saveFileRenameSchema(fileRenameCurrentSchema());
-  const metadata = buildCurrentMetadataPayloadFromForm({ metadataSource: 'Manual edit', namingSchema: schema });
+  const formMetadata = buildCurrentMetadataPayloadFromForm({ metadataSource: 'Manual edit', namingSchema: schema });
+  const metadata = filterLockedMetadataPayload(state.selected, formMetadata).payload;
   const currentFileName = metadataExportSourceFileName(state.selected);
-  const suggestedFileName = metadataExportSuggestedFileName(metadata, state.selected, schema);
+  const suggestedFileName = metadataExportSuggestedFileName(formMetadata, state.selected, schema);
   if (!suggestedFileName) return;
   // Send the exact filename shown in the preview so the backend does not re-resolve
   // the schema differently or fall back to a filesystem short-name alias.
@@ -16148,7 +16160,7 @@ Guidevault will rename the source file, update the indexed database entry, and k
     if (data?.item) {
       replaceItemInState(data.item);
       state.selected = data.item;
-      rememberClientMetadataOverride(selectedId, metadata);
+      clearClientMetadataOverride(selectedId);
       renderDetails(data.item);
       activateTab('library-data');
       applyFilters();
@@ -16224,7 +16236,8 @@ function rememberClientMetadataOverride(itemOrId, payload) {
   const key = metadataOverrideKey(itemOrId);
   if (!key || !payload) return;
   const map = readClientMetadataOverrides();
-  map[key] = { ...(map[key] || {}), ...normalizeClientMetadataPayload(payload), savedAt: new Date().toISOString() };
+  const { allowExplicitClears, overwriteLockedFields, ...metadata } = normalizeClientMetadataPayload(payload);
+  map[key] = { ...(map[key] || {}), ...metadata, savedAt: new Date().toISOString() };
   writeClientMetadataOverrides(map);
 }
 function clearClientMetadataOverride(itemOrId) {
@@ -16997,9 +17010,7 @@ function metadataManagerNormalizedIdentityPayload(item) {
     payload.manualTitle = cleanedName;
     if (!String(item.gameTitle || '').trim()) payload.gameTitle = cleanedName;
   }
-  if (item.kind === 'Strategy Guide') {
-    payload.gameTitle = cleanedName;
-  }
+  // A guide title is not evidence of a game identity, especially for multi-game guides.
   return payload;
 }
 
@@ -17008,8 +17019,8 @@ function metadataManagerNormalizedPayload(item) {
   const payload = {
     metadataSource: 'Bulk normalize',
     ...metadataManagerNormalizedIdentityPayload(item),
-    languageTag: String(item.languageTag || '').trim() || 'English',
-    region: String(item.region || '').trim() || 'US',
+    ...(String(item.languageTag || '').trim() ? { languageTag: String(item.languageTag).trim() } : {}),
+    ...(String(item.region || '').trim() ? { region: String(item.region).trim() } : {}),
     tags: mergeTokenLists(item.tags || [], [], 'add')
   };
   if (item[topicField] !== undefined) payload[topicField] = mergeTokenLists(item[topicField], [], 'add');
@@ -17625,7 +17636,7 @@ async function metadataManagerSaveDirtyRows() {
   for (const id of ids) {
     const item = stateIndex.get(id)?.item;
     if (!item) continue;
-    entries.push({ id, item, payload: metadataManagerRowPayload(item, dirty[id]) });
+    entries.push({ id, item, payload: { ...metadataManagerRowPayload(item, dirty[id]), allowExplicitClears: true } });
   }
 
   try {
@@ -18485,7 +18496,7 @@ async function metadataManagerNormalizeSelected() {
     return { id: metadataManagerItemId(item), item, payload };
   });
   const result = await metadataManagerPersistBulk(entries);
-  metadataManagerSetStatus(`Normalized ${result.saved} selected row(s). Updated ${titleUpdates} title/name value(s), filled missing language as English, kept region as US, and cleaned duplicate topic/tag values.`, 'success');
+  metadataManagerSetStatus(`Normalized ${result.saved} selected row(s). Updated ${titleUpdates} title/name value(s), preserved unknown language and region, and cleaned duplicate topic/tag values.`, 'success');
   renderMetadataManager();
 }
 
@@ -18757,7 +18768,8 @@ async function metadataManagerImportFile(file, format = 'json') {
             let field = format === 'csv' ? rawField : (rawField === 'primarySystem' && item.kind === 'Magazine' ? 'primarySystem' : (Object.hasOwn(importAliases, rawField) ? importAliases[rawField] : rawField));
             if (item.kind === 'Magazine' && field === 'barcodeUpcIssn' && /^(?:ISSN\s*\d{4}-?\d{3}[0-9X]|\d{4}-\d{3}[0-9X])$/i.test(String(rawValue ?? '').trim())) { if (String(entry.issn ?? '').trim()) return; field = 'issn'; }
             if (!validFields.has(field) || METADATA_MANAGER_READONLY_COLUMNS.has(field)) return;
-            if (format === 'csv' && (!metadataManagerFieldsForKind(item.kind).has(field) || !String(rawValue ?? '').trim())) return;
+            if (!metadataManagerFieldsForKind(item.kind).has(field) || !String(rawValue ?? '').trim()) return;
+            if (Array.isArray(rawValue) && !rawValue.some(value => String(value ?? '').trim())) return;
             let value = rawValue;
             if (field === 'metadataStatus') value = normalizeMetadataStatus(rawValue);
             else if (field === 'manualType' && item.kind === 'Manual') value = gameManualTypeLabel(rawValue);
@@ -18784,7 +18796,7 @@ async function metadataManagerImportFile(file, format = 'json') {
     const unmatched = entries.length - matched;
     if (staged > METADATA_MANAGER_DEFAULT_RENDER_LIMIT) metadataManagerResetRenderLimit();
     renderMetadataManager();
-    metadataManagerSetStatus(`Imported ${staged} row(s) with ${changedFields} field change(s). Matched ${matched} of ${entries.length} import record(s)${unmatched ? `; ${unmatched} unmatched or incompatible` : ''}.${format === 'csv' ? ' Blank CSV cells were left unchanged.' : ''} Review and click Save Edited Rows.`, matched ? 'success' : 'error');
+    metadataManagerSetStatus(`Imported ${staged} row(s) with ${changedFields} field change(s). Matched ${matched} of ${entries.length} import record(s)${unmatched ? `; ${unmatched} unmatched or incompatible` : ''}. Blank import fields were left unchanged. Review and click Save Edited Rows.`, matched ? 'success' : 'error');
   } catch (err) {
     metadataManagerSetStatus(`Import failed: ${err?.message || err}`, 'error');
   } finally {
@@ -19449,6 +19461,7 @@ function gvMagazineScanDialog(items, fromDetail = false, inlineHost = null) {
     const id=session.itemId, item=index.get(id).item;
     const raw=metadataManagerRowPayload(item,directChanges);
     raw.metadataSource='Magazine content scanner';
+    raw.allowExplicitClears=true;
     for(const f of ['featuredGames','mentionedGames','featuredPlatforms'])if(Object.hasOwn(directChanges,f))raw[f]=itemArray(directChanges[f]);
     const filtered=filterLockedMetadataPayload(item,raw);
     const payload=normalizeClientMetadataPayload(filtered.payload,'Magazine');
@@ -19881,7 +19894,7 @@ function mergeSavedMetadataClientSide(baseItem, serverItem, payload) {
   const assign = (key, value) => {
     if (value !== undefined) merged[key] = value;
   };
-  Object.entries(payload || {}).forEach(([key, value]) => assign(key, value));
+  Object.entries(payload || {}).forEach(([key, value]) => { if (!['allowExplicitClears','overwriteLockedFields'].includes(key)) assign(key, value); });
   if (payload?.category !== undefined) merged.category = payload.category;
   if (payload?.system !== undefined) merged.system = payload.system;
   if (payload?.languageTag !== undefined) merged.languageTag = payload.languageTag;
@@ -21157,7 +21170,7 @@ async function saveSelectedMetadata(extra = {}, options = {}) {
       metadataStatus: normalizeMetadataStatus($('editMetadataStatus')?.value || state.selected?.metadataStatus || 'Unreviewed'),
       category: preferredPlatform,
       system: preferredPlatform,
-      associatedPlatforms: selectedKind === 'Strategy Guide' ? associatedPlatforms : [],
+      associatedPlatforms: selectedKind === 'Strategy Guide' ? associatedPlatforms : undefined,
       platformMatchTitle: selectedKind === 'Strategy Guide' ? ($('editPlatformMatchTitle')?.value || '') : '',
       series: $('editSeries').value,
       issueNumber: selectedKind === 'Magazine' ? $('editIssue').value : '',
@@ -21183,8 +21196,13 @@ async function saveSelectedMetadata(extra = {}, options = {}) {
     // Keep an exact client-side snapshot of what the user submitted. The server
     // response can still contain derived scan metadata, but it should never be
     // allowed to immediately overwrite the just-entered form values.
-    const lockFiltered = filterLockedMetadataPayload(state.selected, payload);
-    const submitted = normalizeClientMetadataPayload(lockFiltered.payload);
+    const writePayload = extra.metadataSource && extra.metadataSource !== 'Manual edit'
+      ? extra
+      : options.tab === 'notes' && Object.hasOwn(extra, 'notes')
+        ? { notes: extra.notes, metadataSource: 'Manual edit' }
+        : { ...payload, metadataSource: 'Manual edit', allowExplicitClears: true };
+    const lockFiltered = filterLockedMetadataPayload(state.selected, writePayload);
+    const submitted = normalizeClientMetadataPayload(lockFiltered.payload, state.selected?.kind || '');
     if (lockFiltered.skipped.length) setStatus(`Skipped ${lockFiltered.skipped.length} locked metadata field(s).`);
     const optimistic = mergeSavedMetadataClientSide(state.selected, {}, submitted);
     if (selectedId) {
@@ -21231,8 +21249,11 @@ async function saveSelectedMetadata(extra = {}, options = {}) {
         let serverUpdated = null;
         try { serverUpdated = await res.json(); } catch { serverUpdated = {}; }
 
+        if (gvPendingDetailMetadataWrites.get(selectedId) !== pendingDetailWrite) return;
         const latestBase = state.items.find(i => String(i.id || i.Id || '') === String(selectedId)) || optimistic;
-        const updated = mergeSavedMetadataClientSide(latestBase, serverUpdated || {}, submitted);
+        const fullServerItem = serverUpdated?.id && Object.hasOwn(serverUpdated, 'title');
+        if (fullServerItem) clearClientMetadataOverride(selectedId);
+        const updated = fullServerItem ? serverUpdated : mergeSavedMetadataClientSide(latestBase, serverUpdated || {}, submitted);
         updated.id = updated.id || selectedId;
         updated.Id = updated.Id || selectedId;
 
