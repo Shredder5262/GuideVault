@@ -17708,6 +17708,31 @@ function metadataManagerSelectRendered(select = true) {
   renderMetadataManager();
 }
 
+function metadataManagerStagedSource(id, field, source) {
+  const manager = state.metadataManager;
+  manager.dirtySources ||= new Map();
+  const fields = manager.dirtySources.get(id) || new Map();
+  if (source) fields.set(field, source);
+  else fields.delete(field);
+  if (fields.size) manager.dirtySources.set(id, fields);
+  else manager.dirtySources.delete(id);
+}
+
+function metadataManagerFieldSourceHints(item, changes, stagedSources) {
+  const hints = {};
+  for (const field of Object.keys(changes || {})) {
+    const source = stagedSources?.get(field);
+    if (!source) continue;
+    let keys = [field];
+    if (field === 'name') keys = ['title', ...(item.kind === 'Manual' ? ['manualTitle'] : [])];
+    if (field === 'category') keys = ['category','system'];
+    if (field === 'magazineTitle' && item.kind === 'Magazine') keys = ['magazineTitle','series'];
+    if (field === 'topics') keys = [metadataManagerTopicField(item)];
+    for (const key of keys) hints[key] = source;
+  }
+  return hints;
+}
+
 function metadataManagerMarkDirty(id, field, value) {
   if (!id || !field || METADATA_MANAGER_READONLY_COLUMNS.has(field)) return;
   const item = (state.items || []).find(i => metadataManagerItemId(i) === id);
@@ -17716,12 +17741,14 @@ function metadataManagerMarkDirty(id, field, value) {
   state.metadataManager.dirty = state.metadataManager.dirty || {};
   const current = String(metadataManagerFieldValue(item, field) ?? '');
   if (String(value ?? '') === current) {
+    metadataManagerStagedSource(id, field, null);
     if (state.metadataManager.dirty[id]) {
       delete state.metadataManager.dirty[id][field];
       if (!Object.keys(state.metadataManager.dirty[id]).length) delete state.metadataManager.dirty[id];
     }
   } else {
     state.metadataManager.dirty[id] = { ...(state.metadataManager.dirty[id] || {}), [field]: value };
+    metadataManagerStagedSource(id, field, 'Manual edit');
   }
   const row = document.querySelector(`.metadata-manager-input[data-id="${CSS.escape(id)}"]`)?.closest('tr');
   if (row) row.classList.toggle('metadata-row-dirty', !!state.metadataManager.dirty[id]);
@@ -17883,7 +17910,8 @@ async function metadataManagerPersistBulk(entries) {
     const hasChanges = Object.keys(safePayload || {}).length > 0;
     skippedLockedFields += lockFiltered.skipped?.length || 0;
     if (!hasChanges) return;
-    rows.push({ id, payload: safePayload });
+    const fieldSources = Object.fromEntries(Object.entries(entry.fieldSources || {}).filter(([key]) => Object.hasOwn(safePayload, key)));
+    rows.push({ id, payload: safePayload, fieldSources });
   });
 
   const reviewText = reviewCount ? metadataCanonicalReviewText(reviewExamples, reviewCount) : '';
@@ -17908,7 +17936,7 @@ async function metadataManagerPersistBulk(entries) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         updateCache: false,
-        updates: chunk.map(row => ({ id: row.id, payload: row.payload }))
+        updates: chunk.map(row => ({ id: row.id, payload: row.payload, fieldSources: row.fieldSources }))
       })
     });
 
@@ -17984,12 +18012,14 @@ async function metadataManagerSaveDirtyRows() {
   for (const id of ids) {
     const item = stateIndex.get(id)?.item;
     if (!item) continue;
-    entries.push({ id, item, payload: { ...metadataManagerRowPayload(item, dirty[id]), allowExplicitClears: true } });
+    entries.push({ id, item, payload: { ...metadataManagerRowPayload(item, dirty[id]), allowExplicitClears: true },
+      fieldSources: metadataManagerFieldSourceHints(item, dirty[id], state.metadataManager.dirtySources?.get(id)) });
   }
 
   try {
     const result = await metadataManagerPersistBulk(entries);
     state.metadataManager.dirty = {};
+    state.metadataManager.dirtySources?.clear();
     if (ids.length > METADATA_MANAGER_DEFAULT_RENDER_LIMIT) metadataManagerResetRenderLimit();
     const skippedText = result.skippedLockedFields ? ` ${result.skippedLockedFields} locked field value(s) were skipped.` : '';
     const missingText = result.missingIds?.length ? ` ${result.missingIds.length} row(s) were saved but not currently loaded in the cache.` : '';
@@ -18026,6 +18056,7 @@ async function metadataManagerApplyBatch() {
   }));
   const result = await metadataManagerPersistBulk(entries);
   state.metadataManager.dirty = {};
+  state.metadataManager.dirtySources?.clear();
   if (items.length > METADATA_MANAGER_DEFAULT_RENDER_LIMIT) metadataManagerResetRenderLimit();
   const skippedText = result.skippedLockedFields ? ` ${result.skippedLockedFields} locked field value(s) were skipped.` : '';
   const cacheText = result.cacheRefreshFailed ? ` Cache refresh failed: ${result.cacheRefreshFailed}` : '';
@@ -18778,6 +18809,7 @@ async function metadataManagerApplyBatchSourceResults() {
       entry.row.checked = false;
     });
     state.metadataManager.dirty = {};
+    state.metadataManager.dirtySources?.clear();
     metadataManagerSetStatus(`Applied batch metadata to ${result.saved} row(s). Skipped ${skipped}. Failed ${failed}.${result.reviewText || ''}`, failed ? 'error' : 'success');
   } catch (err) {
     failed = entries.length;
@@ -18823,7 +18855,7 @@ function metadataManagerStageManualTitleCleanup() {
     pending.push([id, after]);
   }
   manager.dirty = manager.dirty || {};
-  for (const [id, name] of pending) manager.dirty[id] = {name};
+  for (const [id, name] of pending) { manager.dirty[id] = {name}; metadataManagerStagedSource(id, "name", "Bulk normalize"); }
   renderMetadataManager();
   metadataManagerSetStatus(`Staged ${pending.length} manual title(s); ${locked} locked, ${skipped} unchanged or ineligible. Review the edited rows, then click Save Edited Rows. No data written yet.`, pending.length ? 'success' : '');
 }
@@ -19138,6 +19170,7 @@ async function metadataManagerImportFile(file, format = 'json') {
     // Parse/validate the entire file before changing the grid's staged edits.
     for (const [id, changes] of pending) {
       state.metadataManager.dirty[id] = { ...(state.metadataManager.dirty[id] || {}), ...changes };
+      for (const field of Object.keys(changes)) metadataManagerStagedSource(id, field, format === "csv" ? "CSV import" : "JSON import");
       changedFields += Object.keys(changes).length;
     }
     const staged = pending.size;
@@ -19797,7 +19830,7 @@ function gvMagazineScanDialog(items, fromDetail = false, inlineHost = null) {
       const allowClear=field==='coverSubject'||field==='summary'||['featuredGames','mentionedGames','featuredPlatforms'].includes(field);
       if ((!value&&!allowClear) || value===String(metadataManagerFieldValue(current,field)??'').trim() || Object.hasOwn(state.metadataManager.dirty[id]||{},field) || String(metadataManagerFieldValue(current,field)??'')!==String(metadataManagerFieldValue(row.item,field)??'')) { skipped++; continue; }
       if(fromDetail) directChanges[field]=value;
-      else state.metadataManager.dirty[id]={...(state.metadataManager.dirty[id]||{}),[field]:value};
+      else { state.metadataManager.dirty[id]={...(state.metadataManager.dirty[id]||{}),[field]:value}; metadataManagerStagedSource(id, field, "Magazine content scanner"); }
       ids.add(id); count++;
     }
     if(!fromDetail) {
@@ -21271,8 +21304,72 @@ async function removeDetailLaunchBoxLink(button) {
   }
 }
 
+let metadataProvenanceRequest = 0;
+function metadataProvenanceText(value) {
+  if (value == null) return '—';
+  if (Array.isArray(value)) return value.length ? value.join(', ') : '(empty list)';
+  return String(value) || '(empty)';
+}
+
+async function loadMetadataProvenance(panel) {
+  const id = panel.dataset.itemId || '';
+  const target = $('metadataProvenanceContent');
+  const request = ++metadataProvenanceRequest;
+  if (!target || !id || !panel.open || !currentUserIsAdmin()) return;
+  target.textContent = 'Loading field sources…';
+  try {
+    const response = await fetch('/api/items/' + encodeURIComponent(id) + '/metadata/provenance', { cache: 'no-store' });
+    if (!response.ok) throw new Error('HTTP ' + response.status);
+    const data = await response.json();
+    if (request !== metadataProvenanceRequest || !panel.open || panel.dataset.itemId !== id || !currentUserIsAdmin()) return;
+    const fields = Array.isArray(data.fields) ? data.fields : [];
+    if (!fields.length) { target.textContent = 'No publication metadata to display.'; return; }
+    target.replaceChildren();
+    const tracked = fields.filter(row => row.provenance).length;
+    const caption = document.createElement('p');
+    caption.className = 'sub';
+    caption.textContent = tracked + ' tracked field(s); ' + (fields.length - tracked) + ' without current provenance. Reported sources are not verified origins.';
+    target.append(caption);
+    const table = document.createElement('table');
+    const header = table.createTHead().insertRow();
+    for (const label of ['Field', 'Current value', 'Source', 'Changed (UTC)', 'Previous value']) {
+      const cell = document.createElement('th'); cell.scope = 'col'; cell.textContent = label; header.append(cell);
+    }
+    const body = table.createTBody();
+    for (const row of fields) {
+      const p = row.provenance;
+      const name = row.field === 'publisher' ? 'Manual / publication publisher' : String(row.field || '').replace(/([A-Z])/g, ' $1').replace(/^./, c => c.toUpperCase());
+      const source = p ? p.source + (p.sourceKind === 'Reported' ? ' (reported)' : '') + (p.basis === 'Stored override' ? ' — override only' : '') : row.status;
+      const date = p?.changedAt ? String(p.changedAt).slice(0, 19).replace('T', ' ') : '—';
+      const previous = p ? (p.previousValueKnown ? metadataProvenanceText(p.previousValue) : 'Unknown') : '—';
+      const tr = body.insertRow();
+      for (const value of [name, metadataProvenanceText(row.value), source, date, previous]) tr.insertCell().textContent = value == null ? '—' : String(value);
+    }
+    target.append(table);
+  } catch (error) {
+    if (request === metadataProvenanceRequest && panel.dataset.itemId === id)
+      target.textContent = 'Unable to load field sources: ' + (error.message || error);
+  }
+}
+
+function renderMetadataProvenance(item) {
+  const panel = $('metadataProvenancePanel');
+  if (!panel) return;
+  const id = currentUserIsAdmin() ? String(item?.id || item?.Id || '') : '';
+  panel.classList.toggle('hidden', !id);
+  if (panel.dataset.itemId !== id) {
+    ++metadataProvenanceRequest;
+    panel.open = false;
+    panel.dataset.itemId = id;
+    $('metadataProvenanceContent')?.replaceChildren();
+  }
+  panel.ontoggle = () => { if (panel.open) loadMetadataProvenance(panel); else ++metadataProvenanceRequest; };
+  if (id && panel.open) loadMetadataProvenance(panel);
+}
+
 function renderDetails(item) {
   item = applyClientMetadataOverride(item);
+  renderMetadataProvenance(item);
   const validationStatus = $('metadataCanonicalReview');
   if (validationStatus) {
     const reviewFields = ['kind','languageTag','region','publicationDate','coverDate','year','gameReleaseYear','system','category','primarySystem','associatedPlatforms','coveredPlatforms','featuredPlatforms'];

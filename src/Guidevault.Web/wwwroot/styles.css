@@ -23549,3 +23549,13 @@ body.colorscape-active.detail-page-mode #detailMagazineScanHost input[type=check
 .launchbox-diagnostics-group .launchbox-diagnostics-grid { margin:0; gap:10px 16px; }
 .launchbox-diagnostics-group > .sub { margin:8px 0 0; }
 .launchbox-diagnostics-group > .sub:empty { display:none; }
+
+/* Metadata provenance remains collapsed until an administrator opens it. */
+#metadataProvenancePanel { margin-top: 16px; }
+#metadataProvenancePanel summary { cursor: pointer; font-weight: 600; }
+#metadataProvenanceContent { max-width: 100%; overflow-x: auto; }
+#metadataProvenanceContent table { width: 100%; min-width: 620px; border-collapse: collapse; font-size: .875rem; }
+#metadataProvenanceContent th, #metadataProvenanceContent td {
+  text-align: left; vertical-align: top; padding: 8px;
+  border-bottom: 1px solid rgba(128,128,128,.22); max-width: 280px; overflow-wrap: anywhere;
+}

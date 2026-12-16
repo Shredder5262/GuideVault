@@ -100,6 +100,9 @@ foreach (var account in new[] { noRead, noLogin })
         && !GuidevaultAuthorization.IsAllowed(account, Request("GET", pendingPath), out _)
         && !GuidevaultAuthorization.IsAllowed(account, Request("GET", literaturePath), out _), "Reader permissions were bypassed");
 }
+Require(!GuidevaultAuthorization.IsAllowed(reader, Request("GET", "/api/items/goldeneye-manual/metadata/provenance"), out _)
+    && GuidevaultAuthorization.IsAllowed(administrator, Request("GET", "/api/items/goldeneye-manual/metadata/provenance"), out _),
+    "Metadata provenance history is not administrator-only");
 var goldeneyeManual = Manual("goldeneye-manual", "GoldenEye 007") with { LibraryName = "Game Manuals", Rating = "T" };
 var goldeneyeGuide = Manual("goldeneye-guide", "GoldenEye Strategy Guide") with { LibraryName = "Strategy Guides", Rating = "T", Kind = "Strategy Guide" };
 var hiddenManual = Manual("hidden", "Restricted manual") with { LibraryName = "Restricted", Rating = "T" };
@@ -269,6 +272,89 @@ try
         && canonicalReload.GamePublisher == "Game publisher", "Canonical save/reload lost protected metadata");
     var canonicalEmpty = canonicalStore.PrepareIncomingOverride("canonical", new ItemMetadataUpdate(AssociatedPlatforms: Array.Empty<string>()), allowExplicitClears: true);
     Require(canonicalEmpty.AssociatedPlatforms is { Length: 0 }, "Canonical write removed explicit list clear");
+
+    // Issue #25D: only effective changed values gain provenance; old rows remain legacy.
+    var provenancePath = Path.Combine(root, "field-provenance.json");
+    var provenanceStore = new MetadataStore(provenancePath);
+    var provenanceItem = Manual("provenance", "Existing title") with
+    {
+        Publisher = "Original manual publisher", GamePublisher = "Original game publisher",
+        LanguageTag = "English", Region = "Japan", Tags = new[] { "old" }, Year = "1997", GameReleaseYear = "1997"
+    };
+    Require(provenanceStore.DescribeProvenance(provenanceItem).All(row => row.Provenance is null),
+        "Legacy values acquired invented provenance");
+    var firstWrite = provenanceStore.PrepareIncomingOverride(provenanceItem.Id,
+        new ItemMetadataUpdate(Title: "Existing title", Publisher: "Updated manual publisher", LanguageTag: "EN",
+            Region: "", MetadataSource: "Manual edit"), currentItem: provenanceItem);
+    provenanceStore.MergeOverride(provenanceItem.Id, firstWrite, provenanceItem, new MetadataWriteContext("Metadata save", "Manual edit"));
+    var firstRecord = provenanceStore.GetDocumentCatalogOverride(provenanceItem.Id)!.FieldProvenance!;
+    Require(firstRecord.Count == 1 && firstRecord["publisher"].PreviousValue!.Value.GetString() == "Original manual publisher"
+        && firstRecord["publisher"].CurrentValue.GetString() == "Updated manual publisher"
+        && firstRecord["publisher"].SourceKind == "Reported" && firstRecord["publisher"].DeliberateEditReported == true,
+        "Unchanged or blank fields acquired provenance, or changed value was not tracked");
+    var firstTimestamp = firstRecord["publisher"].ChangedAt;
+    var provenanceBulk = BulkMetadataJsonReader.Read(JsonSerializer.Deserialize<JsonElement>(
+        """{"updates":[{"id":"provenance","payload":{"publisher":"Updated manual publisher","gamePublisher":"New game publisher","region":"USA","gameReleaseYear":"1998","tags":["new","two"],"metadataSource":"Bulk metadata manager"},"fieldSources":{"publisher":"CSV import","gamePublisher":"Manual edit","region":"CSV import","gameReleaseYear":"JSON import","tags":"CSV import","notAField":"Manual edit","languageTag":"not allowed"}}]}""")).Single();
+    Require(provenanceBulk.WriteContext!.FieldSources!.Count == 5, "Bulk field-source allowlist failed");
+    var bulkEffective = provenanceStore.PrepareIncomingOverride(provenanceItem.Id, provenanceBulk.Update, currentItem: provenanceItem);
+    provenanceStore.MergeOverrides(new[] { provenanceBulk with { Update = bulkEffective, CurrentItem = provenanceItem } });
+    var reloadedProvenanceStore = new MetadataStore(provenancePath);
+    var fieldRecords = reloadedProvenanceStore.GetDocumentCatalogOverride(provenanceItem.Id)!.FieldProvenance!;
+    Require(fieldRecords["publisher"].ChangedAt == firstTimestamp && fieldRecords["publisher"].Source == "Manual edit"
+        && fieldRecords["gamePublisher"].Source == "Manual edit" && fieldRecords["region"].Source == "CSV import"
+        && fieldRecords["region"].CurrentValue.GetString() == "US"
+        && fieldRecords["year"].Source == "JSON import" && fieldRecords["gameReleaseYear"].Source == "JSON import",
+        "No-op changed attribution or mixed field sources/manual year mirror were lost");
+    Require(reloadedProvenanceStore.DescribeProvenance(provenanceItem).Single(row => row.Field == "tags").Status == "Tracked",
+        "Array provenance failed after JSON reload");
+    var lockedProvenanceItem = reloadedProvenanceStore.ApplyOverride(provenanceItem) with
+    { MetadataLocks = new() { ["publisher"] = new() } };
+    var blockedProvenanceWrite = reloadedProvenanceStore.PrepareIncomingOverride(provenanceItem.Id,
+        new ItemMetadataUpdate(Publisher: "Blocked", MetadataSource: "IGDB"), currentItem: lockedProvenanceItem);
+    reloadedProvenanceStore.MergeOverride(provenanceItem.Id, blockedProvenanceWrite, lockedProvenanceItem,
+        new MetadataWriteContext("Metadata save", "IGDB"));
+    Require(reloadedProvenanceStore.GetDocumentCatalogOverride(provenanceItem.Id)!.FieldProvenance!["publisher"].ChangedAt == firstTimestamp,
+        "Locked change replaced provenance");
+    var secondWrite = reloadedProvenanceStore.PrepareIncomingOverride(provenanceItem.Id,
+        new ItemMetadataUpdate(GamePublisher: "Embedded game publisher"), currentItem: provenanceItem);
+    reloadedProvenanceStore.MergeOverride(provenanceItem.Id, secondWrite, provenanceItem,
+        new MetadataWriteContext("Native metadata import", "Unverified original label", "Embedded GuideVault JSON"));
+    var secondRecord = reloadedProvenanceStore.GetDocumentCatalogOverride(provenanceItem.Id)!.FieldProvenance!["gamePublisher"];
+    Require(secondRecord.Source == "Embedded GuideVault JSON" && secondRecord.SourceKind == "Server operation"
+        && secondRecord.PreviousSource == "Manual edit" && secondRecord.PreviousValue!.Value.GetString() == "New game publisher",
+        "Trusted operation did not preserve immediate previous value/source");
+    var provenanceMagazine = Manual("provenance-magazine", "Magazine") with { Kind = "Magazine", MentionedGames = new[] { "Existing game" } };
+    var clearWrite = reloadedProvenanceStore.PrepareIncomingOverride(provenanceMagazine.Id,
+        new ItemMetadataUpdate(MentionedGames: Array.Empty<string>()), currentItem: provenanceMagazine, allowExplicitClears: true);
+    reloadedProvenanceStore.MergeOverride(provenanceMagazine.Id, clearWrite, provenanceMagazine, new MetadataWriteContext("Metadata save", "Manual edit"));
+    var clearRecord = reloadedProvenanceStore.GetDocumentCatalogOverride(provenanceMagazine.Id)!.FieldProvenance!["mentionedGames"];
+    Require(clearRecord.CurrentValue.GetArrayLength() == 0 && clearRecord.PreviousValue!.Value.GetArrayLength() == 1,
+        "Explicit list clear without previous override was not tracked");
+    reloadedProvenanceStore.MergeOverride("cold-provenance", new ItemMetadataUpdate(Publisher: "Cold value"),
+        context: new MetadataWriteContext("Metadata save", "CSV import"));
+    var coldRecord = reloadedProvenanceStore.GetDocumentCatalogOverride("cold-provenance")!.FieldProvenance!["publisher"];
+    Require(coldRecord.Basis == "Stored override" && !coldRecord.PreviousValueKnown && coldRecord.PreviousValue is null,
+        "Cold save invented a previous value");
+    // Internal preservation and direct import data cannot forge provenance.
+    reloadedProvenanceStore.MergeOverride(provenanceItem.Id, new ItemMetadataUpdate(GamePublisher: "Internal changed value",
+        FieldProvenance: new() { ["publisher"] = coldRecord }));
+    var staleRow = reloadedProvenanceStore.DescribeProvenance(provenanceItem).Single(row => row.Field == "gamePublisher");
+    Require(staleRow.Provenance is null && staleRow.Status.Contains("differs"), "Stale provenance was presented as current");
+    Require(reloadedProvenanceStore.GetDocumentCatalogOverride(provenanceItem.Id)!.FieldProvenance!["publisher"].ChangedAt == firstTimestamp,
+        "Incoming provenance replaced server-owned records");
+    var injected = ItemMetadataJsonReader.Read(JsonSerializer.Deserialize<JsonElement>("""{"publisher":"New","fieldProvenance":{"publisher":{"source":"fake"}}}"""));
+    Require(injected.FieldProvenance is null, "Untrusted payload could inject stored provenance");
+    // Persistence failure must roll back both values and provenance in memory.
+    var failedProvenancePath = Path.Combine(root, "unwritable-provenance.json");
+    Directory.CreateDirectory(failedProvenancePath);
+    var failedProvenanceStore = new MetadataStore(failedProvenancePath);
+    var provenanceFailed = false;
+    try { failedProvenanceStore.MergeOverride("fail", new ItemMetadataUpdate(Publisher: "Should not persist"),
+        context: new MetadataWriteContext("Metadata save", "Manual edit")); }
+    catch (IOException) { provenanceFailed = true; }
+    catch (UnauthorizedAccessException) { provenanceFailed = true; }
+    Require(provenanceFailed && failedProvenanceStore.GetDocumentCatalogOverride("fail") is null,
+        "Failed provenance write left in-memory state changed");
 
     // Issue #21: source tests must never mutate LaunchBox or infer health from connector traffic.
     var diagnosticRoot = Path.Combine(root, "lb-source");

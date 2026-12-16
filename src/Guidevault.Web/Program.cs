@@ -3023,6 +3023,14 @@ app.MapDelete("/api/dossiers/{id}", (string id) =>
 });
 
 
+app.MapGet("/api/items/{id}/metadata/provenance", (HttpRequest request, string id) =>
+{
+    if (CurrentGuidevaultUser(request)?.IsAdmin != true) return (IResult)Results.StatusCode(403);
+    var item = cache.TryGetCachedItem(id);
+    if (item is null || !VisibleLibraryItems(request, new[] { item }).Any()) return Results.NotFound();
+    return Results.Ok(new { itemId = id, fields = metadataStore.DescribeProvenance(item) });
+});
+
 app.MapPut("/api/items/{id}/metadata", (string id, JsonElement payload) =>
 {
     if (string.IsNullOrWhiteSpace(id))
@@ -3035,7 +3043,7 @@ app.MapPut("/api/items/{id}/metadata", (string id, JsonElement payload) =>
     var update = ItemMetadataJsonReader.Read(payload);
     var effectiveUpdate = metadataStore.PrepareIncomingOverride(id, update, MetadataPayloadOptions.OverwriteLockedFields(payload),
         cached?.Kind, cached, MetadataPayloadOptions.AllowExplicitClears(payload), MetadataPayloadOptions.IsLockOnlyUpdate(payload));
-    metadataStore.MergeOverride(id, effectiveUpdate);
+    metadataStore.MergeOverride(id, effectiveUpdate, cached, new MetadataWriteContext("Metadata save", update.MetadataSource));
 
     // If the item is already loaded, update the active/persisted cache immediately
     // and return the full updated item. If it is not loaded, still return success;
@@ -3351,7 +3359,7 @@ app.MapPost("/api/items/metadata/bulk", (JsonElement payload) =>
                 return new BulkMetadataUpdateRequest(
                     itemId,
                     metadataStore.PrepareIncomingOverride(itemId, request.Update, request.OverwriteLockedFields, cachedItem?.Kind, cachedItem, request.AllowExplicitClears),
-                    request.OverwriteLockedFields, request.AllowExplicitClears);
+                    request.OverwriteLockedFields, request.AllowExplicitClears, request.WriteContext, cachedItem);
             })
             .ToArray();
 
@@ -3471,7 +3479,7 @@ app.MapPost("/api/items/{id}/metadata/native-export", async (string id, JsonElem
     try
     {
         var effectiveUpdate = metadataStore.PrepareIncomingOverride(id, update, currentItem: cached);
-        metadataStore.MergeOverride(id, effectiveUpdate);
+        metadataStore.MergeOverride(id, effectiveUpdate, cached, new MetadataWriteContext("Native export form", update.MetadataSource, "User-supplied export metadata"));
         var updated = metadataStore.ApplyOverride(cached);
         updated = MetadataStore.ApplyUpdateSnapshot(updated, effectiveUpdate);
         cache.ReplaceCachedItem(updated, persist: false);
@@ -3986,7 +3994,7 @@ app.MapPost("/api/items/{id}/metadata/enrich-native", async (string id) =>
         };
 
         var effectiveUpdate = metadataStore.PrepareIncomingOverride(id, normalizedUpdate, currentItem: cached);
-        metadataStore.MergeOverride(id, effectiveUpdate);
+        metadataStore.MergeOverride(id, effectiveUpdate, cached, new MetadataWriteContext("Native metadata import", nativeUpdate.MetadataSource, "Embedded GuideVault JSON"));
         var updated = metadataStore.ApplyOverride(cached);
         updated = MetadataStore.ApplyUpdateSnapshot(updated, effectiveUpdate);
         cache.ReplaceCachedItem(updated, persist: true);
@@ -4025,7 +4033,7 @@ app.MapPost("/api/items/{id}/file/rename-to-suggested", async (string id, JsonEl
         return Results.BadRequest(new { error = "The source file could not be found. Refresh the library before renaming." });
 
     var effectiveUpdate = metadataStore.PrepareIncomingOverride(id, update, currentItem: cached);
-    metadataStore.MergeOverride(id, effectiveUpdate);
+    metadataStore.MergeOverride(id, effectiveUpdate, cached, new MetadataWriteContext("Rename form", update.MetadataSource, "User-supplied rename metadata"));
     var updated = metadataStore.ApplyOverride(cached);
     updated = MetadataStore.ApplyUpdateSnapshot(updated, effectiveUpdate);
 
@@ -4139,7 +4147,8 @@ app.MapPost("/api/items/{id}/strategy-platforms/resolve", async (string id) =>
         PlatformResolverSource: resolution.Source,
         PlatformResolverConfidence: resolution.Confidence,
         MetadataSource: "Strategy platform resolver");
-    metadataStore.MergeOverride(id, metadataStore.PrepareIncomingOverride(id, platformUpdate, currentItem: item));
+    metadataStore.MergeOverride(id, metadataStore.PrepareIncomingOverride(id, platformUpdate, currentItem: item),
+        item, new MetadataWriteContext("Strategy platform lookup", KnownSource: "Strategy platform resolver"));
 
     cache.Invalidate();
     var updated = (await cache.GetItemsAsync()).FirstOrDefault(i => i.Id == id);
@@ -13723,6 +13732,9 @@ public static class GuidevaultAuthorization
         if (HttpMethods.IsGet(request.Method) || HttpMethods.IsHead(request.Method))
         {
             if (path.Equals("/api/tasks", StringComparison.OrdinalIgnoreCase)) return true;
+            if (path.StartsWith("/api/items/", StringComparison.OrdinalIgnoreCase)
+                && path.EndsWith("/metadata/provenance", StringComparison.OrdinalIgnoreCase))
+                return Denied("Administrator access is required.", out message);
             if (AdministrativeGetPrefixes.Any(prefix => path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)))
                 return Denied("Administrator access is required.", out message);
             if (path.StartsWith("/api/client/", StringComparison.OrdinalIgnoreCase))
@@ -15202,7 +15214,8 @@ public sealed record ItemMetadataUpdate(
     string? LaunchBoxMatchStatus = null,
     string? LaunchBoxMatchSource = null,
     string? LaunchBoxMatchedAt = null,
-    Dictionary<string, MetadataFieldLock>? MetadataLocks = null);
+    Dictionary<string, MetadataFieldLock>? MetadataLocks = null,
+    Dictionary<string, MetadataFieldProvenance>? FieldProvenance = null);
 
 // Issue #25B: a blank import is not an instruction to delete metadata.
 public static class MetadataWriteSafeguards
@@ -15569,7 +15582,8 @@ public static class ItemMetadataJsonReader
     private static bool HasText(string? value) => !string.IsNullOrWhiteSpace(value);
 }
 
-public sealed record BulkMetadataUpdateRequest(string Id, ItemMetadataUpdate Update, bool OverwriteLockedFields = false, bool AllowExplicitClears = false);
+public sealed record BulkMetadataUpdateRequest(string Id, ItemMetadataUpdate Update, bool OverwriteLockedFields = false, bool AllowExplicitClears = false,
+    MetadataWriteContext? WriteContext = null, LibraryItem? CurrentItem = null);
 
 public static class BulkMetadataJsonReader
 {
@@ -15591,7 +15605,10 @@ public static class BulkMetadataJsonReader
             var metadataPayload = ResolveMetadataPayload(entry);
             if (metadataPayload.ValueKind != JsonValueKind.Object) continue;
 
-            results.Add(new BulkMetadataUpdateRequest(id.Trim(), ItemMetadataJsonReader.Read(metadataPayload), rowOverwriteLockedFields, MetadataPayloadOptions.AllowExplicitClears(metadataPayload)));
+            var update = ItemMetadataJsonReader.Read(metadataPayload);
+            results.Add(new BulkMetadataUpdateRequest(id.Trim(), update, rowOverwriteLockedFields,
+                MetadataPayloadOptions.AllowExplicitClears(metadataPayload),
+                new MetadataWriteContext("Bulk metadata save", update.MetadataSource, FieldSources: MetadataWriteContext.ReadFieldSources(entry))));
         }
 
         return results;
@@ -16266,7 +16283,7 @@ public sealed class MetadataStore
             if(!SameCatalogOverride(before,expected))throw new InvalidOperationException("Metadata changed during analysis. Run Scan Magazine again.");
             if(before?.Removed==true||GuidevaultDocumentIndex.CatalogFingerprint(item)!=plan.Fingerprint)throw new InvalidOperationException("The magazine changed during analysis.");
             if(plan.Changes.Count==0)return item;
-            var after=MergeMetadataUpdate(before,plan.Update);
+            var after=MergeWithProvenance(item.Id,before,plan.Update,item,new MetadataWriteContext("Magazine catalog", KnownSource: "Magazine document catalog"));
             var dir=DocumentCatalogJournalDirectory(root,item.Id);Directory.CreateDirectory(dir);
             var file=Path.Combine(dir,DateTime.UtcNow.Ticks.ToString("D19")+"-"+Guid.NewGuid().ToString("N")+".json");
             var journal=new DocumentCatalogJournal(item.Id,plan.Fingerprint,DateTimeOffset.UtcNow,item,before,after,plan.Changes.ToArray());
@@ -16406,14 +16423,46 @@ public sealed class MetadataStore
     private static string First(string? candidate, string fallback) => string.IsNullOrWhiteSpace(candidate) ? fallback : candidate.Trim();
     private static string[] CleanDistinct(IEnumerable<string> values) => values.Where(v => !string.IsNullOrWhiteSpace(v)).Select(v => v.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
 
-    public void MergeOverride(string id, ItemMetadataUpdate update)
+    // Compute effective values using the same store read path, without persisting
+    // the temporary record. Caller holds _gate (Monitor is re-entrant).
+    private ItemMetadataUpdate MergeWithProvenance(string id, ItemMetadataUpdate? before, ItemMetadataUpdate update,
+        LibraryItem? currentItem, MetadataWriteContext? context)
+    {
+        var after = MergeMetadataUpdate(before, update);
+        if (context is null) return after; // internal preservation/move; no new provenance
+        if (currentItem is null) return GuidevaultMetadataProvenance.Track(before, after, null, null, context, DateTimeOffset.UtcNow);
+        var visibleBefore = ApplyOverride(currentItem);
+        _overrides[id] = after;
+        try
+        {
+            var visibleAfter = ApplyOverride(currentItem);
+            return GuidevaultMetadataProvenance.Track(before, after, visibleBefore, visibleAfter, context, DateTimeOffset.UtcNow);
+        }
+        finally
+        {
+            if (before is null) _overrides.Remove(id); else _overrides[id] = before;
+        }
+    }
+
+    public IReadOnlyList<GuidevaultMetadataProvenance.Row> DescribeProvenance(LibraryItem item)
+    {
+        lock (_gate)
+        {
+            _overrides.TryGetValue(item.Id, out var existing);
+            return GuidevaultMetadataProvenance.Describe(ApplyOverride(item), existing);
+        }
+    }
+
+    public void MergeOverride(string id, ItemMetadataUpdate update, LibraryItem? currentItem = null,
+        MetadataWriteContext? context = null)
     {
         if (string.IsNullOrWhiteSpace(id)) return;
         lock (_gate)
         {
             _overrides.TryGetValue(id, out var existing);
-            _overrides[id] = MergeMetadataUpdate(existing, update);
-            Persist();
+            _overrides[id] = MergeWithProvenance(id, existing, update, currentItem, context);
+            try { Persist(); }
+            catch { if (existing is null) _overrides.Remove(id); else _overrides[id] = existing; throw; }
         }
     }
 
@@ -16422,16 +16471,25 @@ public sealed class MetadataStore
         if (updates is null) return;
         lock (_gate)
         {
-            var changed = false;
-            foreach (var request in updates)
+            var originals = new Dictionary<string, ItemMetadataUpdate?>(_overrides.Comparer);
+            try
             {
-                if (string.IsNullOrWhiteSpace(request.Id)) continue;
-                _overrides.TryGetValue(request.Id, out var existing);
-                _overrides[request.Id] = MergeMetadataUpdate(existing, request.Update);
-                changed = true;
+                foreach (var request in updates)
+                {
+                    if (string.IsNullOrWhiteSpace(request.Id)) continue;
+                    _overrides.TryGetValue(request.Id, out var existing);
+                    originals.TryAdd(request.Id, existing);
+                    _overrides[request.Id] = MergeWithProvenance(request.Id, existing, request.Update,
+                        request.CurrentItem, request.WriteContext);
+                }
+                if (originals.Count > 0) Persist();
             }
-
-            if (changed) Persist();
+            catch
+            {
+                foreach (var pair in originals)
+                    if (pair.Value is null) _overrides.Remove(pair.Key); else _overrides[pair.Key] = pair.Value;
+                throw;
+            }
         }
     }
 
@@ -16512,7 +16570,8 @@ public sealed class MetadataStore
             LaunchBoxMatchStatus: update.LaunchBoxMatchStatus ?? existing?.LaunchBoxMatchStatus,
             LaunchBoxMatchSource: update.LaunchBoxMatchSource ?? existing?.LaunchBoxMatchSource,
             LaunchBoxMatchedAt: update.LaunchBoxMatchedAt ?? existing?.LaunchBoxMatchedAt,
-            MetadataLocks: MetadataLockHelper.MergeLocks(existing?.MetadataLocks, update.MetadataLocks));
+            MetadataLocks: MetadataLockHelper.MergeLocks(existing?.MetadataLocks, update.MetadataLocks),
+            FieldProvenance: existing?.FieldProvenance);
     }
 }
 
