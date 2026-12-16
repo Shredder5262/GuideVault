@@ -16209,6 +16209,343 @@ function writeClientMetadataOverrides(map) {
   try { localStorage.setItem(GUIDEVAULT_METADATA_OVERRIDES_KEY, JSON.stringify(map || {})); } catch {}
 }
 
+// Exact write aliases. Keep in sync with GuidevaultMetadataCanonicalization.cs.
+const METADATA_WRITE_PLATFORM_ALIASES = new Map([
+  ["nintendo entertainment system", "Nintendo Entertainment System"],
+  ["nes", "Nintendo Entertainment System"],
+  ["nintendo famicom", "Nintendo Famicom"],
+  ["famicom", "Nintendo Famicom"],
+  ["super nintendo entertainment system", "Super Nintendo Entertainment System"],
+  ["snes", "Super Nintendo Entertainment System"],
+  ["super nes", "Super Nintendo Entertainment System"],
+  ["super nintendo", "Super Nintendo Entertainment System"],
+  ["super famicom", "Super Famicom"],
+  ["nintendo super famicom", "Super Famicom"],
+  ["nintendo 64", "Nintendo 64"],
+  ["n64", "Nintendo 64"],
+  ["nintendo game boy", "Nintendo Game Boy"],
+  ["game boy", "Nintendo Game Boy"],
+  ["gameboy", "Nintendo Game Boy"],
+  ["gb", "Nintendo Game Boy"],
+  ["nintendo game boy color", "Nintendo Game Boy Color"],
+  ["game boy color", "Nintendo Game Boy Color"],
+  ["gameboy color", "Nintendo Game Boy Color"],
+  ["gbc", "Nintendo Game Boy Color"],
+  ["nintendo game boy advance", "Nintendo Game Boy Advance"],
+  ["game boy advance", "Nintendo Game Boy Advance"],
+  ["gameboy advance", "Nintendo Game Boy Advance"],
+  ["gba", "Nintendo Game Boy Advance"],
+  ["nintendo ds", "Nintendo DS"],
+  ["nds", "Nintendo DS"],
+  ["nintendo 3ds", "Nintendo 3DS"],
+  ["3ds", "Nintendo 3DS"],
+  ["nintendo gamecube", "Nintendo GameCube"],
+  ["gamecube", "Nintendo GameCube"],
+  ["game cube", "Nintendo GameCube"],
+  ["gcn", "Nintendo GameCube"],
+  ["nintendo wii", "Nintendo Wii"],
+  ["wii", "Nintendo Wii"],
+  ["nintendo wii u", "Nintendo Wii U"],
+  ["wii u", "Nintendo Wii U"],
+  ["wiiu", "Nintendo Wii U"],
+  ["nintendo switch", "Nintendo Switch"],
+  ["sega genesis", "Sega Genesis"],
+  ["genesis", "Sega Genesis"],
+  ["sega mega drive", "Sega Mega Drive"],
+  ["mega drive", "Sega Mega Drive"],
+  ["megadrive", "Sega Mega Drive"],
+  ["sega megadrive", "Sega Mega Drive"],
+  ["sega master system", "Sega Master System"],
+  ["master system", "Sega Master System"],
+  ["sega game gear", "Sega Game Gear"],
+  ["game gear", "Sega Game Gear"],
+  ["sega saturn", "Sega Saturn"],
+  ["saturn", "Sega Saturn"],
+  ["sega dreamcast", "Sega Dreamcast"],
+  ["dreamcast", "Sega Dreamcast"],
+  ["nec pc engine", "NEC PC Engine"],
+  ["pc engine", "NEC PC Engine"],
+  ["nec pc engine cd", "NEC PC Engine CD"],
+  ["pc engine cd", "NEC PC Engine CD"],
+  ["nec turbografx 16", "NEC TurboGrafx 16"],
+  ["turbografx-16", "NEC TurboGrafx 16"],
+  ["turbografx 16", "NEC TurboGrafx 16"],
+  ["turbografx16", "NEC TurboGrafx 16"],
+  ["nec turbografx-16", "NEC TurboGrafx 16"],
+  ["nec turbografx cd", "NEC TurboGrafx CD"],
+  ["turbografx cd", "NEC TurboGrafx CD"],
+  ["sony playstation", "Sony Playstation"],
+  ["playstation", "Sony Playstation"],
+  ["playstation 1", "Sony Playstation"],
+  ["ps1", "Sony Playstation"],
+  ["psx", "Sony Playstation"],
+  ["sony playstation 1", "Sony Playstation"],
+  ["sony playstation 2", "Sony Playstation 2"],
+  ["playstation 2", "Sony Playstation 2"],
+  ["ps2", "Sony Playstation 2"],
+  ["sony playstation 3", "Sony Playstation 3"],
+  ["playstation 3", "Sony Playstation 3"],
+  ["ps3", "Sony Playstation 3"],
+  ["sony playstation 4", "Sony Playstation 4"],
+  ["playstation 4", "Sony Playstation 4"],
+  ["ps4", "Sony Playstation 4"],
+  ["sony playstation 5", "Sony Playstation 5"],
+  ["playstation 5", "Sony Playstation 5"],
+  ["ps5", "Sony Playstation 5"],
+  ["sony psp", "Sony PSP"],
+  ["psp", "Sony PSP"],
+  ["playstation portable", "Sony PSP"],
+  ["sony playstation portable", "Sony PSP"],
+  ["sony playstation vita", "Sony Playstation Vita"],
+  ["ps vita", "Sony Playstation Vita"],
+  ["playstation vita", "Sony Playstation Vita"],
+  ["microsoft xbox", "Microsoft Xbox"],
+  ["xbox", "Microsoft Xbox"],
+  ["microsoft xbox 360", "Microsoft Xbox 360"],
+  ["xbox 360", "Microsoft Xbox 360"],
+  ["microsoft xbox one", "Microsoft Xbox One"],
+  ["xbox one", "Microsoft Xbox One"],
+  ["microsoft xbox series x s", "Microsoft Xbox Series X S"],
+  ["xbox series x/s", "Microsoft Xbox Series X S"],
+  ["xbox series x s", "Microsoft Xbox Series X S"],
+  ["microsoft ms-dos", "Microsoft MS-DOS"],
+  ["dos", "Microsoft MS-DOS"],
+  ["ms-dos", "Microsoft MS-DOS"],
+  ["ms dos", "Microsoft MS-DOS"],
+  ["msdos", "Microsoft MS-DOS"],
+  ["microsoft dos", "Microsoft MS-DOS"],
+  ["microsoft ms dos", "Microsoft MS-DOS"],
+  ["microsoft msdos", "Microsoft MS-DOS"],
+  ["windows", "Windows"],
+  ["microsoft windows", "Windows"],
+  ["windows pc", "Windows"],
+  ["pc (microsoft windows)", "Windows"],
+  ["acorn bbc micro", "Acorn BBC Micro"],
+  ["bbc micro", "Acorn BBC Micro"],
+  ["3do interactive multiplayer", "3DO Interactive Multiplayer"],
+  ["3do", "3DO Interactive Multiplayer"],
+  ["multi-platform", "Multi-Platform"],
+  ["multi platform", "Multi-Platform"],
+  ["multiplatform", "Multi-Platform"],
+]);
+
+const METADATA_WRITE_LANGUAGE_ALIASES = new Map([
+  ["english", "English"],
+  ["en", "English"],
+  ["eng", "English"],
+  ["japanese", "Japanese"],
+  ["ja", "Japanese"],
+  ["jpn", "Japanese"],
+  ["french", "French"],
+  ["fr", "French"],
+  ["fre", "French"],
+  ["fra", "French"],
+  ["german", "German"],
+  ["de", "German"],
+  ["ger", "German"],
+  ["deu", "German"],
+  ["spanish", "Spanish"],
+  ["es", "Spanish"],
+  ["spa", "Spanish"],
+  ["italian", "Italian"],
+  ["it", "Italian"],
+  ["ita", "Italian"],
+  ["portuguese", "Portuguese"],
+  ["pt", "Portuguese"],
+  ["por", "Portuguese"],
+  ["dutch", "Dutch"],
+  ["nl", "Dutch"],
+  ["nld", "Dutch"],
+  ["dut", "Dutch"],
+  ["chinese", "Chinese"],
+  ["zh", "Chinese"],
+  ["zho", "Chinese"],
+  ["chi", "Chinese"],
+  ["korean", "Korean"],
+  ["ko", "Korean"],
+  ["kor", "Korean"],
+  ["russian", "Russian"],
+  ["ru", "Russian"],
+  ["rus", "Russian"],
+  ["swedish", "Swedish"],
+  ["sv", "Swedish"],
+  ["swe", "Swedish"],
+  ["norwegian", "Norwegian"],
+  ["no", "Norwegian"],
+  ["nor", "Norwegian"],
+  ["danish", "Danish"],
+  ["da", "Danish"],
+  ["dan", "Danish"],
+  ["finnish", "Finnish"],
+  ["fi", "Finnish"],
+  ["fin", "Finnish"],
+  ["polish", "Polish"],
+  ["pl", "Polish"],
+  ["pol", "Polish"],
+  ["czech", "Czech"],
+  ["cs", "Czech"],
+  ["ces", "Czech"],
+  ["cze", "Czech"],
+  ["hungarian", "Hungarian"],
+  ["hu", "Hungarian"],
+  ["hun", "Hungarian"],
+  ["greek", "Greek"],
+  ["el", "Greek"],
+  ["ell", "Greek"],
+  ["gre", "Greek"],
+  ["turkish", "Turkish"],
+  ["tr", "Turkish"],
+  ["tur", "Turkish"],
+  ["arabic", "Arabic"],
+  ["ar", "Arabic"],
+  ["ara", "Arabic"],
+  ["hebrew", "Hebrew"],
+  ["he", "Hebrew"],
+  ["heb", "Hebrew"],
+  ["thai", "Thai"],
+  ["th", "Thai"],
+  ["tha", "Thai"],
+  ["indonesian", "Indonesian"],
+  ["id", "Indonesian"],
+  ["ind", "Indonesian"],
+  ["ukrainian", "Ukrainian"],
+  ["uk", "Ukrainian"],
+  ["ukr", "Ukrainian"],
+  ["vietnamese", "Vietnamese"],
+  ["vi", "Vietnamese"],
+  ["vie", "Vietnamese"],
+  ["romanian", "Romanian"],
+  ["ro", "Romanian"],
+  ["ron", "Romanian"],
+  ["rum", "Romanian"],
+  ["hindi", "Hindi"],
+  ["hi", "Hindi"],
+  ["hin", "Hindi"],
+]);
+
+const METADATA_WRITE_REGION_ALIASES = new Map([
+  ["us", "US"],
+  ["usa", "US"],
+  ["u.s.", "US"],
+  ["u.s.a.", "US"],
+  ["united states", "US"],
+  ["united states of america", "US"],
+  ["uk", "UK"],
+  ["u.k.", "UK"],
+  ["united kingdom", "UK"],
+  ["japan", "Japan"],
+  ["jp", "Japan"],
+  ["jpn", "Japan"],
+  ["canada", "Canada"],
+  ["ca", "Canada"],
+  ["can", "Canada"],
+  ["australia", "Australia"],
+  ["au", "Australia"],
+  ["aus", "Australia"],
+  ["new zealand", "New Zealand"],
+  ["nz", "New Zealand"],
+  ["nzl", "New Zealand"],
+  ["france", "France"],
+  ["fr", "France"],
+  ["fra", "France"],
+  ["germany", "Germany"],
+  ["de", "Germany"],
+  ["deu", "Germany"],
+  ["italy", "Italy"],
+  ["it", "Italy"],
+  ["ita", "Italy"],
+  ["spain", "Spain"],
+  ["es", "Spain"],
+  ["esp", "Spain"],
+  ["brazil", "Brazil"],
+  ["br", "Brazil"],
+  ["bra", "Brazil"],
+  ["south korea", "South Korea"],
+  ["kr", "South Korea"],
+  ["kor", "South Korea"],
+  ["china", "China"],
+  ["cn", "China"],
+  ["chn", "China"],
+  ["north america", "North America"],
+  ["europe", "Europe"],
+  ["eu", "EU"],
+  ["asia", "Asia"],
+  ["oceania", "Oceania"],
+  ["south america", "South America"],
+  ["latin america", "Latin America"],
+  ["world", "World"],
+  ["worldwide", "World"],
+  ["world wide", "World"],
+  ["pal", "PAL"],
+  ["ntsc", "NTSC"],
+  ["region free", "Region Free"],
+]);
+
+
+function canonicalMetadataWrite(payload = {}, kindHint = '') {
+  const value = { ...payload };
+  const reviews = [];
+  const alias = (field, raw, aliases, reviewUnknown = false) => {
+    if (typeof raw !== 'string' || !raw.trim()) return raw;
+    raw = raw.trim();
+    const canonical = aliases.get(raw.toLowerCase());
+    if (canonical) return canonical;
+    if (aliases === METADATA_WRITE_LANGUAGE_ALIASES && /^[a-z]{2,3}-[A-Z]{2}$/.test(raw)) return raw;
+    if (reviewUnknown || (aliases === METADATA_WRITE_PLATFORM_ALIASES && /^(pc|nintendo|sega|sony|xbox series)$/i.test(raw)))
+      reviews.push({ field, value: raw, reason: 'Unrecognized or ambiguous value; retained without guessing.' });
+    return raw;
+  };
+  const date = (field, raw, yearOnly = false) => {
+    if (typeof raw !== 'string' || !raw.trim()) return raw;
+    raw = raw.trim();
+    const match = raw.match(yearOnly ? /^([0-9]{4})$/ : /^([0-9]{4})(?:([- /])([0-9]{1,2})(?:\2([0-9]{1,2}))?)?$/);
+    if (match && Number(match[1]) >= 1) {
+      if (!match[3]) return match[1];
+      const year = Number(match[1]), month = Number(match[3]), day = Number(match[4]);
+      if (month >= 1 && month <= 12) {
+        const prefix = match[1] + '-' + String(month).padStart(2, '0');
+        if (!match[4]) return prefix;
+        const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+        const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+        if (day >= 1 && day <= days[month - 1]) return prefix + '-' + String(day).padStart(2, '0');
+      }
+    }
+    reviews.push({ field, value: raw, reason: 'Unrecognized or invalid date/year; retained without guessing.' });
+    return raw;
+  };
+  const platform = (field, raw) => alias(field, raw, METADATA_WRITE_PLATFORM_ALIASES);
+  const kind = String(value.kind || kindHint || '').trim().toLowerCase();
+  const scalarPlatforms = ['primarySystem'];
+  if (['manual', 'hardware manual', 'strategy guide'].includes(kind)) scalarPlatforms.push('system','category','preferredPlatform');
+  for (const field of scalarPlatforms) {
+    if (Object.hasOwn(value, field)) value[field] = platform(field, value[field]);
+  }
+  for (const field of ['associatedPlatforms','coveredPlatforms','featuredPlatforms']) {
+    if (!Array.isArray(value[field])) continue;
+    const seen = new Set();
+    value[field] = value[field].map(raw => platform(field, raw)).filter(raw => {
+      const key = String(raw).toLowerCase();
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  }
+  for (const field of ['languageTag','language']) {
+    if (Object.hasOwn(value, field)) value[field] = alias(field, value[field], METADATA_WRITE_LANGUAGE_ALIASES, true);
+  }
+  if (Object.hasOwn(value, 'region')) value.region = alias('region', value.region, METADATA_WRITE_REGION_ALIASES, true);
+  for (const field of ['publicationDate','coverDate','year','gameReleaseYear']) {
+    if (Object.hasOwn(value, field)) value[field] = date(field, value[field], field === 'year' || field === 'gameReleaseYear');
+  }
+  return { payload: value, reviews };
+}
+
+function metadataCanonicalReviewText(reviews = [], total = reviews.length) {
+  if (!reviews.length) return '';
+  const examples = [...new Set(reviews.slice(0, 3).map(review => review.field + ': ' + String(review.value).slice(0, 60)))];
+  return ' Review ' + total + ' unrecognized, ambiguous or invalid value(s) retained as entered (' + examples.join('; ') + (total > 3 ? '; …' : '') + ').';
+}
+
 function normalizeClientMetadataPayload(payload, kindHint = '') {
   const clone = { ...(payload || {}) };
   if (clone.metadataStatus !== undefined) clone.metadataStatus = normalizeMetadataStatus(clone.metadataStatus);
@@ -16217,14 +16554,7 @@ function normalizeClientMetadataPayload(payload, kindHint = '') {
   });
 
   const effectiveKind = String(clone.kind || kindHint || '').trim().toLowerCase();
-  if (['manual', 'hardware manual', 'strategy guide'].includes(effectiveKind)) {
-    for (const key of ['category', 'system', 'preferredPlatform']) {
-      if (typeof clone[key] === 'string') clone[key] = canonicalDosPlatform(clone[key]);
-    }
-    for (const key of ['associatedPlatforms', 'coveredPlatforms']) {
-      if (Array.isArray(clone[key])) clone[key] = canonicalDosPlatformList(clone[key]);
-    }
-  }
+  Object.assign(clone, canonicalMetadataWrite(clone, effectiveKind).payload);
   if (effectiveKind === 'manual' && clone.gameReleaseYear !== undefined) {
     clone.year = String(clone.gameReleaseYear ?? '').trim();
   }
@@ -17024,11 +17354,22 @@ function metadataManagerNormalizedPayload(item) {
     tags: mergeTokenLists(item.tags || [], [], 'add')
   };
   if (item[topicField] !== undefined) payload[topicField] = mergeTokenLists(item[topicField], [], 'add');
+  for (const field of ['publicationDate','coverDate','primarySystem','system','category']) {
+    if (['system','category'].includes(field) && item.kind === 'Magazine') continue;
+    if (['coverDate','primarySystem'].includes(field) && item.kind !== 'Magazine') continue;
+    if (String(item[field] || '').trim()) payload[field] = item[field];
+  }
+  for (const field of ['associatedPlatforms','coveredPlatforms','featuredPlatforms']) {
+    if (field === 'featuredPlatforms' && item.kind !== 'Magazine') continue;
+    if (['associatedPlatforms','coveredPlatforms'].includes(field) && item.kind !== 'Strategy Guide') continue;
+    if (Array.isArray(item[field]) && item[field].length) payload[field] = item[field];
+  }
+
   if (item.kind === 'Strategy Guide' && hasMultipleAssociatedPlatforms(item)) {
     payload.category = MULTI_PLATFORM_LABEL;
     payload.system = MULTI_PLATFORM_LABEL;
-  } else {
-    if (!String(metadataManagerCategoryValue(item) || '').trim() && item.system) payload.category = item.system;
+  } else if (item.kind !== 'Magazine') {
+    if (!String(payload.category || '').trim() && !String(metadataManagerCategoryValue(item) || '').trim() && item.system) payload.category = item.system;
     if (!String(payload.category || '').trim() && String(item.primarySystem || '').trim()) payload.category = item.primarySystem;
   }
   return payload;
@@ -17526,6 +17867,8 @@ async function metadataManagerRefreshServerMetadataCache(ids) {
 async function metadataManagerPersistBulk(entries) {
   const rows = [];
   let skippedLockedFields = 0;
+  let reviewCount = 0;
+  const reviewExamples = [];
   const stateIndex = metadataManagerBuildStateItemIndex();
 
   (entries || []).forEach(entry => {
@@ -17533,6 +17876,9 @@ async function metadataManagerPersistBulk(entries) {
     if (!id) return;
     const item = entry.item || stateIndex.get(id)?.item || null;
     const lockFiltered = filterLockedMetadataPayload(item, entry.payload || {});
+    const reviews = canonicalMetadataWrite(lockFiltered.payload, item?.kind || item?.Kind || '').reviews;
+    reviewCount += reviews.length;
+    if (reviewExamples.length < 3) reviewExamples.push(...reviews.slice(0, 3 - reviewExamples.length));
     const safePayload = normalizeClientMetadataPayload(lockFiltered.payload, item?.kind || item?.Kind || '');
     const hasChanges = Object.keys(safePayload || {}).length > 0;
     skippedLockedFields += lockFiltered.skipped?.length || 0;
@@ -17540,7 +17886,8 @@ async function metadataManagerPersistBulk(entries) {
     rows.push({ id, payload: safePayload });
   });
 
-  if (!rows.length) return { saved: 0, skippedLockedFields, cacheUpdated: 0, missingIds: [] };
+  const reviewText = reviewCount ? metadataCanonicalReviewText(reviewExamples, reviewCount) : '';
+  if (!rows.length) return { saved: 0, skippedLockedFields, cacheUpdated: 0, missingIds: [], reviewText };
 
   const chunkSize = 250;
   let saved = 0;
@@ -17618,7 +17965,8 @@ async function metadataManagerPersistBulk(entries) {
     skippedLockedFields,
     missingCount,
     missingIds,
-    cacheRefreshFailed
+    cacheRefreshFailed,
+    reviewText
   };
 }
 
@@ -17646,7 +17994,7 @@ async function metadataManagerSaveDirtyRows() {
     const skippedText = result.skippedLockedFields ? ` ${result.skippedLockedFields} locked field value(s) were skipped.` : '';
     const missingText = result.missingIds?.length ? ` ${result.missingIds.length} row(s) were saved but not currently loaded in the cache.` : '';
     const cacheText = result.cacheRefreshFailed ? ` Saved metadata, but cache refresh failed: ${result.cacheRefreshFailed}` : '';
-    metadataManagerSetStatus(`Saved ${result.saved} edited row(s) in bulk batches.${skippedText}${missingText}${cacheText}`, result.cacheRefreshFailed ? 'error' : 'success');
+    metadataManagerSetStatus(`Saved ${result.saved} edited row(s) in bulk batches.${skippedText}${missingText}${cacheText}${result.reviewText || ''}`, result.cacheRefreshFailed ? 'error' : 'success');
   } catch (err) {
     metadataManagerSetStatus(`Bulk save failed: ${err?.message || err}`, 'error');
     throw err;
@@ -17681,7 +18029,7 @@ async function metadataManagerApplyBatch() {
   if (items.length > METADATA_MANAGER_DEFAULT_RENDER_LIMIT) metadataManagerResetRenderLimit();
   const skippedText = result.skippedLockedFields ? ` ${result.skippedLockedFields} locked field value(s) were skipped.` : '';
   const cacheText = result.cacheRefreshFailed ? ` Cache refresh failed: ${result.cacheRefreshFailed}` : '';
-  metadataManagerSetStatus(`Applied batch metadata to ${result.saved} row(s).${skippedText}${cacheText}`, result.cacheRefreshFailed ? 'error' : 'success');
+  metadataManagerSetStatus(`Applied batch metadata to ${result.saved} row(s).${skippedText}${cacheText}${result.reviewText || ''}`, result.cacheRefreshFailed ? 'error' : 'success');
   renderMetadataManager();
 }
 
@@ -18430,7 +18778,7 @@ async function metadataManagerApplyBatchSourceResults() {
       entry.row.checked = false;
     });
     state.metadataManager.dirty = {};
-    metadataManagerSetStatus(`Applied batch metadata to ${result.saved} row(s). Skipped ${skipped}. Failed ${failed}.`, failed ? 'error' : 'success');
+    metadataManagerSetStatus(`Applied batch metadata to ${result.saved} row(s). Skipped ${skipped}. Failed ${failed}.${result.reviewText || ''}`, failed ? 'error' : 'success');
   } catch (err) {
     failed = entries.length;
     entries.forEach(entry => {
@@ -18496,7 +18844,7 @@ async function metadataManagerNormalizeSelected() {
     return { id: metadataManagerItemId(item), item, payload };
   });
   const result = await metadataManagerPersistBulk(entries);
-  metadataManagerSetStatus(`Normalized ${result.saved} selected row(s). Updated ${titleUpdates} title/name value(s), preserved unknown language and region, and cleaned duplicate topic/tag values.`, 'success');
+  metadataManagerSetStatus(`Normalized ${result.saved} selected row(s). Updated ${titleUpdates} title/name value(s), standardized known metadata aliases and dates, and retained uncertain values.${result.reviewText || ''}`, 'success');
   renderMetadataManager();
 }
 
@@ -20925,6 +21273,15 @@ async function removeDetailLaunchBoxLink(button) {
 
 function renderDetails(item) {
   item = applyClientMetadataOverride(item);
+  const validationStatus = $('metadataCanonicalReview');
+  if (validationStatus) {
+    const reviewFields = ['kind','languageTag','region','publicationDate','coverDate','year','gameReleaseYear','system','category','primarySystem','associatedPlatforms','coveredPlatforms','featuredPlatforms'];
+    const input = Object.fromEntries(reviewFields.filter(key => item?.[key] !== undefined).map(key => [key, item[key]]));
+    const reviews = canonicalMetadataWrite(input, item?.kind || '').reviews;
+    validationStatus.textContent = metadataCanonicalReviewText(reviews).trim();
+    validationStatus.classList.toggle('hidden', reviews.length === 0);
+  }
+
   if (!item || !$('detailCover')) return;
   document.body.classList.toggle('strategy-detail-mode', item.kind === 'Strategy Guide');
   document.body.classList.toggle('magazine-detail-mode', item.kind === 'Magazine');

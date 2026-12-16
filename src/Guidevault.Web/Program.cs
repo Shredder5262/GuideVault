@@ -16343,6 +16343,7 @@ public sealed class MetadataStore
                     update = update with { Year = null, GameReleaseYear = null };
                 }
             }
+            update = GuidevaultMetadataCanonicalization.Normalize(update, effectiveKind).Update;
             return ApplyManualYearRule(update, effectiveKind);
         }
     }

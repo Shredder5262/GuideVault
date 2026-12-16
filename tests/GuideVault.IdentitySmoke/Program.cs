@@ -227,6 +227,49 @@ try
     Require(catalog.GetSnapshot().Games.Single().Publisher == "Updated publisher", "Nonempty LaunchBox change was blocked");
     catalog.SyncImportOnly(new() { Games = new() { new() { Id = "persist", Title = "Other title", Platform = "Sega Dreamcast" } } });
     Require(catalog.GetSnapshot().Games.Single().Publisher == "", "Metadata crossed platforms during catalog sync");
+    // Issue #25C: server and browser use the same fixtures for canonical writes.
+    var canonicalJsonOptions = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+    using (var canonicalFixtures = JsonDocument.Parse(File.ReadAllText(Path.Combine(sourceDir!.FullName,
+        "tests", "GuideVault.IdentitySmoke", "metadata_canonical_fixtures.json"))))
+    {
+        foreach (var fixture in canonicalFixtures.RootElement.EnumerateArray())
+        {
+            var name = fixture.GetProperty("name").GetString()!;
+            var kind = fixture.GetProperty("kind").GetString()!;
+            var input = fixture.GetProperty("input").Deserialize<ItemMetadataUpdate>(canonicalJsonOptions)!;
+            var result = GuidevaultMetadataCanonicalization.Normalize(input, kind);
+            var actual = JsonSerializer.SerializeToElement(result.Update, canonicalJsonOptions);
+            foreach (var property in fixture.GetProperty("expected").EnumerateObject())
+                Require(actual.GetProperty(property.Name).GetRawText() == property.Value.GetRawText(),
+                    "Canonical fixture " + name + " differed at " + property.Name);
+            var expectedReviews = fixture.GetProperty("reviewFields").EnumerateArray()
+                .Select(value => value.GetString()!).OrderBy(value => value, StringComparer.Ordinal);
+            Require(result.Reviews.Select(review => review.Field).OrderBy(value => value, StringComparer.Ordinal)
+                .SequenceEqual(expectedReviews), "Canonical review mismatch: " + name);
+            var twice = GuidevaultMetadataCanonicalization.Normalize(result.Update, kind);
+            Require(JsonSerializer.Serialize(twice.Update, canonicalJsonOptions) == actual.GetRawText(),
+                "Canonical write was not idempotent: " + name);
+        }
+    }
+    var canonicalStorePath = Path.Combine(root, "metadata-canonical.json");
+    var canonicalStore = new MetadataStore(canonicalStorePath);
+    canonicalStore.MergeOverride("canonical", new ItemMetadataUpdate(Kind: "Manual", LanguageTag: "ja",
+        Region: "Japan", Publisher: "Publication publisher", GamePublisher: "Game publisher",
+        MetadataLocks: new() { ["languageTag"] = new() }));
+    var canonicalIncoming = ItemMetadataJsonReader.Read(JsonSerializer.Deserialize<JsonElement>(
+        """{"system":"N64","category":"N64","languageTag":"eng","region":" ","publicationDate":"1997/8/25","gameReleaseYear":"1997","metadataSource":"CSV import"}"""));
+    var canonicalEffective = canonicalStore.PrepareIncomingOverride("canonical", canonicalIncoming);
+    Require(canonicalEffective.LanguageTag is null && canonicalEffective.Region is null && canonicalEffective.System == "Nintendo 64"
+        && canonicalEffective.PublicationDate == "1997-08-25" && canonicalEffective.Year == "1997",
+        "Canonical write bypassed blank/lock safeguards or failed manual year mirroring");
+    canonicalStore.MergeOverride("canonical", canonicalEffective);
+    var canonicalReload = new MetadataStore(canonicalStorePath).GetDocumentCatalogOverride("canonical")!;
+    Require(canonicalReload.LanguageTag == "ja" && canonicalReload.Region == "Japan" && canonicalReload.PublicationDate == "1997-08-25"
+        && canonicalReload.System == "Nintendo 64" && canonicalReload.Publisher == "Publication publisher"
+        && canonicalReload.GamePublisher == "Game publisher", "Canonical save/reload lost protected metadata");
+    var canonicalEmpty = canonicalStore.PrepareIncomingOverride("canonical", new ItemMetadataUpdate(AssociatedPlatforms: Array.Empty<string>()), allowExplicitClears: true);
+    Require(canonicalEmpty.AssociatedPlatforms is { Length: 0 }, "Canonical write removed explicit list clear");
+
     // Issue #21: source tests must never mutate LaunchBox or infer health from connector traffic.
     var diagnosticRoot = Path.Combine(root, "lb-source");
     var diagnosticPath = Path.Combine(root, "launchbox.diagnostics.json");
