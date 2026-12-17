@@ -18,14 +18,15 @@ UPLOAD = 'https://www.linkedin.com/dms-uploads/example?sync=1'
 
 
 class BannerTests(unittest.TestCase):
-    def test_real_version_image(self):
+    def test_same_wallpaper_for_every_stable_version(self):
         with tempfile.TemporaryDirectory() as d:
             first = generate_banner('v1.5.1', Path(d)/'first.png')
             second = generate_banner('v1.5.2', Path(d)/'second.png')
             with Image.open(first) as im:
                 self.assertEqual(im.size,SIZE)
                 self.assertEqual(im.format,'PNG')
-            self.assertNotEqual(first.read_bytes(),second.read_bytes())
+            self.assertEqual(first.read_bytes(),second.read_bytes())
+            self.assertNotIn(b"v1.5.1", first.read_bytes())
             self.assertLess(first.stat().st_size,5*1024*1024)
             with self.assertRaises(ValueError):
                 generate_banner('v1.5.1-beta',Path(d)/'bad.png')
@@ -38,6 +39,7 @@ class BannerTests(unittest.TestCase):
         self.assertEqual(share['media'][0]['media'],ASSET)
         self.assertIn(RELEASE['html_url'],share['shareCommentary']['text'])
         self.assertNotIn('originalUrl',share['media'][0])
+        self.assertNotIn('v1.5.1',share['media'][0]['description']['text'])
 
     def test_registration_and_upload(self):
         def result(url):

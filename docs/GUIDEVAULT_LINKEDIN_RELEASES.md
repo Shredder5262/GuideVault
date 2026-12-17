@@ -1,18 +1,18 @@
 # GuideVault LinkedIn release banners
 
-The existing announcement workflow now generates a 1200 × 628 PNG using the product's own GuideVault wordmark, a navy/blue background, the current release tag, and guidevault.net. The actual release URL stays in the post text. LinkedIn receives the image as attached media instead of the default GitHub link-preview card.
+The existing announcement workflow now generates a 1200 × 628 PNG using only the product's own GuideVault wordmark on a navy/blue wallpaper. The same artwork is generated for every stable release; there is no version number, release message, website address, or other text on the image. The actual release URL stays in the post text. LinkedIn receives the image as attached media instead of the default GitHub link-preview card.
 
 ## Preview locally (no network or social post)
 
 On Windows, from the repository root, use Python 3.12+ and Pillow:
 
 ```powershell
-python -m pip install Pillow==13.0.0
+python -m pip show Pillow # install a compatible Pillow only if missing
 python .github/scripts/linkedin_banner.py v1.5.1 --output "$env:TEMP\guidevault-release-banner.png"
 python .github/scripts/test_linkedin_release.py
 ```
 
-The generator uses the existing repository wordmark. DejaVu Sans is used when installed, otherwise Windows Segoe UI. The local preview can be created for an unpublished numeric stable version. The GitHub Actions preview still requires an existing published stable GitHub release, just as before: dispatch `linkedin-release.yml` with `release_tag=v1.5.0` (or another existing stable tag) and `mode=preview`. Download the generated PNG from the run's Artifacts section; message text is in the run summary. Preview does not send anything to LinkedIn.
+The generator uses the existing repository wordmark and needs no fonts. The local preview can be generated with any numeric stable version; the image does not depend on it. The GitHub Actions preview still requires an existing published stable GitHub release, just as before: dispatch `linkedin-release.yml` with `release_tag=v1.5.0` (or another existing stable tag) and `mode=preview`. Download the generated PNG from the run's Artifacts section; message text is in the run summary. Preview does not send anything to LinkedIn.
 
 ## Publishing
 

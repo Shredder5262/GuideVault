@@ -109,7 +109,7 @@ def image_post_payload(author, text, asset, project, tag):
         'specificContent': {'com.linkedin.ugc.ShareContent': {
             'shareCommentary': {'text': text}, 'shareMediaCategory': 'IMAGE',
             'media': [{'status': 'READY', 'media': asset,
-                       'description': {'text': f'{project} logo. {tag} now available. guidevault.net.'},
+                       'description': {'text': f'{project} logo centered on a dark blue wallpaper.'},
                        'title': {'text': f'{project} {tag}'}}]}},
         'visibility': {'com.linkedin.ugc.MemberNetworkVisibility': 'PUBLIC'}
     }
