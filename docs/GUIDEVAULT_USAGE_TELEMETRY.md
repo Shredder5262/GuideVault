@@ -1,6 +1,6 @@
 # Optional usage reporting
 
-GuideVault does not enable usage reporting by default. An authenticated server administrator can explicitly enable it under **Settings → Info → System → Optional Usage Statistics**. This setting is independent of existing release checks. Merely viewing settings, opening literature, updating, or running LaunchBox/DreamPause does not opt in.
+GuideVault does not enable usage reporting by default. An authenticated server administrator can explicitly enable it under **Settings → Info → System → Optional Usage Statistics**. This setting is independent of existing release checks. Merely viewing settings, opening literature, updating, or running LaunchBox/DreamPause does not opt in. A single administrator-only invitation appears in the existing task notification panel for a new installation or one that has not previously made a reporting choice. Review settings opens the opt-in controls without enabling reporting; No thanks dismisses the invitation. Both choices persist locally per installation, generate no reporting token, and do not contact the collector. Administrators who have already opted in, disabled, or deleted reporting data do not see the invitation again.
 
 ## Payload and receiver
 

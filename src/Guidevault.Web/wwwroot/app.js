@@ -2881,7 +2881,7 @@ function showAuthenticatedApp() {
   if (!state.auth.appStarted) {
     state.auth.appStarted = true;
     loadLibrary();
-    if (currentUserIsAdmin()) startStableUpdatePolling();
+    if (currentUserIsAdmin()) { startStableUpdatePolling(); loadUsageTelemetry(); }
   } else {
     applyFilters();
   }
@@ -3969,6 +3969,7 @@ function resetUsageTelemetryUI() {
   usageTelemetryGeneration++;
   usageTelemetryBusy = false;
   usageTelemetrySnapshot = null;
+  state.usageTelemetryInvitationError = false;
   renderUsageTelemetry();
 }
 
@@ -3976,6 +3977,9 @@ function renderUsageTelemetry(message = '') {
   const snapshot = usageTelemetrySnapshot;
   const admin = currentUserIsAdmin();
   const usable = admin && snapshot && !snapshot.configurationError;
+  state.usageTelemetryInvitationPending = !!(usable && snapshot.invitationPending && !snapshot.enabled && !snapshot.hasInstallation && !snapshot.deletePending);
+  state.usageTelemetryInvitationBusy = usageTelemetryBusy;
+  renderTaskMonitor();
   const status = !snapshot ? 'Reporting status unavailable.' : snapshot.configurationError
     ? 'Telemetry settings could not be read. Reporting is disabled.'
     : snapshot.deletePending ? 'Reporting disabled. Remote deletion is pending.'
@@ -4024,6 +4028,36 @@ async function loadUsageTelemetry() {
     if (generation === usageTelemetryGeneration) {
       usageTelemetryBusy = false;
       renderUsageTelemetry(usageTelemetrySnapshot ? '' : 'Could not load reporting settings. Refresh to retry.');
+    }
+  }
+}
+
+async function handleUsageTelemetryInvitation(action) {
+  if (!currentUserIsAdmin() || usageTelemetryBusy || !state.usageTelemetryInvitationPending ||
+      !['review', 'dismiss'].includes(action)) return;
+  const generation = usageTelemetryGeneration;
+  usageTelemetryBusy = true;
+  state.usageTelemetryInvitationError = false;
+  renderUsageTelemetry();
+  let review = false;
+  try {
+    const res = await fetch('/api/system/usage-telemetry/dismiss-invitation', { method:'POST', cache:'no-store' });
+    if (!res.ok) throw new Error('Unable to save invitation preference.');
+    const snapshot = await res.json();
+    if (generation !== usageTelemetryGeneration || !currentUserIsAdmin()) return;
+    usageTelemetrySnapshot = snapshot;
+    review = action === 'review';
+  } catch {
+    if (generation === usageTelemetryGeneration) state.usageTelemetryInvitationError = true;
+  } finally {
+    if (generation === usageTelemetryGeneration) {
+      usageTelemetryBusy = false;
+      renderUsageTelemetry();
+      if (review && currentUserIsAdmin()) {
+        setTaskPanelVisible(false);
+        showSettingsScreen('info');
+        $('usageTelemetryPanel')?.scrollIntoView({ block:'nearest' });
+      }
     }
   }
 }
@@ -26494,6 +26528,20 @@ function renderStableUpdateTaskCard(update) {
   </div>`;
 }
 
+function renderUsageTelemetryInvitationCard() {
+  if (!currentUserIsAdmin() || !state.usageTelemetryInvitationPending) return '';
+  const disabled = state.usageTelemetryInvitationBusy ? 'disabled' : '';
+  return `<div class="task-card stable-update-task-card usage-invitation-task-card" data-tone="info">
+    <strong>Help improve GuideVault</strong>
+    <small>Share optional installation statistics? Reporting is disabled by default.</small>
+    ${state.usageTelemetryInvitationError ? '<small role="status">Could not save your preference. Please try again.</small>' : ''}
+    <div class="stable-update-task-actions">
+      <button class="task-card-action" type="button" data-usage-invitation-action="review" ${disabled}>Review settings</button>
+      <button class="task-card-action" type="button" data-usage-invitation-action="dismiss" ${disabled}>No thanks</button>
+    </div>
+  </div>`;
+}
+
 function renderTaskMonitor() {
   const panel = $('taskMonitorPanel');
   const list = $('taskMonitorList');
@@ -26503,6 +26551,8 @@ function renderTaskMonitor() {
   const backendTasks = Array.isArray(state.tasks) ? state.tasks : [];
   // The update is derived from the verified release, not the transient task history.
   const updateCard = renderStableUpdateTaskCard(state.updateCheck);
+  const invitationCard = renderUsageTelemetryInvitationCard();
+  const pinnedCount = (updateCard ? 1 : 0) + (invitationCard ? 1 : 0);
   const notifications = (Array.isArray(state.taskNotifications) ? state.taskNotifications : []).filter(t => t.kind !== 'update-notification');
   const tasks = [...notifications, ...backendTasks];
   const active = backendTasks.filter(t => String(t.status || '').toLowerCase() === 'running' || String(t.status || '').toLowerCase() === 'queued');
@@ -26512,16 +26562,16 @@ function renderTaskMonitor() {
     title.innerHTML = `<span>Tasks</span><button id="taskClearBtn" class="task-clear-button" type="button" ${clearable ? '' : 'disabled'}>Clear</button>`;
   }
   if (badge) {
-    const count = active.length + noticeCount + (updateCard ? 1 : 0);
+    const count = active.length + noticeCount + pinnedCount;
     badge.textContent = String(count);
     badge.classList.toggle('hidden', count === 0);
   }
   if (panel) panel.classList.toggle('hidden', !state.taskPanelVisible);
-  if (!tasks.length && !updateCard) {
+  if (!tasks.length && !pinnedCount) {
     list.innerHTML = '<div class="task-empty">No running tasks or notifications.</div>';
     return;
   }
-  list.innerHTML = updateCard + tasks.slice(0, updateCard ? 9 : 10).map(task => {
+  list.innerHTML = updateCard + invitationCard + tasks.slice(0, 10 - pinnedCount).map(task => {
     const progress = Math.max(0, Math.min(100, Number(task.progressPercent ?? task.ProgressPercent ?? 0) || 0));
     const title = escapeHtml(task.title || task.Title || 'Task');
     const message = escapeHtml(task.message || task.Message || taskStatusLabel(task));
@@ -26552,6 +26602,7 @@ async function clearTaskMessages() {
 function setTaskPanelVisible(visible) {
   state.taskPanelVisible = !!visible;
   renderTaskMonitor();
+  if (visible && currentUserIsAdmin()) loadUsageTelemetry();
 }
 
 async function pollTasks(forceReloadLibrary = false) {
@@ -27695,6 +27746,12 @@ if ($('systemCheckUpdates')) $('systemCheckUpdates').addEventListener('click', a
 if ($('systemUpdateHistoryToggle')) $('systemUpdateHistoryToggle').addEventListener('click', e => { e.preventDefault(); toggleSystemUpdateHistory(); });
 if ($('systemTrimMemory')) $('systemTrimMemory').addEventListener('click', e => { e.preventDefault(); trimGuidevaultMemory(); });
 document.addEventListener('click', e => {
+  const invitationAction = e.target.closest?.('#taskMonitorList [data-usage-invitation-action]');
+  if (invitationAction) {
+    e.preventDefault();
+    void handleUsageTelemetryInvitation(invitationAction.dataset.usageInvitationAction);
+    return;
+  }
   const updateAction = e.target.closest?.('#taskMonitorList [data-stable-update-action]');
   if (updateAction) {
     e.preventDefault();

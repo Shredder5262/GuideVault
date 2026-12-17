@@ -28,10 +28,11 @@ public sealed class GuidevaultUsageTelemetry
         public DateTimeOffset? LastAttemptUtc { get; init; }
         public DateTimeOffset? LastSuccessUtc { get; init; }
         public bool DeletePending { get; init; }
+        public bool InvitationHandled { get; init; }
     }
 
     // API shape deliberately excludes the installation token, even for administrators.
-    public sealed record Snapshot(bool Enabled, bool HasInstallation, bool DeletePending, bool ConfigurationError,
+    public sealed record Snapshot(bool Enabled, bool HasInstallation, bool DeletePending, bool ConfigurationError, bool InvitationPending,
         DateTimeOffset? LastAttemptUtc, DateTimeOffset? LastSuccessUtc, string Collector, string Version, string Deployment);
 
     public GuidevaultUsageTelemetry(string path, string version, string deployment, HttpClient? http = null, TimeProvider? clock = null)
@@ -51,7 +52,9 @@ public sealed class GuidevaultUsageTelemetry
                     || loaded.InstallationId is null && (loaded.Enabled || loaded.DeletePending)
                     || loaded.Enabled && loaded.DeletePending)
                     throw new InvalidDataException("Invalid telemetry settings.");
-                _state = loaded;
+                // Older consent files only existed after an administrator explicitly chose reporting.
+                // Respect those prior decisions and do not invite them again.
+                _state = loaded with { InvitationHandled = true };
             }
         }
         catch (Exception)
@@ -66,7 +69,8 @@ public sealed class GuidevaultUsageTelemetry
 
     private Snapshot Current() => new(
         !_configurationError && _state.Enabled, _state.InstallationId is not null, _state.DeletePending,
-        _configurationError, _state.LastAttemptUtc, _state.LastSuccessUtc, CollectorOrigin, _version, _deployment);
+        _configurationError, !_configurationError && !_state.InvitationHandled && !_state.Enabled && _state.InstallationId is null,
+        _state.LastAttemptUtc, _state.LastSuccessUtc, CollectorOrigin, _version, _deployment);
 
     public async Task<Snapshot> GetAsync()
     {
@@ -98,12 +102,26 @@ public sealed class GuidevaultUsageTelemetry
         {
             if (_configurationError) throw new InvalidOperationException("Telemetry configuration could not be read.");
             if (enabled && _state.DeletePending) throw new InvalidOperationException("Finish the pending deletion before enabling reporting.");
-            if (_state.Enabled == enabled) return Current();
+            if (_state.Enabled == enabled && _state.InvitationHandled) return Current();
             Save(_state with
             {
                 Enabled = enabled,
+                InvitationHandled = true,
                 InstallationId = enabled ? _state.InstallationId ?? Guid.NewGuid().ToString("D") : _state.InstallationId
             });
+            return Current();
+        }
+        finally { _gate.Release(); }
+    }
+
+    // Dismissal is local only. It must not generate an identifier, change consent, or contact the collector.
+    public async Task<Snapshot> DismissInvitationAsync()
+    {
+        await _gate.WaitAsync();
+        try
+        {
+            if (_configurationError) throw new InvalidOperationException("Telemetry configuration could not be read.");
+            if (!_state.InvitationHandled) Save(_state with { InvitationHandled = true });
             return Current();
         }
         finally { _gate.Release(); }
@@ -124,7 +142,7 @@ public sealed class GuidevaultUsageTelemetry
                 installationId = _state.InstallationId
             }, cancellationToken);
             if (!deleted) return false;
-            Save(new TelemetryState());
+            Save(new TelemetryState { InvitationHandled = true });
             return true;
         }
         finally { _gate.Release(); }

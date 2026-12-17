@@ -163,7 +163,7 @@ foreach (var account in new[] { noRead, noLogin })
 Require(!GuidevaultAuthorization.IsAllowed(reader, Request("GET", "/api/items/goldeneye-manual/metadata/provenance"), out _)
     && GuidevaultAuthorization.IsAllowed(administrator, Request("GET", "/api/items/goldeneye-manual/metadata/provenance"), out _),
     "Metadata provenance history is not administrator-only");
-foreach (var (method, route) in new[] { ("GET", "/api/system/usage-telemetry"), ("PUT", "/api/system/usage-telemetry"), ("POST", "/api/system/usage-telemetry/forget") })
+foreach (var (method, route) in new[] { ("GET", "/api/system/usage-telemetry"), ("PUT", "/api/system/usage-telemetry"), ("POST", "/api/system/usage-telemetry/forget"), ("POST", "/api/system/usage-telemetry/dismiss-invitation") })
     Require(!GuidevaultAuthorization.IsAllowed(reader, Request(method, route), out _)
         && GuidevaultAuthorization.IsAllowed(administrator, Request(method, route), out _)
         && !GuidevaultLaunchBoxIngressPolicy.AllowsAnonymous(Request(method, route), false), "Telemetry route must require administrator access");
@@ -178,6 +178,15 @@ try
     await service.ReportIfDueAsync();
     Require(handler.Calls.Count == 0 && !File.Exists(telemetryPath) && !(await service.GetAsync()).Enabled,
         "Telemetry must not create an identifier or contact collector before consent");
+    Require((await service.GetAsync()).InvitationPending, "A fresh installation should show the optional invitation");
+    var declined = await service.DismissInvitationAsync();
+    Require(!declined.InvitationPending && !declined.Enabled && !declined.HasInstallation && handler.Calls.Count == 0,
+        "Dismissing invitation must not opt in, generate an ID, or contact collector");
+    service = new GuidevaultUsageTelemetry(telemetryPath, "1.5.0", "docker", http, clock);
+    Require(!(await service.GetAsync()).InvitationPending && !(await service.GetAsync()).Enabled,
+        "Invitation dismissal must persist across restart");
+    await service.DismissInvitationAsync();
+    Require(handler.Calls.Count == 0, "Repeated invitation dismissal generated a report");
     await service.SetEnabledAsync(true);
     Require(handler.Calls.Count == 0, "Consent save should not block on collector");
     await service.ReportIfDueAsync();
@@ -218,7 +227,7 @@ try
     using var deletion = JsonDocument.Parse(handler.Calls.Last().Body);
     Require(deletion.RootElement.EnumerateObject().Count() == 2 && deletion.RootElement.GetProperty("installationId").GetString() == id
         && handler.Calls.Last().Route == "/v1/forget", "Deletion lost original identifier or sent additional data");
-    Require(!(await service.GetAsync()).HasInstallation && !(await service.GetAsync()).Enabled, "Successful deletion retained consent or token");
+    Require(!(await service.GetAsync()).HasInstallation && !(await service.GetAsync()).Enabled && !(await service.GetAsync()).InvitationPending, "Successful deletion retained consent or token or resurrected invitation");
     var countAfterDeletion = handler.Calls.Count;
     await service.ReportIfDueAsync();
     Require(handler.Calls.Count == countAfterDeletion, "Deleted installation reported again");
@@ -226,6 +235,11 @@ try
     await service.ReportIfDueAsync();
     using var newReport = JsonDocument.Parse(handler.Calls.Last().Body);
     Require(newReport.RootElement.GetProperty("installationId").GetString() != id, "New consent after deletion reused old identifier");
+    var previousPath = Path.Combine(telemetryRoot, "telemetry", "previous-consent.json");
+    File.WriteAllText(previousPath, "{\"enabled\":false,\"installationId\":null}");
+    var previous = new GuidevaultUsageTelemetry(previousPath, "1.5.0", "docker", http, clock);
+    Require(!(await previous.GetAsync()).InvitationPending && !(await previous.GetAsync()).Enabled,
+        "Upgrading an existing consent file must not trigger another invitation");
     // An unreadable config fails closed and must not be overwritten.
     File.WriteAllText(telemetryPath, "not json");
     var broken = new GuidevaultUsageTelemetry(telemetryPath, "1.5.0", "docker", http, clock);

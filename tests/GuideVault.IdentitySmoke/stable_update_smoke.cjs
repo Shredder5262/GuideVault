@@ -35,6 +35,10 @@ const visible = ()=>card().includes('class="task-card stable-update-task-card"')
   result=available('1.6.0');
   await context.checkStableUpdates(); assert.equal(visible(),true); assert.equal(count(),1);
   assert.equal(desktop.length,1);
+  state.usageTelemetryInvitationPending=true;context.renderTaskMonitor();
+  assert.equal(count(),2);assert(card().includes('Help improve GuideVault'));assert(card().includes('data-usage-invitation-action="dismiss"'));
+  admin=false;context.renderTaskMonitor();assert.equal(count(),0);assert(!card().includes('Help improve GuideVault'));
+  admin=true;state.usageTelemetryInvitationPending=false;context.renderTaskMonitor();assert.equal(count(),1);
   assert(card().includes('GuideVault v1.6.0 available'));
   assert(card().includes('href="https://example.com/releases"'));
   for(const action of ['details','snooze','dismiss']) assert(card().includes('data-stable-update-action="'+action+'"'));

@@ -23615,3 +23615,5 @@ body.colorscape-active.detail-page-mode #detailMagazineScanHost input[type=check
 .compact-system-card .compact-system-details > summary:hover { color:var(--text); }
 .compact-system-card .compact-system-facts { margin:10px 0 0; }
 .compact-system-card .compact-system-facts strong { overflow-wrap:anywhere; min-width:0; }
+
+.usage-invitation-task-card .task-card-action:disabled { opacity:.5; cursor:default; text-decoration:none!important; }

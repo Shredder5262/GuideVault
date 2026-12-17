@@ -726,6 +726,11 @@ app.MapPut("/api/system/usage-telemetry", async (GuidevaultTelemetryConsent cons
     try { return Results.Ok(await usageTelemetry.SetEnabledAsync(consent.Enabled.Value)); }
     catch (Exception) { return Results.Json(new { error = "Unable to save telemetry settings. Check configuration or pending deletion." }, statusCode: 409); }
 });
+app.MapPost("/api/system/usage-telemetry/dismiss-invitation", async () =>
+{
+    try { return Results.Ok(await usageTelemetry.DismissInvitationAsync()); }
+    catch (Exception) { return Results.Json(new { error = "Unable to save invitation preference." }, statusCode: 409); }
+});
 app.MapPost("/api/system/usage-telemetry/forget", async () =>
 {
     try
