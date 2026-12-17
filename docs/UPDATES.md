@@ -11,7 +11,7 @@ docker compose up -d
 
 ## Versioning
 
-Pre-release builds currently use the `0.9.x` series.
+Published server releases use semantic versions. Docker images tagged with a commit SHA are candidates; stable releases are announced only after the corresponding versioned image is published. See [stable release notifications](GUIDEVAULT_STABLE_UPDATES.md) for details.
 
 ## Release notes
 

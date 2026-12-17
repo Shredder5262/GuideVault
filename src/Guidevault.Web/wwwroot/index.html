@@ -6,7 +6,7 @@
   <title>Guidevault</title>
   <link rel="icon" type="image/x-icon" href="/assets/favicon.ico?v=0.9.228" />
   <link rel="shortcut icon" type="image/x-icon" href="/assets/favicon.ico?v=0.9.228" />
-  <link rel="stylesheet" href="/styles.css?v=1.5.0" />
+  <link rel="stylesheet" href="/styles.css?v=1.5.1" />
 <style id="gv-magazine-scan-workspace-v1">
 #detailMagazineScanHost .gv-scan-workspace{display:grid;gap:12px;min-width:0;padding:0}
 #detailMagazineScanHost .gv-scan-card{border:1px solid var(--border,rgba(139,157,205,.25));border-radius:12px;padding:16px;background:var(--panel,rgba(128,145,190,.055));min-width:0}
@@ -2449,6 +2449,40 @@ body.colorscape-active #detailMagazineScanHost .gv-verify-evidence{background:rg
             <div id="systemUpdateHistoryList" class="system-update-list">
               <details class="system-update-entry" open>
                 <summary>
+                  <span>GuideVault 1.5.1 - Update Notifications + Optional Usage Statistics</span>
+                </summary>
+                <div class="system-update-body">
+                  <h3>Stable updates</h3>
+                  <ul>
+                    <li>Checks published stable releases in the background and shows available updates in the task notification panel.</li>
+                    <li>Includes release links, reminder and dismissal controls, and optional desktop alerts for administrators.</li>
+                    <li>Streamlines System Info with expandable technical details and clear status when release verification fails.</li>
+                  </ul>
+                  <h3>Optional usage statistics</h3>
+                  <ul>
+                    <li>Installation reporting is disabled by default and requires an explicit administrator opt-in.</li>
+                    <li>Offers a one-time invitation to review the settings, without enabling reporting.</li>
+                    <li>Supports disabling reporting or requesting deletion of the installation record.</li>
+                  </ul>
+                </div>
+              </details>
+              <details class="system-update-entry">
+                <summary>
+                  <span>GuideVault 1.5.0 - External Integrations + Metadata Integrity</span>
+                </summary>
+                <div class="system-update-body">
+                  <h3>LaunchBox integration</h3>
+                  <ul>
+                    <li>Improves XML connection diagnostics, import previews, and authenticated reader access for compatible clients.</li>
+                  </ul>
+                  <h3>Metadata integrity</h3>
+                  <ul>
+                    <li>Protects locked fields, validates canonical values, tracks field sources, and provides conflict review for administrative imports.</li>
+                  </ul>
+                </div>
+              </details>
+              <details class="system-update-entry">
+                <summary>
                   <span>GuideVault 1.3.0 - Reader + Library Interaction Update</span>
                 </summary>
                 <div class="system-update-body">
@@ -3931,7 +3965,7 @@ body.colorscape-active #detailMagazineScanHost .gv-verify-evidence{background:rg
   </dialog>
 
 
-  <script src="/app.js?v=1.5.0"></script>
+  <script src="/app.js?v=1.5.1"></script>
 </body>
 </html>
 

@@ -126,7 +126,7 @@ const GUIDEVAULT_GRID_VIRTUAL_BUFFER_ROWS = 5;
 const GUIDEVAULT_GRID_VIRTUAL_MAX_CARDS = 180;
 const GUIDEVAULT_LIBRARY_SEARCH_DEBOUNCE_MS = 180;
 const GUIDEVAULT_SORT_COLLATOR = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
-const GUIDEVAULT_APP_VERSION = '1.5.0';
+const GUIDEVAULT_APP_VERSION = '1.5.1';
 const GUIDEVAULT_FILENAME_SCHEMA_KEY = 'guidevault.filenameRename.schema.v1';
 const GUIDEVAULT_FILE_ORGANIZATION_TEMPLATE_PRESETS_KEY = 'guidevault.fileOrganization.templatePresets.v2';
 const GUIDEVAULT_FILE_ORGANIZATION_TEMPLATE_PRESETS_LEGACY_KEY = 'guidevault.fileOrganization.templatePresets.v1';
@@ -4076,11 +4076,11 @@ async function changeUsageTelemetry(action) {
     if (action !== 'disable') {
       const confirmed = await showAppConfirm(action === 'forget' ? {
         title: 'Disable reporting and delete reported data?',
-        message: 'GuideVault will stop usage reporting and request deletion of this installation record. No library data is removed.',
+        message: 'GuideVault will stop reporting and request deletion of this installation record. Previously recorded aggregate totals expire after 90 days. No library data is removed.',
         okText: 'Delete reported data', cancelText: 'Cancel', danger: true
       } : {
         title: 'Enable optional usage reporting?',
-        message: 'GuideVault will send its random installation identifier, version and deployment type to the GuideVault collector. You can disable reporting and request deletion at any time.',
+        message: 'GuideVault sends a random installation identifier, version and deployment type. Aggregate usage history is retained for 90 days. You can disable reporting and request deletion of your installation record at any time.',
         okText: 'Enable reporting', cancelText: 'Cancel'
       });
       if (!confirmed || generation !== usageTelemetryGeneration || !currentUserIsAdmin()) return;

@@ -72,6 +72,8 @@ vm.runInContext(section,ctx);
   assert(source.includes('AllowAutoRedirect = false, UseCookies = false'));
   assert(source.includes('if (_configurationError || !_state.Enabled'));
   assert(!source.includes('ADMIN_TOKEN'));
+  assert(app.includes('Aggregate usage history is retained for 90 days.'));
+  assert(app.includes('Previously recorded aggregate totals expire after 90 days.'));
   for(const id of ['usageTelemetryToggle','usageTelemetryForget','usageTelemetryRefresh'])assert(html.includes('id="'+id+'"'));
   console.log('GuideVault opt-in usage telemetry browser smoke tests passed.');
 })().catch(e=>{console.error(e);process.exitCode=1;});

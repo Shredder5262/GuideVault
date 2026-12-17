@@ -9,7 +9,7 @@ The existing notification badge counts an available update once, and its first c
 - **Show reminder:** undo the snooze or dismissal.
 - **Enable desktop alerts:** optional browser permission. Desktop alerts require an open authenticated administrator browser; the server does not send push messages or email.
 
-Reminder choices are browser-local and scoped to the authenticated administrator, so a different browser may show a reminder independently. Last verified releases are cached in server memory, not stored across restarts. No installation ID, telemetry payload, or usage tracking is introduced. The server makes an ordinary outbound release-feed request; the browser does not query GitHub directly. A network failure does not interrupt normal library access.
+Reminder choices are browser-local and scoped to the authenticated administrator, so a different browser may show a reminder independently. Last verified releases are cached in server memory, not stored across restarts. Release checking itself does not send an installation ID or telemetry payload. [Optional usage reporting](GUIDEVAULT_USAGE_TELEMETRY.md) is a separate, disabled-by-default setting. The server makes an ordinary outbound release-feed request; the browser does not query GitHub directly. A network failure does not interrupt normal library access.
 
 ## Publishing and installation
 

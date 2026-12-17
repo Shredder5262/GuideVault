@@ -13,6 +13,8 @@ This folder contains user-facing and maintainer-facing documentation for Guideva
 - [Metadata sources](METADATA_SOURCES.md)
 - [OPDS](OPDS.md)
 - [Updates](UPDATES.md)
+- [Stable release notifications](GUIDEVAULT_STABLE_UPDATES.md)
+- [Optional usage reporting and privacy](GUIDEVAULT_USAGE_TELEMETRY.md)
 
 ## Maintainer notes
 

@@ -76,6 +76,10 @@ docker compose logs --tail=100 guidevault
 
 Source-only changes to this repository, including README edits, do **not** update an already-running container until an updated image is published and deployed.
 
+## Update notifications and privacy
+
+GuideVault checks for published stable releases and notifies administrators when a newer release is available. It does not install updates automatically. Optional installation usage reporting is separate and **off by default**. Administrators can review, enable or disable reporting under Settings → Info → System. See [stable update notifications](docs/GUIDEVAULT_STABLE_UPDATES.md) and [usage reporting and privacy](docs/GUIDEVAULT_USAGE_TELEMETRY.md).
+
 ## Development
 
 The web application is an **ASP.NET Core 8** project under `src/Guidevault.Web`, with its browser UI in `src/Guidevault.Web/wwwroot`. The repository contains a `Dockerfile` and GitHub Actions image-publishing workflows.
