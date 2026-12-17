@@ -236,6 +236,7 @@ body.colorscape-active #detailMagazineScanHost .gv-verify-evidence{background:rg
     <main class="main">
       <header class="topbar">
         <div class="search">&#x2315; <input id="search" placeholder="Search titles, platforms, metadata, tags, LaunchBox matches..." /></div>
+        <button id="stableUpdateIndicator" class="ghost stable-update-indicator hidden" type="button" title="View stable update details"></button>
         <div class="task-monitor-wrap">
           <button id="taskMonitorBtn" class="icon-button top-icon-button task-monitor-button" title="Tasks" aria-label="Tasks">&#x2611;<span id="taskMonitorBadge" class="task-monitor-badge hidden">0</span></button>
           <div id="taskMonitorPanel" class="task-monitor-panel hidden" role="dialog" aria-label="Running tasks">
@@ -2356,17 +2357,23 @@ body.colorscape-active #detailMagazineScanHost .gv-verify-evidence{background:rg
             <h2>Stable Updates</h2>
             <div id="systemUpdateNotice" class="system-update-notice hidden" data-status="">
               <div class="system-update-notice-main">
-                <strong id="systemUpdateStatus">Stable update notifications are not configured yet.</strong>
+                <strong id="systemUpdateStatus">Checking for stable releases...</strong>
                 <span>Current: <b id="systemUpdateCurrent">&#x2014;</b> &#x2022; Latest: <b id="systemUpdateLatest">&#x2014;</b></span>
+                <span>Last check: <b id="systemUpdateChecked">&#x2014;</b> &#x2022; Last verified: <b id="systemUpdateVerified">&#x2014;</b></span>
                 <span>Image: <b id="systemUpdateImage">&#x2014;</b></span>
                 <span>Feed: <b id="systemUpdateFeed">&#x2014;</b></span>
                 <span>Release: <b id="systemUpdateReleasePath">&#x2014;</b></span>
                 <span>Package: <b id="systemUpdatePackagePath">&#x2014;</b></span>
               </div>
+              <p id="systemUpdateDockerHelp" class="hidden">Update from your Docker host: change any pinned image tag to the desired release, then pull the image and recreate the container. Review the release notes and back up your data first.</p>
               <ul id="systemUpdateNotes" class="system-update-notes"><li>No release notes were provided by the stable feed.</li></ul>
               <div class="system-diagnostic-actions">
                 <button id="systemCheckUpdates" class="ghost" type="button">Check for stable update</button>
                 <a id="systemUpdateLink" class="ghost hidden" href="#" target="_blank" rel="noreferrer">Open release</a>
+                <button id="systemUpdateDesktopAlerts" class="ghost hidden" type="button">Enable desktop alerts</button>
+                <button id="systemUpdateSnooze" class="ghost hidden" type="button">Remind tomorrow</button>
+                <button id="systemUpdateDismiss" class="ghost hidden" type="button">Dismiss this version</button>
+                <button id="systemUpdateRestore" class="ghost hidden" type="button">Show reminder</button>
                 <a id="systemUpdatePackageLink" class="ghost hidden" href="#" target="_blank" rel="noreferrer">Open package</a>
               </div>
             </div>

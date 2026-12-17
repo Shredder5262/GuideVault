@@ -4757,6 +4757,7 @@ app.MapFallbackToFile("index.html", new StaticFileOptions
 });
 
 app.Lifetime.ApplicationStarted.Register(() => scheduledTaskRunner.Start());
+app.Lifetime.ApplicationStarted.Register(() => { _ = Task.Run(() => updateChecker.RunAsync(app.Lifetime.ApplicationStopping)); });
 app.Lifetime.ApplicationStopping.Register(scheduledTaskRunner.Dispose);
 app.Run();
 
@@ -6714,160 +6715,165 @@ public sealed class SystemInfoRecord
 
 public sealed class StableUpdateChecker
 {
-    private const string DefaultStableFeedUrl = "https://api.github.com/repos/Shredder5262/GuideVault/tags";
+    private const string DefaultStableFeedUrl = "https://api.github.com/repos/Shredder5262/GuideVault/releases?per_page=100";
     private const string DefaultTagFeedUrl = "https://api.github.com/repos/Shredder5262/GuideVault/tags";
     private const string DefaultReleaseUrl = "https://github.com/Shredder5262/GuideVault/releases";
     private const string DefaultPackageUrl = "https://github.com/Shredder5262/GuideVault/pkgs/container/guidevault";
     private static readonly HttpClient Http = CreateHttpClient();
     private readonly UpdateOptions _options;
     private readonly string _currentVersion;
-    private readonly object _gate = new();
+    private readonly SemaphoreSlim _gate = new(1, 1);
     private StableUpdateResult? _cached;
+    private StableUpdateResult? _lastVerified;
     private DateTimeOffset _cachedAt = DateTimeOffset.MinValue;
+    private readonly HttpClient _http;
+    private readonly TimeProvider _clock;
+    private int CacheMinutes => Math.Clamp(_options.CheckCacheMinutes <= 0 ? 15 : _options.CheckCacheMinutes, 1, 240);
 
-    public StableUpdateChecker(UpdateOptions? options, string currentVersion)
+    public StableUpdateChecker(UpdateOptions? options, string currentVersion, HttpClient? http = null, TimeProvider? clock = null)
     {
         _options = options ?? new UpdateOptions();
         _currentVersion = string.IsNullOrWhiteSpace(currentVersion) ? "0.0.0" : currentVersion.Trim();
+        _http = http ?? Http;
+        _clock = clock ?? TimeProvider.System;
     }
 
-    public async Task<StableUpdateResult> CheckAsync(bool force = false)
+    public async Task RunAsync(CancellationToken cancellationToken)
     {
-        var feedUrl = FirstNonEmpty(
-            Environment.GetEnvironmentVariable("GUIDEVAULT_STABLE_UPDATE_FEED_URL"),
-            Environment.GetEnvironmentVariable("GUIDEVAULT_UPDATE_FEED_URL"),
-            Environment.GetEnvironmentVariable("GUIDEVAULT_RELEASE_API_URL"),
-            _options.StableFeedUrl,
-            DefaultStableFeedUrl);
-        var channel = FirstNonEmpty(Environment.GetEnvironmentVariable("GUIDEVAULT_UPDATE_CHANNEL"), _options.Channel, "stable");
-        var currentImage = FirstNonEmpty(Environment.GetEnvironmentVariable("GUIDEVAULT_IMAGE"), _options.CurrentImage, "ghcr.io/shredder5262/guidevault:latest");
-        var releaseUrlFallback = FirstNonEmpty(
-            Environment.GetEnvironmentVariable("GUIDEVAULT_RELEASE_URL"),
-            Environment.GetEnvironmentVariable("GUIDEVAULT_RELEASE_PATH"),
-            _options.ReleaseUrl,
-            _options.ReleasePath,
-            DefaultReleaseUrl);
-        var packageUrl = FirstNonEmpty(
-            Environment.GetEnvironmentVariable("GUIDEVAULT_PACKAGE_URL"),
-            _options.PackageUrl,
-            DefaultPackageUrl);
-        var cacheMinutes = Math.Clamp(_options.CheckCacheMinutes <= 0 ? 15 : _options.CheckCacheMinutes, 1, 240);
-
-        lock (_gate)
-        {
-            if (!force && _cached is not null && DateTimeOffset.UtcNow - _cachedAt < TimeSpan.FromMinutes(cacheMinutes))
-                return _cached with { Forced = false };
-        }
-
-        StableUpdateResult result;
         try
         {
-            var fetched = await FetchUpdateJsonAsync(feedUrl, force);
-            using var doc = fetched.Document;
-            var feedUrlUsed = fetched.Url;
-            var root = doc.RootElement;
-            if (root.ValueKind == JsonValueKind.Array)
+            // Delay startup slightly so update checking never delays server readiness.
+            await Task.Delay(TimeSpan.FromSeconds(15), cancellationToken);
+            while (!cancellationToken.IsCancellationRequested)
             {
-                root = root.GetArrayLength() > 0 ? root[0] : throw new InvalidOperationException("The update feed returned an empty release/tag list.");
+                await CheckAsync(cancellationToken: cancellationToken);
+                await Task.Delay(TimeSpan.FromMinutes(CacheMinutes), cancellationToken);
             }
-            var latestVersion = ReadString(root, "version", "latestVersion", "stableVersion", "tag", "tag_name", "name");
-            var image = ReadString(root, "image", "containerImage", "dockerImage") ?? currentImage;
-            var releaseUrl = FirstNonEmpty(
-                ReadString(root, "url", "releaseUrl", "releasePath", "htmlUrl", "html_url"),
-                BuildReleaseUrlForVersion(latestVersion),
-                releaseUrlFallback);
-            var publishedAt = ReadDate(root, "publishedAt", "published", "published_at", "date", "created_at");
-            var notes = ReadStringArray(root, "notes", "releaseNotes", "changes", "body", "description");
-            var feedChannel = ReadString(root, "channel") ?? channel;
-            var available = IsNewerVersion(latestVersion, _currentVersion);
-            result = new StableUpdateResult
-            {
-                Configured = true,
-                Channel = feedChannel,
-                CurrentVersion = _currentVersion,
-                CurrentImage = currentImage,
-                LatestVersion = NormalizeVersion(latestVersion),
-                LatestImage = image ?? string.Empty,
-                FeedUrl = feedUrlUsed,
-                ReleaseUrl = releaseUrl,
-                ReleasePath = releaseUrl,
-                PackageUrl = packageUrl,
-                PublishedAt = publishedAt,
-                Notes = notes,
-                UpdateAvailable = available,
-                Forced = force,
-                CheckedAt = DateTimeOffset.UtcNow,
-                Status = available ? "available" : "current",
-                Message = available
-                    ? $"Guidevault {NormalizeVersion(latestVersion)} is available on the {feedChannel} channel."
-                    : $"Guidevault is current for the configured {feedChannel} release path."
-            };
         }
-        catch (Exception ex)
-        {
-            result = new StableUpdateResult
-            {
-                Configured = true,
-                Channel = channel,
-                CurrentVersion = _currentVersion,
-                CurrentImage = currentImage,
-                LatestVersion = _currentVersion,
-                LatestImage = currentImage,
-                FeedUrl = feedUrl,
-                ReleaseUrl = releaseUrlFallback,
-                ReleasePath = releaseUrlFallback,
-                PackageUrl = packageUrl,
-                Forced = force,
-                CheckedAt = DateTimeOffset.UtcNow,
-                Status = "unverified",
-                Message = $"Could not verify the latest stable version right now. Configured release and package paths are shown below. Details: {ex.Message}"
-            };
-        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
+    }
 
-        lock (_gate)
+    public async Task<StableUpdateResult> CheckAsync(bool force = false, CancellationToken cancellationToken = default)
+    {
+        await _gate.WaitAsync(cancellationToken);
+        try
         {
+            var age = _clock.GetUtcNow() - _cachedAt;
+            if (_cached is not null && age < (force ? TimeSpan.FromSeconds(5) : TimeSpan.FromMinutes(CacheMinutes)))
+                return _cached with { Forced = false };
+
+            var feedUrl = FirstNonEmpty(
+                Environment.GetEnvironmentVariable("GUIDEVAULT_STABLE_UPDATE_FEED_URL"),
+                Environment.GetEnvironmentVariable("GUIDEVAULT_UPDATE_FEED_URL"),
+                Environment.GetEnvironmentVariable("GUIDEVAULT_RELEASE_API_URL"),
+                _options.StableFeedUrl, DefaultStableFeedUrl);
+            if (string.Equals(feedUrl.TrimEnd('/'), DefaultTagFeedUrl, StringComparison.OrdinalIgnoreCase))
+                feedUrl = DefaultStableFeedUrl;
+            var channel = FirstNonEmpty(Environment.GetEnvironmentVariable("GUIDEVAULT_UPDATE_CHANNEL"), _options.Channel, "stable");
+            var currentImage = FirstNonEmpty(Environment.GetEnvironmentVariable("GUIDEVAULT_IMAGE"), _options.CurrentImage, "ghcr.io/shredder5262/guidevault:latest");
+            var releaseUrlFallback = FirstNonEmpty(
+                SafeWebUrl(Environment.GetEnvironmentVariable("GUIDEVAULT_RELEASE_URL")),
+                SafeWebUrl(Environment.GetEnvironmentVariable("GUIDEVAULT_RELEASE_PATH")),
+                SafeWebUrl(_options.ReleaseUrl), SafeWebUrl(_options.ReleasePath), DefaultReleaseUrl);
+            var packageUrl = FirstNonEmpty(SafeWebUrl(Environment.GetEnvironmentVariable("GUIDEVAULT_PACKAGE_URL")),
+                SafeWebUrl(_options.PackageUrl), DefaultPackageUrl);
+            StableUpdateResult result;
+            try
+            {
+                if (SafeWebUrl(feedUrl) is null) throw new InvalidOperationException("Invalid update feed URL.");
+                using var request = new HttpRequestMessage(HttpMethod.Get, feedUrl);
+                request.Headers.CacheControl = new CacheControlHeaderValue { NoCache = force };
+                request.Headers.TryAddWithoutValidation("X-GitHub-Api-Version", "2022-11-28");
+                using var response = await _http.SendAsync(request, cancellationToken);
+                response.EnsureSuccessStatusCode();
+                using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync(cancellationToken));
+                var feedUri = new Uri(feedUrl);
+                var official = feedUri.Host.Equals("api.github.com", StringComparison.OrdinalIgnoreCase) &&
+                    (feedUri.AbsolutePath.Equals("/repos/Shredder5262/GuideVault/releases", StringComparison.OrdinalIgnoreCase) ||
+                     feedUri.AbsolutePath.StartsWith("/repos/Shredder5262/GuideVault/releases/", StringComparison.OrdinalIgnoreCase));
+                var root = SelectStableRelease(doc.RootElement, official);
+                var tag = ReadString(root, "tag_name", "version", "latestVersion", "stableVersion", "tag")!;
+                var latestVersion = ParseStableVersion(tag) ?? throw new InvalidOperationException("Invalid stable release version.");
+                var current = ParseStableVersion(_currentVersion) ?? throw new InvalidOperationException("Invalid installed version.");
+                var available = latestVersion > current;
+                var releaseUrl = FirstNonEmpty(SafeWebUrl(ReadString(root, "html_url", "htmlUrl", "releaseUrl", "releasePath", "url")),
+                    official ? BuildReleaseUrlForVersion(tag) : releaseUrlFallback);
+                result = new StableUpdateResult
+                {
+                    Configured = true, Channel = channel, CurrentVersion = _currentVersion, CurrentImage = currentImage,
+                    LatestVersion = latestVersion.ToString(),
+                    LatestImage = ReadString(root, "image", "containerImage", "dockerImage") ?? (official ? $"ghcr.io/shredder5262/guidevault:{latestVersion}" : currentImage),
+                    FeedUrl = feedUrl, ReleaseUrl = releaseUrl, ReleasePath = releaseUrl, PackageUrl = packageUrl,
+                    PublishedAt = ReadDate(root, "publishedAt", "published", "published_at", "date"),
+                    Notes = ReadStringArray(root, "notes", "releaseNotes", "changes", "body", "description"),
+                    UpdateAvailable = available, Forced = force, CheckedAt = _clock.GetUtcNow(),
+                    LastSuccessfulCheckAt = _clock.GetUtcNow(), Status = available ? "available" : "current",
+                    Message = available ? $"GuideVault {latestVersion} is available." : "No newer stable release was found."
+                };
+                _lastVerified = result;
+            }
+            catch (Exception) when (!cancellationToken.IsCancellationRequested)
+            {
+                // Preserve the last verified result, but never describe a failed check as current.
+                result = (_lastVerified ?? new StableUpdateResult
+                {
+                    Configured = true, Channel = channel, CurrentVersion = _currentVersion, CurrentImage = currentImage,
+                    FeedUrl = feedUrl, ReleaseUrl = releaseUrlFallback, ReleasePath = releaseUrlFallback, PackageUrl = packageUrl
+                }) with
+                {
+                    Forced = force, CheckedAt = _clock.GetUtcNow(),
+                    Status = _lastVerified is null ? "unverified" : "stale",
+                    Message = _lastVerified is null ? "Could not verify stable releases. Try again later."
+                        : "Could not refresh stable releases. Showing the last verified result."
+                };
+            }
             _cached = result;
-            _cachedAt = DateTimeOffset.UtcNow;
+            _cachedAt = _clock.GetUtcNow();
+            return result;
         }
-        return result;
+        finally { _gate.Release(); }
     }
 
-    private static async Task<(JsonDocument Document, string Url)> FetchUpdateJsonAsync(string feedUrl, bool force)
+    public static JsonElement SelectStableRelease(JsonElement root, bool official)
     {
-        var first = await SendUpdateRequestAsync(feedUrl, force);
-        if (first.IsSuccessStatusCode)
+        var candidates = root.ValueKind == JsonValueKind.Array ? root.EnumerateArray().ToArray() : new[] { root };
+        JsonElement selected = default;
+        Version? highest = null;
+        foreach (var entry in candidates)
         {
-            await using var stream = await first.Content.ReadAsStreamAsync();
-            return (await JsonDocument.ParseAsync(stream), feedUrl);
-        }
-
-        var firstStatus = (int)first.StatusCode;
-        first.Dispose();
-
-        if (!string.Equals(feedUrl, DefaultTagFeedUrl, StringComparison.OrdinalIgnoreCase))
-        {
-            var fallback = await SendUpdateRequestAsync(DefaultTagFeedUrl, force);
-            if (fallback.IsSuccessStatusCode)
+            if (entry.ValueKind != JsonValueKind.Object) continue;
+            if (entry.TryGetProperty("draft", out var draft) && draft.ValueKind != JsonValueKind.False) continue;
+            if (entry.TryGetProperty("prerelease", out var prerelease) && prerelease.ValueKind != JsonValueKind.False) continue;
+            var channel = ReadString(entry, "channel");
+            if (channel is not null && !channel.Equals("stable", StringComparison.OrdinalIgnoreCase)) continue;
+            if (official || entry.TryGetProperty("tag_name", out _))
             {
-                await using var stream = await fallback.Content.ReadAsStreamAsync();
-                return (await JsonDocument.ParseAsync(stream), DefaultTagFeedUrl);
+                if (!entry.TryGetProperty("draft", out draft) || draft.ValueKind != JsonValueKind.False ||
+                    !entry.TryGetProperty("prerelease", out prerelease) || prerelease.ValueKind != JsonValueKind.False ||
+                    ReadDate(entry, "published_at") is null) continue;
             }
-
-            var fallbackStatus = (int)fallback.StatusCode;
-            fallback.Dispose();
-            throw new HttpRequestException($"Release feed returned HTTP {firstStatus}; tag feed returned HTTP {fallbackStatus}.");
+            // Tag-only arrays (name without release metadata) must never announce a release.
+            var version = ParseStableVersion(ReadString(entry, "tag_name", "version", "latestVersion", "stableVersion", "tag"));
+            if (version is not null && (highest is null || version > highest))
+            {
+                highest = version;
+                selected = entry;
+            }
         }
-
-        throw new HttpRequestException($"Update feed returned HTTP {firstStatus}.");
+        if (highest is null) throw new InvalidOperationException("No published stable release found.");
+        return selected;
     }
 
-    private static Task<HttpResponseMessage> SendUpdateRequestAsync(string url, bool force)
+    public static Version? ParseStableVersion(string? value)
     {
-        var request = new HttpRequestMessage(HttpMethod.Get, url);
-        request.Headers.CacheControl = new CacheControlHeaderValue { NoCache = force };
-        request.Headers.TryAddWithoutValidation("X-GitHub-Api-Version", "2022-11-28");
-        return Http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead);
+        var text = (value ?? "").Trim();
+        if (!Regex.IsMatch(text, @"^[vV]?\d+\.\d+\.\d+$")) return null;
+        return Version.TryParse(text.TrimStart('v', 'V'), out var version) ? version : null;
     }
+
+    public static string? SafeWebUrl(string? value)
+        => Uri.TryCreate(value, UriKind.Absolute, out var uri) && (uri.Scheme == Uri.UriSchemeHttps || uri.Scheme == Uri.UriSchemeHttp)
+            && string.IsNullOrEmpty(uri.UserInfo) ? uri.AbsoluteUri : null;
 
     private static HttpClient CreateHttpClient()
     {
@@ -6930,35 +6936,7 @@ public sealed class StableUpdateChecker
         return $"https://github.com/Shredder5262/GuideVault/releases/tag/{Uri.EscapeDataString(tag)}";
     }
 
-    private static string NormalizeVersion(string? value)
-    {
-        var text = Regex.Match(value ?? string.Empty, @"\d+(?:\.\d+){0,3}").Value;
-        return string.IsNullOrWhiteSpace(text) ? (value ?? string.Empty).Trim() : text;
-    }
 
-    private static bool IsNewerVersion(string? latest, string current)
-    {
-        var latestParts = VersionParts(latest);
-        var currentParts = VersionParts(current);
-        var length = Math.Max(latestParts.Length, currentParts.Length);
-        for (var i = 0; i < length; i++)
-        {
-            var l = i < latestParts.Length ? latestParts[i] : 0;
-            var c = i < currentParts.Length ? currentParts[i] : 0;
-            if (l > c) return true;
-            if (l < c) return false;
-        }
-        return false;
-    }
-
-    private static int[] VersionParts(string? value)
-    {
-        var text = Regex.Match(value ?? string.Empty, @"\d+(?:\.\d+){0,3}").Value;
-        if (string.IsNullOrWhiteSpace(text)) return [];
-        return text.Split('.', StringSplitOptions.RemoveEmptyEntries)
-            .Select(part => int.TryParse(part, out var n) ? n : 0)
-            .ToArray();
-    }
 }
 
 public sealed record StableUpdateResult
@@ -6975,6 +6953,7 @@ public sealed record StableUpdateResult
     public string PackageUrl { get; set; } = string.Empty;
     public DateTimeOffset? PublishedAt { get; set; }
     public DateTimeOffset? CheckedAt { get; set; }
+    public DateTimeOffset? LastSuccessfulCheckAt { get; set; }
     public string[] Notes { get; set; } = [];
     public bool UpdateAvailable { get; set; }
     public bool Forced { get; set; }
@@ -14761,7 +14740,7 @@ public sealed class GuidevaultOptions
 
 public sealed class UpdateOptions
 {
-    public string StableFeedUrl { get; set; } = "https://api.github.com/repos/Shredder5262/GuideVault/tags";
+    public string StableFeedUrl { get; set; } = "https://api.github.com/repos/Shredder5262/GuideVault/releases?per_page=100";
     public string ReleaseUrl { get; set; } = "https://github.com/Shredder5262/GuideVault/releases";
     public string ReleasePath { get; set; } = "https://github.com/Shredder5262/GuideVault/releases";
     public string PackageUrl { get; set; } = "https://github.com/Shredder5262/GuideVault/pkgs/container/guidevault";

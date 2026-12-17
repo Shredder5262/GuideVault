@@ -132,10 +132,6 @@ const GUIDEVAULT_FILE_ORGANIZATION_TEMPLATE_PRESETS_KEY = 'guidevault.fileOrgani
 const GUIDEVAULT_FILE_ORGANIZATION_TEMPLATE_PRESETS_LEGACY_KEY = 'guidevault.fileOrganization.templatePresets.v1';
 const SERVER_FILES_PREVIEW_RENDER_LIMIT = 175;
 const GUIDEVAULT_DEFAULT_FILENAME_SCHEMA = '{title}';
-const GUIDEVAULT_STABLE_TAG_FEED_URL = 'https://api.github.com/repos/Shredder5262/GuideVault/tags';
-const GUIDEVAULT_RELEASES_URL = 'https://github.com/Shredder5262/GuideVault/releases';
-const GUIDEVAULT_PACKAGE_URL = 'https://github.com/Shredder5262/GuideVault/pkgs/container/guidevault';
-const GUIDEVAULT_CURRENT_IMAGE = 'ghcr.io/shredder5262/guidevault:latest';
 const GUIDEVAULT_COLORSCAPE_CACHE_KEY = 'guidevault.colorscapeCache.v1';
 const GUIDEVAULT_COLORSCAPE_CACHE_LIMIT = 900;
 const GUIDEVAULT_COLORSCAPE_MENU_BATCH_SIZE = 2;
@@ -264,7 +260,9 @@ const EMAIL_PROVIDER_PRESETS = {
 };
 const GUIDEVAULT_DEVICE_HEARTBEAT_MS = 120000;
 const GUIDEVAULT_UPDATE_CHECK_MS = 30 * 60 * 1000;
-const GUIDEVAULT_UPDATE_NOTIFIED_VERSION_KEY = 'guidevault.update.notifiedVersion.v1';
+const GUIDEVAULT_UPDATE_PREFERENCE_KEY = 'guidevault.update.preference.v2';
+let stableUpdateGeneration = 0;
+let stableUpdateRequest = null;
 const fmtBytes = n => n > 1024 ** 3 ? `${(n / 1024 ** 3).toFixed(1)} GB` : `${(n / 1024 ** 2).toFixed(1)} MB`;
 const MULTI_PLATFORM_LABEL = 'Multi-Platform';
 const IGDB_PLATFORM_NAME_OVERRIDES = new Map([
@@ -1922,6 +1920,7 @@ function currentUserHasPermission(permission) {
 function applyAuthenticatedUserAccess() {
   const isAdmin = currentUserIsAdmin();
   document.body.classList.toggle('guidevault-non-admin', !isAdmin);
+  if (!isAdmin) stopStableUpdatePolling();
   ['file-management', 'server', 'info'].forEach(group => {
     document.querySelectorAll(`[data-settings-group="${group}"], [data-settings-parent="${group}"]`).forEach(element => { element.hidden = !isAdmin; });
   });
@@ -1937,6 +1936,7 @@ function guidevaultUserStorageKey(baseKey) {
   return `${baseKey}.${identity.replace(/[^a-z0-9_-]+/g, '_').slice(0, 100)}`;
 }
 function resetAuthenticatedUserRuntimeState() {
+  stopStableUpdatePolling();
   accountAvatarRevision++;
   state.items = [];
   state.filtered = [];
@@ -3801,23 +3801,63 @@ async function trimGuidevaultMemory() {
   }
 }
 
+function stableUpdatePreferenceKey() {
+  const user = authenticatedServerUser();
+  return user ? GUIDEVAULT_UPDATE_PREFERENCE_KEY + ':' + String(user.id || user.username || user.email || '') : '';
+}
+
+function stableUpdatePreference() {
+  try { return JSON.parse(localStorage.getItem(stableUpdatePreferenceKey()) || '{}') || {}; }
+  catch { return {}; }
+}
+
+function stableUpdateReminderVisible(update, preference, now = Date.now()) {
+  if (!update?.updateAvailable || !['available', 'stale'].includes(update.status) || !update.latestVersion) return false;
+  return preference?.version !== update.latestVersion || (!preference.dismissed && !(Number(preference.snoozeUntil) > now));
+}
+
+function setStableUpdatePreference(action) {
+  if (!currentUserIsAdmin() || !state.updateCheck?.updateAvailable) return;
+  const version = state.updateCheck.latestVersion;
+  const preference = { version, dismissed: action === 'dismiss', snoozeUntil: action === 'snooze' ? Date.now() + 86400000 : 0 };
+  try { localStorage.setItem(stableUpdatePreferenceKey(), JSON.stringify(preference)); state.updatePreferenceMemory = null; }
+  catch { state.updatePreferenceMemory = preference; }
+  renderUpdateNotification();
+}
+
+function updateReminderPreference() {
+  return state.updatePreferenceMemory || stableUpdatePreference();
+}
+
+function safeStableUpdateUrl(value) {
+  try { const url = new URL(value); return ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password ? url.href : ''; }
+  catch { return ''; }
+}
+
 function renderUpdateNotification() {
   const update = state.updateCheck;
-  const available = !!update?.updateAvailable;
+  const admin = currentUserIsAdmin();
+  const available = admin && !!update?.updateAvailable;
+  const visible = admin && stableUpdateReminderVisible(update, updateReminderPreference());
+  const indicator = $('stableUpdateIndicator');
+  if (indicator) {
+    indicator.classList.toggle('hidden', !visible);
+    indicator.textContent = visible ? '↑ Update v' + update.latestVersion : '';
+    indicator.closest('.topbar')?.classList.toggle('has-stable-update', visible);
+  }
   const notice = $('systemUpdateNotice');
   if (notice) {
-    notice.classList.remove('hidden');
+    notice.classList.toggle('hidden', !admin);
     notice.dataset.status = update?.status || '';
   }
-  const setText = (id, value) => { const el = $(id); if (el) el.textContent = value || '\u2014'; };
-  const hasUpdatePaths = !!(update?.feedUrl || update?.releaseUrl || update?.releasePath || update?.packageUrl);
-  const currentVersion = update?.currentVersion || GUIDEVAULT_APP_VERSION;
-  const latestVersion = update?.latestVersion || '';
-  const sameVersion = latestVersion && normalizeStableVersion(latestVersion) === normalizeStableVersion(currentVersion);
-  const friendlyUpdateMessage = (hasUpdatePaths && sameVersion && String(update?.message || '').toLowerCase().includes('failed'))
-    ? 'Guidevault is current. Release and package paths are available below.'
-    : (update?.message || 'Stable update notifications are not configured yet.');
-  setText('systemUpdateStatus', friendlyUpdateMessage);
+  for (const id of ['systemUpdateSnooze', 'systemUpdateDismiss']) $(id)?.classList.toggle('hidden', !visible);
+  $('systemUpdateRestore')?.classList.toggle('hidden', !available || visible);
+  $('systemUpdateDockerHelp')?.classList.toggle('hidden', !available);
+  $('systemUpdateDesktopAlerts')?.classList.toggle('hidden', !admin || !('Notification' in window) || Notification.permission !== 'default');
+  const setText = (id, value) => { const el = $(id); if (el) el.textContent = value || '—'; };
+  setText('systemUpdateStatus', update?.message || 'Checking for stable releases...');
+  setText('systemUpdateChecked', update?.checkedAt ? new Date(update.checkedAt).toLocaleString() : '');
+  setText('systemUpdateVerified', update?.lastSuccessfulCheckAt ? new Date(update.lastSuccessfulCheckAt).toLocaleString() : '');
   setText('systemUpdateCurrent', update?.currentVersion || GUIDEVAULT_APP_VERSION);
   setText('systemUpdateLatest', update?.latestVersion || '\u2014');
   setText('systemUpdateImage', update?.latestImage || update?.currentImage || '\u2014');
@@ -3831,96 +3871,47 @@ function renderUpdateNotification() {
   }
   const link = $('systemUpdateLink');
   if (link) {
-    const url = update?.releaseUrl || update?.releasePath || '';
+    const url = safeStableUpdateUrl(update?.releaseUrl || update?.releasePath || '');
     link.classList.toggle('hidden', !url);
     if (url) link.href = url;
   }
   const packageLink = $('systemUpdatePackageLink');
   if (packageLink) {
-    const url = update?.packageUrl || '';
+    const url = safeStableUpdateUrl(update?.packageUrl || '');
     packageLink.classList.toggle('hidden', !url);
     if (url) packageLink.href = url;
   }
 }
 
 function notifyStableUpdateAvailable(update, options = {}) {
-  const manual = !!options.manual;
-  const hasUpdate = !!update?.updateAvailable;
-  const currentVersion = String(update?.currentVersion || GUIDEVAULT_APP_VERSION || '').trim() || 'unknown';
-  const latestVersion = String(update?.latestVersion || currentVersion).trim() || currentVersion;
-  const releaseUrl = update?.releaseUrl || update?.releasePath || '';
-  const status = String(update?.status || '').toLowerCase();
-
-  if (!hasUpdate && !manual) return;
-
-  if (hasUpdate) {
-    const version = latestVersion || 'stable';
-    const key = `${version}|${releaseUrl}`;
-
-    if (!manual) {
-      try {
-        if (localStorage.getItem(GUIDEVAULT_UPDATE_NOTIFIED_VERSION_KEY) === key) return;
-        localStorage.setItem(GUIDEVAULT_UPDATE_NOTIFIED_VERSION_KEY, key);
-      } catch {}
+  if (!currentUserIsAdmin() || update?.status !== 'available' ||
+      !stableUpdateReminderVisible(update, updateReminderPreference())) return;
+  const version = update.latestVersion;
+  const key = stableUpdatePreferenceKey() + ':notified';
+  if (state.updateNotifiedVersion === version) return;
+  try {
+    if (localStorage.getItem(key) === version) return;
+    localStorage.setItem(key, version);
+  } catch {}
+  state.updateNotifiedVersion = version;
+  const releaseUrl = safeStableUpdateUrl(update.releaseUrl || update.releasePath);
+  addTaskNotification({
+    title: 'New GuideVault update available',
+    message: `GuideVault ${version} is available. Current version: ${update.currentVersion}.`,
+    tone: 'info', kind: 'update-notification', dedupeKey: `stable-update-${version}`,
+    actionUrl: releaseUrl, actionLabel: 'Open release'
+  });
+  try {
+    if ('Notification' in window && Notification.permission === 'granted') {
+      const notification = new Notification(`GuideVault ${version} is available`, {
+        body: `Current version: ${update.currentVersion}.`, tag: `guidevault-update-${version}`
+      });
+      notification.onclick = () => {
+        window.focus();
+        if (releaseUrl) window.open(releaseUrl, '_blank', 'noopener,noreferrer');
+      };
     }
-
-    addTaskNotification({
-      title: 'New GuideVault update available',
-      message: `GuideVault ${version} is available. Current version: ${currentVersion}.`,
-      tone: 'info',
-      kind: 'update-notification',
-      dedupeKey: manual ? `stable-update-manual-${version}` : `stable-update-${version}`,
-      actionUrl: releaseUrl,
-      actionLabel: 'Open release'
-    });
-
-    try {
-      if ('Notification' in window && Notification.permission === 'granted') {
-        const notification = new Notification(`GuideVault ${version} is available`, {
-          body: `Current version: ${currentVersion}.`,
-          tag: `guidevault-update-${version}`
-        });
-        notification.onclick = () => {
-          window.focus();
-          if (releaseUrl) window.open(releaseUrl, '_blank', 'noopener,noreferrer');
-        };
-      }
-    } catch {}
-
-    return;
-  }
-
-  if (status === 'unverified') {
-    addTaskNotification({
-      title: 'Stable update check failed',
-      message: update?.message || 'Could not verify stable updates right now.',
-      tone: 'warning',
-      kind: 'update-check-notification',
-      dedupeKey: 'stable-update-check-unverified'
-    });
-    return;
-  }
-
-  addTaskNotification({
-    title: 'On current version',
-    message: `GuideVault ${currentVersion} is the current stable version.`,
-    tone: 'success',
-    kind: 'update-check-notification',
-    dedupeKey: `stable-update-current-${currentVersion}-${latestVersion}`
-  });
-}
-
-function showStableUpdateToast(update) {
-  const version = String(update?.latestVersion || 'stable').trim() || 'stable';
-  addTaskNotification({
-    title: `Guidevault ${version} is available`,
-    message: 'A new stable Guidevault release has been published.',
-    tone: 'info',
-    kind: 'update-notification',
-    dedupeKey: `stable-update-${version}`,
-    actionUrl: update?.releaseUrl || update?.releasePath || '',
-    actionLabel: 'Open release'
-  });
+  } catch {}
 }
 
 function showGuidevaultMessageToast(message = '', tone = 'info', options = {}) {
@@ -3935,108 +3926,53 @@ function showGuidevaultMessageToast(message = '', tone = 'info', options = {}) {
 }
 
 
-function normalizeStableVersion(value = '') {
-  const match = String(value || '').match(/\d+(?:\.\d+){0,3}/);
-  return match ? match[0] : String(value || '').replace(/^v/i, '').trim();
-}
-
-function compareStableVersions(latest = '', current = '') {
-  const a = normalizeStableVersion(latest).split('.').map(n => Number(n) || 0);
-  const b = normalizeStableVersion(current).split('.').map(n => Number(n) || 0);
-  const len = Math.max(a.length, b.length, 3);
-  for (let i = 0; i < len; i++) {
-    const av = a[i] || 0;
-    const bv = b[i] || 0;
-    if (av > bv) return 1;
-    if (av < bv) return -1;
-  }
-  return 0;
-}
-
-async function fetchStableUpdateDirectly(force = false, previousError = null) {
-  const res = await fetch(GUIDEVAULT_STABLE_TAG_FEED_URL, { cache: 'no-store' });
-  if (!res.ok) throw new Error(`GitHub tag feed returned HTTP ${res.status}`);
-  const tags = await res.json();
-  const latest = Array.isArray(tags) && tags.length ? tags[0] : null;
-  const tagName = latest?.name || latest?.tag_name || '';
-  const latestVersion = normalizeStableVersion(tagName) || GUIDEVAULT_APP_VERSION;
-  const releaseUrl = tagName ? `${GUIDEVAULT_RELEASES_URL}/tag/${encodeURIComponent(tagName)}` : GUIDEVAULT_RELEASES_URL;
-  const updateAvailable = compareStableVersions(latestVersion, GUIDEVAULT_APP_VERSION) > 0;
-
-  return {
-    configured: true,
-    channel: 'stable',
-    currentVersion: GUIDEVAULT_APP_VERSION,
-    currentImage: GUIDEVAULT_CURRENT_IMAGE,
-    latestVersion,
-    latestImage: GUIDEVAULT_CURRENT_IMAGE,
-    feedUrl: GUIDEVAULT_STABLE_TAG_FEED_URL,
-    releaseUrl,
-    releasePath: releaseUrl,
-    packageUrl: GUIDEVAULT_PACKAGE_URL,
-    notes: [],
-    forced: force,
-    checkedAt: Date.now(),
-    updateAvailable,
-    status: updateAvailable ? 'available' : 'current',
-    message: updateAvailable
-      ? `Guidevault ${latestVersion} is available on the stable channel.`
-      : `Guidevault is current. Checked GitHub tags directly${previousError ? ' after the backend check failed' : ''}.`
-  };
-}
-
 async function checkStableUpdates(force = false) {
-  if (!force && state.updateCheck?.checkedAt && Date.now() - state.updateCheck.checkedAt < GUIDEVAULT_UPDATE_CHECK_MS) {
-    renderUpdateNotification();
-    return state.updateCheck;
-  }
-  try {
-    const res = await fetch(`/api/system/update-check${force ? '?force=true' : ''}`, { cache: 'no-store' });
-    if (!res.ok) throw new Error(await res.text());
-    state.updateCheck = await res.json();
-    state.updateCheck.checkedAt = Date.now();
-    renderUpdateNotification();
-    notifyStableUpdateAvailable(state.updateCheck, { manual: force });
-    return state.updateCheck;
-  } catch (err) {
-    console.warn('Stable update check failed through backend; trying direct GitHub tag feed.', err);
+  if (!currentUserIsAdmin()) return null;
+  if (stableUpdateRequest) return stableUpdateRequest;
+  const generation = stableUpdateGeneration;
+  const request = (async () => {
     try {
-      state.updateCheck = await fetchStableUpdateDirectly(force, err);
-    } catch (fallbackErr) {
-      console.warn('Direct stable update check failed', fallbackErr);
+      const res = await fetch(`/api/system/update-check${force ? '?force=true' : ''}`, { cache: 'no-store' });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const update = await res.json();
+      if (generation !== stableUpdateGeneration || !currentUserIsAdmin()) return null;
+      state.updateCheck = update;
+    } catch (err) {
+      if (generation !== stableUpdateGeneration || !currentUserIsAdmin()) return null;
+      console.warn('Stable update check failed', err);
+      const previous = state.updateCheck;
       state.updateCheck = {
-        configured: true,
-        channel: 'stable',
-        status: 'unverified',
-        message: `Could not verify stable updates right now. ${fallbackErr?.message || err?.message || ''}`.trim(),
-        currentVersion: GUIDEVAULT_APP_VERSION,
-        latestVersion: GUIDEVAULT_APP_VERSION,
-        currentImage: GUIDEVAULT_CURRENT_IMAGE,
-        latestImage: GUIDEVAULT_CURRENT_IMAGE,
-        feedUrl: GUIDEVAULT_STABLE_TAG_FEED_URL,
-        releaseUrl: GUIDEVAULT_RELEASES_URL,
-        releasePath: GUIDEVAULT_RELEASES_URL,
-        packageUrl: GUIDEVAULT_PACKAGE_URL,
-        notes: [],
-        updateAvailable: false,
-        checkedAt: Date.now()
+        ...(previous || { currentVersion: GUIDEVAULT_APP_VERSION, updateAvailable: false }),
+        checkedAt: new Date().toISOString(),
+        status: previous?.lastSuccessfulCheckAt ? 'stale' : 'unverified',
+        message: previous?.lastSuccessfulCheckAt
+          ? 'Could not contact the server. Showing the last verified result.'
+          : 'Could not verify stable releases. Try again later.'
       };
     }
     renderUpdateNotification();
-    notifyStableUpdateAvailable(state.updateCheck, { manual: force });
+    notifyStableUpdateAvailable(state.updateCheck);
     return state.updateCheck;
-  }
+  })();
+  stableUpdateRequest = request;
+  try { return await request; }
+  finally { if (stableUpdateRequest === request) stableUpdateRequest = null; }
 }
 
 function startStableUpdatePolling() {
-  if (state.updateCheckTimer) return;
+  if (!currentUserIsAdmin() || state.updateCheckTimer) return;
   checkStableUpdates(false);
   state.updateCheckTimer = window.setInterval(() => checkStableUpdates(false), GUIDEVAULT_UPDATE_CHECK_MS);
 }
 function stopStableUpdatePolling() {
-  if (!state.updateCheckTimer) return;
-  window.clearInterval(state.updateCheckTimer);
+  stableUpdateGeneration++;
+  stableUpdateRequest = null;
+  if (state.updateCheckTimer) window.clearInterval(state.updateCheckTimer);
   state.updateCheckTimer = null;
+  state.updateCheck = null;
+  state.updatePreferenceMemory = null;
+  state.updateNotifiedVersion = null;
+  renderUpdateNotification();
 }
 
 async function loadSystemInfo(force = false) {
@@ -27604,7 +27540,30 @@ if ($('detailClearEntryProfile')) $('detailClearEntryProfile').addEventListener(
 if ($('detailReadingProfileManagePresets')) $('detailReadingProfileManagePresets').addEventListener('click', e => { e.preventDefault(); showSettingsScreen('reading-profiles'); });
 if ($('taskMonitorBtn') && $('taskMonitorBtn').dataset.guidevaultTopbarBound !== '1') $('taskMonitorBtn').addEventListener('click', e => { e.preventDefault(); setTaskPanelVisible(!state.taskPanelVisible); pollTasks(false); });
 if ($('updateNotifyBtn')) $('updateNotifyBtn').addEventListener('click', e => { e.preventDefault(); showSettingsScreen('info'); setSystemInfoStatus('A stable container image update is available. Pull the new image from your Docker host when ready.', 'success'); });
-if ($('systemCheckUpdates')) $('systemCheckUpdates').addEventListener('click', async e => { e.preventDefault(); setSystemInfoStatus('Checking stable update feed...', 'info'); if ('Notification' in window && Notification.permission === 'default') { try { await Notification.requestPermission(); } catch {} } await checkStableUpdates(true); setSystemInfoStatus(state.updateCheck?.message || 'Update check complete.', state.updateCheck?.updateAvailable ? 'success' : ''); });
+$('stableUpdateIndicator')?.addEventListener('click', () => {
+  if (!currentUserIsAdmin()) return;
+  showSettingsScreen('info');
+  $('systemUpdateNotice')?.scrollIntoView({ block: 'nearest' });
+});
+$('systemUpdateSnooze')?.addEventListener('click', () => setStableUpdatePreference('snooze'));
+$('systemUpdateDismiss')?.addEventListener('click', () => setStableUpdatePreference('dismiss'));
+$('systemUpdateRestore')?.addEventListener('click', () => setStableUpdatePreference('restore'));
+$('systemUpdateDesktopAlerts')?.addEventListener('click', async () => {
+  if (currentUserIsAdmin() && 'Notification' in window) {
+    try { await Notification.requestPermission(); } catch {}
+    renderUpdateNotification();
+  }
+});
+if ($('systemCheckUpdates')) $('systemCheckUpdates').addEventListener('click', async e => {
+  e.preventDefault();
+  const button = $('systemCheckUpdates');
+  button.disabled = true;
+  setSystemInfoStatus('Checking stable release feed...', 'info');
+  try {
+    const update = await checkStableUpdates(true);
+    if (update) setSystemInfoStatus(update.message, ['stale', 'unverified'].includes(update.status) ? 'error' : '');
+  } finally { button.disabled = false; }
+});
 if ($('systemUpdateHistoryToggle')) $('systemUpdateHistoryToggle').addEventListener('click', e => { e.preventDefault(); toggleSystemUpdateHistory(); });
 if ($('systemTrimMemory')) $('systemTrimMemory').addEventListener('click', e => { e.preventDefault(); trimGuidevaultMemory(); });
 document.addEventListener('click', e => {

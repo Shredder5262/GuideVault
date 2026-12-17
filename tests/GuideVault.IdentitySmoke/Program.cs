@@ -9,6 +9,64 @@ LibraryItem Manual(string id, string name, string region = "North America") => J
 { Id = id, Title = name, GameTitle = name, ManualTitle = name, Kind = "Manual", System = platform, Region = region,
     PrimarySystem = platform, PlatformFocus = "", GameReleaseYear = "", Year = "", AssociatedPlatforms = Array.Empty<string>(), CoveredPlatforms = Array.Empty<string>() }))!;
 void Require(bool condition, string message) { if (!condition) throw new Exception(message); }
+// Stable update selection: tags, drafts and prereleases cannot trigger a reminder.
+using (var releases = JsonDocument.Parse("""
+[
+  {"tag_name":"v99.0.0","draft":true,"prerelease":false,"published_at":"2026-12-17T00:00:00Z"},
+  {"tag_name":"v98.0.0","draft":false,"prerelease":true,"published_at":"2026-12-17T00:00:00Z"},
+  {"tag_name":"v97.0.0-beta","draft":false,"prerelease":false,"published_at":"2026-12-17T00:00:00Z"},
+  {"tag_name":"v96.0.0","draft":false,"prerelease":false,"published_at":null},
+  {"name":"v95.0.0"},
+  {"tag_name":"v1.6.0","draft":false,"prerelease":false,"published_at":"2026-12-17T00:00:00Z"},
+  {"tag_name":"v1.10.0","draft":false,"prerelease":false,"published_at":"2026-12-17T00:00:00Z"},
+  {"tag_name":"v1.9.0","draft":false,"prerelease":false,"published_at":"2026-12-17T00:00:00Z"}
+]
+"""))
+{
+    Require(StableUpdateChecker.SelectStableRelease(releases.RootElement, true).GetProperty("tag_name").GetString() == "v1.10.0",
+        "Published stable release selection must compare numeric versions");
+}
+foreach (var invalidFeed in new[] { "[]", "[{\"name\":\"v9.0.0\"}]", "{\"tag_name\":\"v9.0.0\"}", "{\"version\":\"9.0.0-rc.1\"}" })
+{
+    using var invalid = JsonDocument.Parse(invalidFeed);
+    var rejected = false;
+    try { StableUpdateChecker.SelectStableRelease(invalid.RootElement, true); }
+    catch (InvalidOperationException) { rejected = true; }
+    Require(rejected, "Unpublished or invalid official feed accepted");
+}
+using (var custom = JsonDocument.Parse("""{"version":"2.1.0","channel":"stable","releaseUrl":"https://example.com/releases"}"""))
+    Require(StableUpdateChecker.SelectStableRelease(custom.RootElement, false).GetProperty("version").GetString() == "2.1.0",
+        "Explicit custom stable feed compatibility lost");
+Require(StableUpdateChecker.ParseStableVersion("v1.10.0") > StableUpdateChecker.ParseStableVersion("1.9.0"), "Numeric update ordering failed");
+Require(StableUpdateChecker.ParseStableVersion("v2.0.0-rc.1") is null, "Prerelease parsed as stable");
+Require(StableUpdateChecker.SafeWebUrl("javascript:alert(1)") is null && StableUpdateChecker.SafeWebUrl("https://user@example.com") is null,
+    "Unsafe feed release links accepted");
+// HTTP/cache state tests use an in-memory handler and clock; no GitHub dependency.
+var updateClock = new DiagnosticTestClock();
+using (var updateHandler = new StableUpdateTestHandler())
+using (var updateHttp = new HttpClient(updateHandler))
+{
+    var updateChecker = new StableUpdateChecker(new UpdateOptions(), "1.5.0", updateHttp, updateClock);
+    var available = await updateChecker.CheckAsync();
+    Require(available.Status == "available" && available.LatestVersion == "1.6.0" && available.UpdateAvailable &&
+        available.LastSuccessfulCheckAt.HasValue, "Published release was not announced");
+    updateHandler.Fail = true;
+    var cachedUpdate = await updateChecker.CheckAsync();
+    Require(cachedUpdate.Status == "available" && updateHandler.RequestCount == 1, "Stable release cache was bypassed");
+    updateClock.Advance(TimeSpan.FromMinutes(16));
+    var staleUpdate = await updateChecker.CheckAsync();
+    Require(staleUpdate.Status == "stale" && staleUpdate.UpdateAvailable &&
+        staleUpdate.LastSuccessfulCheckAt == available.LastSuccessfulCheckAt && updateHandler.RequestCount == 2,
+        "Failed release refresh lost verified state or made a fallback request");
+    var initialFailure = await new StableUpdateChecker(new UpdateOptions(), "1.5.0", updateHttp, updateClock).CheckAsync();
+    Require(initialFailure.Status == "unverified" && !initialFailure.UpdateAvailable && initialFailure.LatestVersion == "",
+        "Initial failed release check falsely reported current or available");
+    updateHandler.Fail = false;
+    updateHandler.Tag = "v1.5.0";
+    updateClock.Advance(TimeSpan.FromMinutes(16));
+    var currentUpdate = await updateChecker.CheckAsync();
+    Require(currentUpdate.Status == "current" && !currentUpdate.UpdateAvailable, "Current version did not clear reminder");
+}
 // DreamPause supplies absolute reader URLs; preserve the exact same-origin deep link.
 const string loginOrigin = "https://guidevault.example";
 Require(GuidevaultBrowserLoginTarget.TryNormalize(loginOrigin + "/?read=manual1&launchbox=1", loginOrigin, out var absoluteReaderTarget)
@@ -640,4 +698,22 @@ sealed class DiagnosticTestClock : TimeProvider
     private DateTimeOffset _now = new(2026, 12, 16, 12, 0, 0, TimeSpan.Zero);
     public override DateTimeOffset GetUtcNow() => _now;
     public void Advance(TimeSpan duration) => _now += duration;
+}
+
+
+sealed class StableUpdateTestHandler : HttpMessageHandler
+{
+    public bool Fail { get; set; }
+    public int RequestCount { get; private set; }
+    public string Tag { get; set; } = "v1.6.0";
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        RequestCount++;
+        var response = new HttpResponseMessage(Fail ? System.Net.HttpStatusCode.ServiceUnavailable : System.Net.HttpStatusCode.OK);
+        response.Content = new StringContent(JsonSerializer.Serialize(new[] { new {
+            tag_name = Tag, draft = false, prerelease = false, published_at = "2026-12-16T00:00:00Z",
+            html_url = "https://github.com/Shredder5262/GuideVault/releases/tag/" + Tag
+        } }));
+        return Task.FromResult(response);
+    }
 }

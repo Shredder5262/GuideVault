@@ -23572,3 +23572,20 @@ body.colorscape-active.detail-page-mode #detailMagazineScanHost input[type=check
 .metadata-conflict-review-values small { display: block; opacity: .75; margin-bottom: .25rem; }
 .metadata-conflict-controls[hidden], #metadataManagerConflictRefresh[hidden] { display: none !important; }
 @media(max-width: 600px) { .metadata-conflict-review-values { grid-template-columns: 1fr; } }
+
+/* Stable release reminder: no banner, no reserved space when hidden. */
+.topbar.has-stable-update {
+  grid-template-columns:minmax(0,1fr) auto 40px 40px minmax(150px,max-content)!important;
+}
+.topbar.has-stable-update .search { min-width:0!important; }
+.topbar .stable-update-indicator {
+  grid-column:2!important; grid-row:1!important; justify-self:end;
+  white-space:nowrap; padding:7px 10px; font-weight:700;
+  color:var(--text); border-color:var(--blue);
+}
+@media(max-width:1100px) {
+  .topbar.has-stable-update { grid-template-columns:minmax(0,1fr) auto 40px 40px 48px!important; }
+  .topbar.has-stable-update .task-monitor-wrap { grid-column:3!important; }
+  .topbar.has-stable-update #settingsBtn { grid-column:4!important; }
+  .topbar.has-stable-update .top-user-wrap { grid-column:5!important; }
+}
