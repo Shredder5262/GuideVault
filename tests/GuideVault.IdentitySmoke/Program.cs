@@ -50,6 +50,8 @@ using (var updateHttp = new HttpClient(updateHandler))
     var available = await updateChecker.CheckAsync();
     Require(available.Status == "available" && available.LatestVersion == "1.6.0" && available.UpdateAvailable &&
         available.LastSuccessfulCheckAt.HasValue, "Published release was not announced");
+    Require(available.Notes.SequenceEqual(new[] { "Release summary continued on the next line.", "First item continues here.", "Second item." }),
+        "Wrapped release notes were split into separate bullets or retained Markdown bullet prefixes");
     updateHandler.Fail = true;
     var cachedUpdate = await updateChecker.CheckAsync();
     Require(cachedUpdate.Status == "available" && updateHandler.RequestCount == 1, "Stable release cache was bypassed");
@@ -712,7 +714,8 @@ sealed class StableUpdateTestHandler : HttpMessageHandler
         var response = new HttpResponseMessage(Fail ? System.Net.HttpStatusCode.ServiceUnavailable : System.Net.HttpStatusCode.OK);
         response.Content = new StringContent(JsonSerializer.Serialize(new[] { new {
             tag_name = Tag, draft = false, prerelease = false, published_at = "2026-12-16T00:00:00Z",
-            html_url = "https://github.com/Shredder5262/GuideVault/releases/tag/" + Tag
+            html_url = "https://github.com/Shredder5262/GuideVault/releases/tag/" + Tag,
+            body = "Release summary\ncontinued on the next line.\n\n## Changes\n- First item\n  continues here.\n- Second item."
         } }));
         return Task.FromResult(response);
     }

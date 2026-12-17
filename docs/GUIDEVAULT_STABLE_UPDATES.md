@@ -2,9 +2,9 @@
 
 GuideVault checks the published stable GitHub releases server-side shortly after startup and every 15 minutes (configurable using the existing `Guidevault:Updates:CheckCacheMinutes` setting, 1–240 minutes). The administrator's browser refreshes the status every 30 minutes and on opening System Info. Manual checks reuse a result less than five seconds old to avoid concurrent request bursts.
 
-The top-bar update button appears only for administrators with a verified newer release, including a previously verified result when refresh fails. It opens Settings → Info → System → Stable Updates. The existing task notification and optional browser desktop notification are still delivered once per version. No banner appears for current versions, and failed checks are never reported as current. The System Info panel shows when the last check and successful verification occurred.
+The existing notification badge counts an available update once, and its first card includes the release link, Update details, and reminder controls. It appears only for administrators with a verified newer release, including a previously verified result when refresh fails. The card is independent of transient task history, so clearing completed tasks does not dismiss it. Optional desktop notifications are delivered once per version. No banner appears for current versions, and failed checks are never reported as current. The System Info panel shows when the last check and successful verification occurred.
 
-- **Remind tomorrow:** hide the top-bar reminder for 24 hours, until the next browser poll after expiry.
+- **Remind tomorrow:** hide the notification card for 24 hours, until the next browser poll after expiry.
 - **Dismiss this version:** hide that particular release, but not a subsequent version.
 - **Show reminder:** undo the snooze or dismissal.
 - **Enable desktop alerts:** optional browser permission. Desktop alerts require an open authenticated administrator browser; the server does not send push messages or email.

@@ -6919,11 +6919,35 @@ public sealed class StableUpdateChecker
             }
             if (value.ValueKind == JsonValueKind.String)
             {
-                return value.GetString()?
-                    .Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
-                    .Where(line => !line.StartsWith("#", StringComparison.Ordinal))
-                    .Take(12)
-                    .ToArray() ?? [];
+                // GitHub release bodies often wrap a paragraph or list item over several lines.
+                // Keep logical items together instead of creating one bullet per physical line.
+                var entries = new List<string>();
+                var item = new StringBuilder();
+                void Flush()
+                {
+                    if (item.Length == 0) return;
+                    entries.Add(item.ToString());
+                    item.Clear();
+                }
+                foreach (var raw in (value.GetString() ?? "").Split('\n'))
+                {
+                    var line = raw.Trim();
+                    if (line.Length == 0 || line.StartsWith("#", StringComparison.Ordinal))
+                    {
+                        Flush();
+                        continue;
+                    }
+                    var marker = Regex.Match(line, @"^(?:[-*+]|\d+\.)\s+");
+                    if (marker.Success)
+                    {
+                        Flush();
+                        line = line[marker.Length..];
+                    }
+                    if (item.Length > 0) item.Append(' ');
+                    item.Append(line);
+                }
+                Flush();
+                return entries.Take(12).ToArray();
             }
         }
         return [];

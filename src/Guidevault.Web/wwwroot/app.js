@@ -3839,12 +3839,7 @@ function renderUpdateNotification() {
   const admin = currentUserIsAdmin();
   const available = admin && !!update?.updateAvailable;
   const visible = admin && stableUpdateReminderVisible(update, updateReminderPreference());
-  const indicator = $('stableUpdateIndicator');
-  if (indicator) {
-    indicator.classList.toggle('hidden', !visible);
-    indicator.textContent = visible ? '↑ Update v' + update.latestVersion : '';
-    indicator.closest('.topbar')?.classList.toggle('has-stable-update', visible);
-  }
+  renderTaskMonitor();
   const notice = $('systemUpdateNotice');
   if (notice) {
     notice.classList.toggle('hidden', !admin);
@@ -3895,12 +3890,6 @@ function notifyStableUpdateAvailable(update, options = {}) {
   } catch {}
   state.updateNotifiedVersion = version;
   const releaseUrl = safeStableUpdateUrl(update.releaseUrl || update.releasePath);
-  addTaskNotification({
-    title: 'New GuideVault update available',
-    message: `GuideVault ${version} is available. Current version: ${update.currentVersion}.`,
-    tone: 'info', kind: 'update-notification', dedupeKey: `stable-update-${version}`,
-    actionUrl: releaseUrl, actionLabel: 'Open release'
-  });
   try {
     if ('Notification' in window && Notification.permission === 'granted') {
       const notification = new Notification(`GuideVault ${version} is available`, {
@@ -26366,6 +26355,25 @@ function taskStatusLabel(task) {
   return task?.status || 'Queued';
 }
 
+function renderStableUpdateTaskCard(update) {
+  if (!currentUserIsAdmin() || !stableUpdateReminderVisible(update, updateReminderPreference())) return '';
+  const version = escapeHtml(update.latestVersion);
+  const current = escapeHtml(update.currentVersion || GUIDEVAULT_APP_VERSION);
+  const releaseUrl = safeStableUpdateUrl(update.releaseUrl || update.releasePath);
+  const releaseLink = releaseUrl ? `<a class="task-card-action" href="${escapeForAttribute(releaseUrl)}" target="_blank" rel="noopener noreferrer">Open release</a>` : '';
+  return `<div class="task-card stable-update-task-card" data-tone="info">
+    <strong>GuideVault v${version} available</strong>
+    <small>Current version: v${current}</small>
+    ${update.status === 'stale' ? '<small>Showing the last verified release.</small>' : ''}
+    <div class="stable-update-task-actions">
+      ${releaseLink}
+      <button class="task-card-action" type="button" data-stable-update-action="details">Update details</button>
+      <button class="task-card-action" type="button" data-stable-update-action="snooze">Remind tomorrow</button>
+      <button class="task-card-action" type="button" data-stable-update-action="dismiss">Dismiss this version</button>
+    </div>
+  </div>`;
+}
+
 function renderTaskMonitor() {
   const panel = $('taskMonitorPanel');
   const list = $('taskMonitorList');
@@ -26373,7 +26381,9 @@ function renderTaskMonitor() {
   const title = document.querySelector('.task-panel-title');
   if (!list) return;
   const backendTasks = Array.isArray(state.tasks) ? state.tasks : [];
-  const notifications = Array.isArray(state.taskNotifications) ? state.taskNotifications : [];
+  // The update is derived from the verified release, not the transient task history.
+  const updateCard = renderStableUpdateTaskCard(state.updateCheck);
+  const notifications = (Array.isArray(state.taskNotifications) ? state.taskNotifications : []).filter(t => t.kind !== 'update-notification');
   const tasks = [...notifications, ...backendTasks];
   const active = backendTasks.filter(t => String(t.status || '').toLowerCase() === 'running' || String(t.status || '').toLowerCase() === 'queued');
   const noticeCount = notifications.length;
@@ -26382,16 +26392,16 @@ function renderTaskMonitor() {
     title.innerHTML = `<span>Tasks</span><button id="taskClearBtn" class="task-clear-button" type="button" ${clearable ? '' : 'disabled'}>Clear</button>`;
   }
   if (badge) {
-    const count = active.length + noticeCount;
+    const count = active.length + noticeCount + (updateCard ? 1 : 0);
     badge.textContent = String(count);
     badge.classList.toggle('hidden', count === 0);
   }
   if (panel) panel.classList.toggle('hidden', !state.taskPanelVisible);
-  if (!tasks.length) {
+  if (!tasks.length && !updateCard) {
     list.innerHTML = '<div class="task-empty">No running tasks or notifications.</div>';
     return;
   }
-  list.innerHTML = tasks.slice(0, 10).map(task => {
+  list.innerHTML = updateCard + tasks.slice(0, updateCard ? 9 : 10).map(task => {
     const progress = Math.max(0, Math.min(100, Number(task.progressPercent ?? task.ProgressPercent ?? 0) || 0));
     const title = escapeHtml(task.title || task.Title || 'Task');
     const message = escapeHtml(task.message || task.Message || taskStatusLabel(task));
@@ -27540,11 +27550,6 @@ if ($('detailClearEntryProfile')) $('detailClearEntryProfile').addEventListener(
 if ($('detailReadingProfileManagePresets')) $('detailReadingProfileManagePresets').addEventListener('click', e => { e.preventDefault(); showSettingsScreen('reading-profiles'); });
 if ($('taskMonitorBtn') && $('taskMonitorBtn').dataset.guidevaultTopbarBound !== '1') $('taskMonitorBtn').addEventListener('click', e => { e.preventDefault(); setTaskPanelVisible(!state.taskPanelVisible); pollTasks(false); });
 if ($('updateNotifyBtn')) $('updateNotifyBtn').addEventListener('click', e => { e.preventDefault(); showSettingsScreen('info'); setSystemInfoStatus('A stable container image update is available. Pull the new image from your Docker host when ready.', 'success'); });
-$('stableUpdateIndicator')?.addEventListener('click', () => {
-  if (!currentUserIsAdmin()) return;
-  showSettingsScreen('info');
-  $('systemUpdateNotice')?.scrollIntoView({ block: 'nearest' });
-});
 $('systemUpdateSnooze')?.addEventListener('click', () => setStableUpdatePreference('snooze'));
 $('systemUpdateDismiss')?.addEventListener('click', () => setStableUpdatePreference('dismiss'));
 $('systemUpdateRestore')?.addEventListener('click', () => setStableUpdatePreference('restore'));
@@ -27567,6 +27572,18 @@ if ($('systemCheckUpdates')) $('systemCheckUpdates').addEventListener('click', a
 if ($('systemUpdateHistoryToggle')) $('systemUpdateHistoryToggle').addEventListener('click', e => { e.preventDefault(); toggleSystemUpdateHistory(); });
 if ($('systemTrimMemory')) $('systemTrimMemory').addEventListener('click', e => { e.preventDefault(); trimGuidevaultMemory(); });
 document.addEventListener('click', e => {
+  const updateAction = e.target.closest?.('#taskMonitorList [data-stable-update-action]');
+  if (updateAction) {
+    e.preventDefault();
+    if (!currentUserIsAdmin() || !stableUpdateReminderVisible(state.updateCheck, updateReminderPreference())) return;
+    const action = updateAction.dataset.stableUpdateAction;
+    if (action === 'details') {
+      setTaskPanelVisible(false);
+      showSettingsScreen('info');
+      $('systemUpdateNotice')?.scrollIntoView({ block: 'nearest' });
+    } else if (action === 'snooze' || action === 'dismiss') setStableUpdatePreference(action);
+    return;
+  }
   const clear = e.target.closest?.('#taskClearBtn');
   if (clear) { e.preventDefault(); clearTaskMessages(); return; }
   if (!$('taskMonitorPanel') || !$('taskMonitorBtn')) return;
