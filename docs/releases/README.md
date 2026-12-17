@@ -2,7 +2,8 @@
 
 Historical release notes, ordered from newest to oldest.
 
-- [v1.4.3](1.4.3.md)
+- [v1.5.0](1.5.0.md)
+- [v1.4.3](1.4.3.md) (integration candidate notes)
 - [v1.4.2](1.4.2.md)
 - [v1.4.1](1.4.1.md)
 - [v1.4.0](1.4.0.md)

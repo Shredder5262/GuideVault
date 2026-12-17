@@ -37,7 +37,7 @@ builder.Services.AddResponseCompression(responseCompression =>
         "image/svg+xml"
     });
 });
-const string GuidevaultVersion = "1.4.3";
+const string GuidevaultVersion = "1.5.0";
 var app = builder.Build();
 var metadataJsonOptions = new JsonSerializerOptions(JsonSerializerDefaults.Web) { PropertyNameCaseInsensitive = true };
 var options = app.Configuration.GetSection("Guidevault").Get<GuidevaultOptions>() ?? new GuidevaultOptions();
@@ -454,11 +454,16 @@ app.UseStaticFiles(new StaticFileOptions
         {
             context.Context.Response.Headers.CacheControl = "public, max-age=604800";
         }
+        else if (requestPath.EndsWith(".html", StringComparison.OrdinalIgnoreCase))
+        {
+            // Always resolve the current HTML entry point and its asset fingerprints.
+            context.Context.Response.Headers.CacheControl = "no-store, no-cache, must-revalidate";
+        }
         else if (requestPath.EndsWith(".js", StringComparison.OrdinalIgnoreCase)
             || requestPath.EndsWith(".css", StringComparison.OrdinalIgnoreCase))
         {
-            // Script and stylesheet names are not content-hashed, so require revalidation
-            // and let the cache-busting query string select each deployed revision.
+            // Published Docker builds fingerprint the URL query, while local builds
+            // use versioned URLs. Revalidate both, including unversioned direct requests.
             context.Context.Response.Headers.CacheControl = "no-cache, must-revalidate";
         }
     }
@@ -4741,7 +4746,15 @@ app.MapGet("/opds/items/{id}/cover", async (HttpRequest request, string id) =>
         : Results.File(image.Value.Bytes, image.Value.ContentType, enableRangeProcessing: true);
 });
 
-app.MapFallbackToFile("index.html");
+app.MapFallbackToFile("index.html", new StaticFileOptions
+{
+    OnPrepareResponse = context =>
+    {
+        context.Context.Response.Headers.CacheControl = "no-store, no-cache, must-revalidate";
+        context.Context.Response.Headers["X-Content-Type-Options"] = "nosniff";
+        context.Context.Response.ContentType = "text/html; charset=utf-8";
+    }
+});
 
 app.Lifetime.ApplicationStarted.Register(() => scheduledTaskRunner.Start());
 app.Lifetime.ApplicationStopping.Register(scheduledTaskRunner.Dispose);
@@ -23061,7 +23074,7 @@ static class GuidevaultLibraryIoGate
 
 static class GuidevaultBuildInfo
 {
-    public const string Version = "1.4.3";
+    public const string Version = "1.5.0";
 }
 
 // GUIDEVAULT_SETTINGS_POLISH_V1

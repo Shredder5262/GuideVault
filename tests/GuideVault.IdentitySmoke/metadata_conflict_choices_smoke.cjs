@@ -21,6 +21,25 @@ const selected = (mode, tokens=[])=> JSON.parse(JSON.stringify([...ctx.metadataM
 assert.deepEqual(selected('keep'), []);
 assert.deepEqual(selected('review',['y','bogus']), [['a',['y']]]);
 assert.deepEqual(selected('replace'), [['a',['p','y']],['b',['t']]]);
+// Intentional file imports default to approved replacements, not unrelated
+// staged enrichment. Protected fields never receive an approval.
+const incoming = [
+  {id:'a',field:'publisher',approvalToken:'csv',incomingSource:'CSV import'},
+  {id:'b',field:'writer',approvalToken:'json',incomingSource:'JSON import'},
+  {id:'c',field:'region',approvalToken:null,incomingSource:'CSV import'}
+];
+const defaultReview = ctx.metadataManagerDefaultImportReview(incoming);
+assert.equal(defaultReview.mode,'replace');
+assert.deepEqual(JSON.parse(JSON.stringify([...ctx.metadataManagerSelectedApprovals(defaultReview)])),[['a',['csv']],['b',['json']]]);
+const mixed = ctx.metadataManagerDefaultImportReview([...incoming,
+  {id:'d',field:'writer',approvalToken:'lookup',incomingSource:'Open Library'},
+  {id:'e',field:'title',approvalToken:'coupled',incomingSource:'CSV import'},
+  {id:'e',field:'manualTitle',approvalToken:'coupled',incomingSource:'Magazine content scanner'}
+]);
+assert.equal(mixed.mode,'review');
+assert.deepEqual(JSON.parse(JSON.stringify([...ctx.metadataManagerSelectedApprovals(mixed)])),[['a',['csv']],['b',['json']]]);
+assert.equal(ctx.metadataManagerDefaultImportReview(incoming,true).mode,'keep');
+assert.equal(ctx.metadataManagerDefaultImportReview([{id:'d',field:'writer',approvalToken:'lookup',incomingSource:'Open Library'}]).mode,'keep');
 assert(app.includes('conflictApprovals: row.conflictApprovals'));
 assert(app.includes('conflictApprovals: approvals.get(id)'));
 assert(app.includes('data.conflicts.length !== data.conflictCount'));

@@ -1,7 +1,8 @@
 # Issue #25E — Conflict handling and precedence
 
-By default, existing nonempty metadata wins over automatic imports, including CSV, JSON,
-embedded GuideVault metadata and provider lookups. A source label is attribution,
+By default, existing nonempty metadata wins over unattended imports, embedded
+GuideVault metadata and provider lookups. Explicit administrative CSV/JSON
+imports default to proposed replacement of valid, unlocked conflicts as described below. A source label is attribution,
 not proof of authority. Deliberate edits made in the administrative metadata editor
 may replace unlocked fields. A locked field is preserved unless the existing
 explicit manual lock-override option is used. Imported blank fields cannot clear
@@ -39,8 +40,11 @@ Regression tests: GuideVault.IdentitySmoke and metadata_conflicts_smoke.cjs.
 
 ## Phase 25F — Selective replacement
 
-After CSV/JSON import preview, choose to keep existing values (default), use
-incoming values for every eligible conflict, or individually select conflicts.
+After CSV/JSON import preview, eligible imported conflicts default to using
+incoming values. The collapsed review can instead keep existing values or
+select conflicts individually. Conflicts from other staged workflows are not
+automatically approved by this default, and refreshing an invalidated preview
+resets the selection to keep existing values.
 Choices are only applied when Save Edited Rows is clicked. Related fields share
 one selection when the update must be treated as a unit. All conflicts are
 returned in bounded 250-row preview requests and displayed 30 groups per page.

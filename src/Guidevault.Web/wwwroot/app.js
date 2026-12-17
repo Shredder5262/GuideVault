@@ -124,10 +124,9 @@ const GUIDEVAULT_GRID_CHUNK_SIZE = 96;
 const GUIDEVAULT_GRID_VIRTUAL_THRESHOLD = 5000;
 const GUIDEVAULT_GRID_VIRTUAL_BUFFER_ROWS = 5;
 const GUIDEVAULT_GRID_VIRTUAL_MAX_CARDS = 180;
-const GUIDEVAULT_STARTUP_STATUS_HIDE_MS = 2400;
 const GUIDEVAULT_LIBRARY_SEARCH_DEBOUNCE_MS = 180;
 const GUIDEVAULT_SORT_COLLATOR = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
-const GUIDEVAULT_APP_VERSION = '1.4.3';
+const GUIDEVAULT_APP_VERSION = '1.5.0';
 const GUIDEVAULT_FILENAME_SCHEMA_KEY = 'guidevault.filenameRename.schema.v1';
 const GUIDEVAULT_FILE_ORGANIZATION_TEMPLATE_PRESETS_KEY = 'guidevault.fileOrganization.templatePresets.v2';
 const GUIDEVAULT_FILE_ORGANIZATION_TEMPLATE_PRESETS_LEGACY_KEY = 'guidevault.fileOrganization.templatePresets.v1';
@@ -175,7 +174,6 @@ let guidevaultGroupGridCacheVersion = -1;
 let guidevaultGroupGridCache = new Map();
 let guidevaultHomeShelfCacheKey = '';
 let guidevaultHomeShelfCache = new Map();
-let guidevaultStartupStatusHideTimer = null;
 let guidevaultSecondaryCoverPrimeTimer = 0;
 const guidevaultSecondaryCoverPrimeQueue = new Set();
 let guidevaultPrimaryCoverPrimeTimer = 0;
@@ -8809,15 +8807,12 @@ function setStatus(message = '', showLibraryStatus = false) {
 
   const startupStatus = $('libraryStartupStatus');
   if (!startupStatus || !showLibraryStatus) return;
-  window.clearTimeout(guidevaultStartupStatusHideTimer);
-  startupStatus.textContent = text;
-  startupStatus.dataset.tone = /fail|error/i.test(text) ? 'error' : /loaded|ready|up to date/i.test(text) ? 'success' : 'info';
-  startupStatus.classList.toggle('hidden', !text);
-  if (/^Full library loaded\.?$|^Library is up to date\.?$/i.test(text)) {
-    guidevaultStartupStatusHideTimer = window.setTimeout(() => {
-      if (startupStatus.textContent === text) startupStatus.classList.add('hidden');
-    }, GUIDEVAULT_STARTUP_STATUS_HIDE_MS);
-  }
+  // Completion is intentionally silent in the startup banner. Settings can
+  // still report the completed status, and errors/progress stay visible.
+  const complete = /^Full library loaded\.?$|^Library is up to date\.?$/i.test(text);
+  startupStatus.textContent = complete ? '' : text;
+  startupStatus.dataset.tone = /fail|error/i.test(text) ? 'error' : 'info';
+  startupStatus.classList.toggle('hidden', complete || !text);
 }
 
 
@@ -17957,6 +17952,18 @@ function metadataManagerSelectedApprovals(preview) {
   return new Map([...byId].map(([id, tokens]) => [id, [...tokens]]));
 }
 
+// A deliberate CSV/JSON import can propose replacing existing values. Do not
+// silently approve conflicts from other staged workflows, even in the same grid.
+function metadataManagerDefaultImportReview(conflicts, forceKeep = false) {
+  const groups = metadataManagerGroupConflicts(conflicts);
+  const eligible = groups.filter(group => group.token);
+  const selected = new Set(forceKeep ? [] : eligible.filter(group =>
+    group.rows.every(row => row.incomingSource === 'CSV import' || row.incomingSource === 'JSON import')
+  ).map(group => group.token));
+  const mode = selected.size === 0 ? 'keep' : selected.size === eligible.length ? 'replace' : 'review';
+  return { groups, mode, selected, page: 0 };
+}
+
 function metadataManagerRenderConflictReview() {
   const preview = state.metadataManager.conflictPreview;
   const controls = $('metadataManagerConflictControls');
@@ -18055,7 +18062,7 @@ function metadataManagerPreviewRow(entry, item) {
   return { id: entry.id, payload, fieldSources };
 }
 
-async function metadataManagerPreviewDirtyImports() {
+async function metadataManagerPreviewDirtyImports({ refresh = false } = {}) {
   const manager = state.metadataManager;
   if (manager.previewInProgress || manager.savingDirty) throw new Error('Another metadata operation is in progress.');
   manager.previewInProgress = true;
@@ -18078,10 +18085,13 @@ async function metadataManagerPreviewDirtyImports() {
     manager.previewRevisions = revisions;
     manager.previewFailed = false;
     if (!conflicts.length) return metadataManagerConflictSummary(0, []);
-    manager.conflictPreview = { groups: metadataManagerGroupConflicts(conflicts), mode: 'keep', selected: new Set(), page: 0 };
+    // A fresh import defaults to incoming valid unlocked values. A refreshed
+    // (possibly stale) preview deliberately resets to keep existing so it does
+    // not silently approve newly discovered conflicts.
+    manager.conflictPreview = metadataManagerDefaultImportReview(conflicts, refresh);
     metadataManagerRenderConflictReview();
-    $('metadataManagerConflicts').open = true;
-    return ` Found ${conflicts.length} conflicting field(s). Choose how to resolve them before saving.`;
+    $('metadataManagerConflicts').open = refresh;
+    return ` ${conflicts.length} conflict(s) found. Expand conflict details to review or change the selection.`;
   } finally {
     manager.previewInProgress = false;
     if (manager.previewFailed) {
@@ -19449,7 +19459,7 @@ async function metadataManagerImportFile(file, format = 'json') {
     renderMetadataManager();
     state.metadataManager.previewFailed = true;
     const conflictText = await metadataManagerPreviewDirtyImports();
-    metadataManagerSetStatus(`Imported ${staged} row(s) with ${changedFields} field change(s). Matched ${matched} of ${entries.length} import record(s)${unmatched ? `; ${unmatched} unmatched or incompatible` : ''}. Blank import fields were left unchanged.${conflictText} Review and click Save Edited Rows.`, matched ? 'success' : 'error');
+    metadataManagerSetStatus(`Imported ${staged} row(s) with ${changedFields} field change(s). Matched ${matched} of ${entries.length} import record(s)${unmatched ? `; ${unmatched} unmatched or incompatible` : ''}. Blank fields were left unchanged.${conflictText} Click Save Edited Rows to apply.`, matched ? 'success' : 'error');
   } catch (err) {
     metadataManagerSetStatus(`Import failed: ${err?.message || err}`, 'error');
   } finally {
@@ -29534,7 +29544,7 @@ for (const [id, direction] of [['metadataManagerConflictPrevious', -1], ['metada
 if ($('metadataManagerConflictRefresh')) $('metadataManagerConflictRefresh').addEventListener('click', async () => {
   if (state.metadataManager.previewInProgress || state.metadataManager.savingDirty) return;
   try {
-    const message = await metadataManagerPreviewDirtyImports();
+    const message = await metadataManagerPreviewDirtyImports({ refresh: true });
     metadataManagerSetStatus(`Preview refreshed.${message} Save Edited Rows when ready.`, 'success');
   } catch (err) { metadataManagerSetStatus(err.message, 'error'); }
 });
