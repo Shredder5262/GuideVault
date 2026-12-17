@@ -23559,3 +23559,16 @@ body.colorscape-active.detail-page-mode #detailMagazineScanHost input[type=check
   text-align: left; vertical-align: top; padding: 8px;
   border-bottom: 1px solid rgba(128,128,128,.22); max-width: 280px; overflow-wrap: anywhere;
 }
+
+/* Metadata conflict review: bounded page, matching existing administration controls. */
+.metadata-conflict-controls { margin: .75rem 0; }
+.metadata-conflict-controls > label { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; }
+.metadata-conflict-review-rows { display: grid; gap: .5rem; max-height: 28rem; overflow: auto; margin: .5rem 0; }
+.metadata-conflict-review-row { padding: .65rem; border: 1px solid rgba(140,170,200,.25); border-radius: .5rem; }
+.metadata-conflict-review-row > label { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem; }
+.metadata-conflict-review-field { margin: .5rem 0; overflow-wrap: anywhere; }
+.metadata-conflict-review-values { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: .6rem; margin: .25rem 0; }
+.metadata-conflict-review-values > div { padding: .45rem; background: rgba(140,170,200,.07); border-radius: .3rem; white-space: pre-wrap; }
+.metadata-conflict-review-values small { display: block; opacity: .75; margin-bottom: .25rem; }
+.metadata-conflict-controls[hidden], #metadataManagerConflictRefresh[hidden] { display: none !important; }
+@media(max-width: 600px) { .metadata-conflict-review-values { grid-template-columns: 1fr; } }

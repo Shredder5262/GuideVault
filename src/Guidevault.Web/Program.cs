@@ -3351,9 +3351,9 @@ app.MapPost("/api/items/metadata/bulk/preview", (HttpRequest request, JsonElemen
     {
         var rows = BulkMetadataJsonReader.Read(payload);
         if (rows.Count == 0 || rows.Count > 250) return Results.BadRequest(new { error = "Preview requires 1–250 rows." });
-        var outcomes = metadataStore.ResolveIncomingBatch(rows.Select(row => row with { CurrentItem = cache.TryGetCachedItem(row.Id), ExpectedRevision = null }), previewOnly: true);
+        var outcomes = metadataStore.ResolveIncomingBatch(rows.Select(row => row with { CurrentItem = cache.TryGetCachedItem(row.Id), ExpectedRevision = null, ConflictApprovals = null }), previewOnly: true);
         return Results.Ok(new { rows = outcomes.Select(o => new { o.Id, o.Revision }), conflictCount = outcomes.Sum(o => o.Conflicts.Count),
-            conflicts = outcomes.SelectMany(o => o.Conflicts).Take(25).ToArray() });
+            conflicts = outcomes.SelectMany(o => o.Conflicts).ToArray() });
     }
     catch (ArgumentException ex) { return Results.BadRequest(new { error = ex.Message }); }
 });
@@ -3420,6 +3420,7 @@ app.MapPost("/api/items/metadata/bulk", (JsonElement payload) =>
             processed = requests.Count,
             saved = effectiveUpdates.Length,
             conflictCount = outcomes.Sum(o => o.Conflicts.Count),
+            approvedConflictCount = outcomes.Sum(o => o.ApprovedConflictCount),
             conflicts = outcomes.SelectMany(o => o.Conflicts).Take(25).ToArray(),
             applied = outcomes.Select(o => new { o.Id, payload = JsonSerializer.SerializeToElement(o.Update,
                 new JsonSerializerOptions(JsonSerializerDefaults.Web) { DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull }) }),
@@ -15592,7 +15593,7 @@ public static class ItemMetadataJsonReader
 }
 
 public sealed record BulkMetadataUpdateRequest(string Id, ItemMetadataUpdate Update, bool OverwriteLockedFields = false, bool AllowExplicitClears = false,
-    MetadataWriteContext? WriteContext = null, LibraryItem? CurrentItem = null, string? ExpectedRevision = null, bool AllowLockChanges = false);
+    MetadataWriteContext? WriteContext = null, LibraryItem? CurrentItem = null, string? ExpectedRevision = null, bool AllowLockChanges = false, IReadOnlySet<string>? ConflictApprovals = null);
 
 public static class BulkMetadataJsonReader
 {
@@ -15617,10 +15618,26 @@ public static class BulkMetadataJsonReader
             var update = ItemMetadataJsonReader.Read(metadataPayload);
             results.Add(new BulkMetadataUpdateRequest(id.Trim(), update, rowOverwriteLockedFields,
                 MetadataPayloadOptions.AllowExplicitClears(metadataPayload),
-                new MetadataWriteContext("Bulk metadata save", update.MetadataSource, FieldSources: MetadataWriteContext.ReadFieldSources(entry)), ExpectedRevision: GetString(entry, "revision")));
+                new MetadataWriteContext("Bulk metadata save", update.MetadataSource, FieldSources: MetadataWriteContext.ReadFieldSources(entry)), ExpectedRevision: GetString(entry, "revision"), ConflictApprovals: ReadConflictApprovals(entry)));
         }
 
         return results;
+    }
+
+    private static IReadOnlySet<string>? ReadConflictApprovals(JsonElement entry)
+    {
+        if (!TryGetProperty(entry, "conflictApprovals", out var value) || value.ValueKind == JsonValueKind.Null) return null;
+        if (value.ValueKind != JsonValueKind.Array || value.GetArrayLength() > 80)
+            throw new ArgumentException("Invalid metadata conflict approvals.");
+        var tokens = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var token in value.EnumerateArray())
+        {
+            if (token.ValueKind != JsonValueKind.String || token.GetString() is not string text ||
+                text.Length != 64 || text.Any(c => !Uri.IsHexDigit(c)))
+                throw new ArgumentException("Invalid metadata conflict approval token.");
+            tokens.Add(text);
+        }
+        return tokens;
     }
 
     private static JsonElement ResolveUpdatesArray(JsonElement payload)
@@ -16505,7 +16522,10 @@ public sealed class MetadataStore
                     var derivedYear = System.Text.RegularExpressions.Regex.Match(prepared.PublicationDate, @"\b(?:19|20)\d{2}\b");
                     if (derivedYear.Success && derivedYear.Value != visible.Year) prepared = prepared with { PublicationDate = null };
                 }
-                var outcome = GuidevaultMetadataConflictPolicy.Evaluate(request.Id, prepared, existing, visible, context, incoming);
+                var approvals = previewOnly ? null : request.ConflictApprovals;
+                if (approvals is { Count: > 0 } && (string.IsNullOrWhiteSpace(request.ExpectedRevision) || request.OverwriteLockedFields))
+                    throw new MetadataPreviewExpiredException(request.Id);
+                var outcome = GuidevaultMetadataConflictPolicy.Evaluate(request.Id, prepared, existing, visible, context, incoming, approvals);
                 if (request.ExpectedRevision is not null && !string.Equals(request.ExpectedRevision, outcome.Revision, StringComparison.Ordinal))
                     throw new MetadataPreviewExpiredException(request.Id);
                 originals.Add(request.Id, existing);

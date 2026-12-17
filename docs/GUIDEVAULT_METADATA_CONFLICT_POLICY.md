@@ -1,6 +1,6 @@
 # Issue #25E — Conflict handling and precedence
 
-Existing nonempty metadata wins over automatic imports, including CSV, JSON,
+By default, existing nonempty metadata wins over automatic imports, including CSV, JSON,
 embedded GuideVault metadata and provider lookups. A source label is attribution,
 not proof of authority. Deliberate edits made in the administrative metadata editor
 may replace unlocked fields. A locked field is preserved unless the existing
@@ -22,10 +22,9 @@ Native metadata scan initialization and the independently reviewed magazine
 catalog workflow continue to use their existing paths.
 
 CSV/JSON staging requests a read-only server preview in batches of 250. Existing
-Metadata Manager status and collapsed conflict details show values and reported
-sources; the preview is limited to 25 representative conflicts. Review and save
-the existing grid as usual. Re-enter an intended replacement as a deliberate
-manual edit, respecting locks.
+Metadata Manager status and conflict details show values and reported sources.
+Review and save the existing grid as usual; Phase 25F below adds selective
+replacement while retaining manual edits and lock protections.
 
 Every preview row includes a hash of its current metadata and stored override.
 A stale revision returns HTTP 409 before writing any row in that chunk. Earlier
@@ -37,3 +36,27 @@ server response and show a conflict count. No new navigation, DreamPause changes
 connector authentication changes, or storage migration are introduced.
 
 Regression tests: GuideVault.IdentitySmoke and metadata_conflicts_smoke.cjs.
+
+## Phase 25F — Selective replacement
+
+After CSV/JSON import preview, choose to keep existing values (default), use
+incoming values for every eligible conflict, or individually select conflicts.
+Choices are only applied when Save Edited Rows is clicked. Related fields share
+one selection when the update must be treated as a unit. All conflicts are
+returned in bounded 250-row preview requests and displayed 30 groups per page.
+Each row carries a revision and exact proposal tokens; the server recalculates
+each approval under its write lock and rejects stale or unknown approvals before
+committing any row in the affected chunk. Editing staged values invalidates the
+review; refresh to approve the new proposal. Existing clients without approvals
+retain 25E's conservative behavior. Sources remain attributed to the actual
+import, not incorrectly relabeled as manual edits.
+
+Locks, invalid or ambiguous values, missing current records, source ownership
+restrictions, and conflicts involving content rating, document kind, or connector
+link metadata cannot be bypassed by this choice. Dedicated edit and connector
+workflows remain unchanged. The existing batch lookup mode uses the same
+preflight and confirms eligible replacements for overwrite/weak modes; its
+default is now Fill empty fields only. Individual lookup and embedded import
+routes retain the conservative behavior of 25E.
+
+Run the existing regression tests and metadata_conflict_choices_smoke.cjs.

@@ -413,6 +413,73 @@ try
     Require(spoofed.Update.Publisher is null && spoofed.Conflicts.Single().IncomingSource == "Embedded GuideVault JSON",
         "Embedded source label bypassed precedence");
 
+    // Issue #25F: explicit selection changes only the previewed, valid conflicts.
+    var approvalPath = Path.Combine(root, "metadata-approvals.json");
+    var approvalStore = new MetadataStore(approvalPath);
+    var approvalItem = conflictItem with { Id = "approval", Publisher = "Old publication", GamePublisher = "Old game" };
+    var approvalRequest = new BulkMetadataUpdateRequest(approvalItem.Id,
+        new ItemMetadataUpdate(Publisher: "Correct publication", GamePublisher: "Correct game", GameReleaseYear: "1999",
+            LanguageTag: "EN", PublicationDate: "2024-99-99", Writer: "New writer"),
+        WriteContext: csvContext, CurrentItem: approvalItem);
+    var approvalPreview = approvalStore.ResolveIncomingBatch(new[] { approvalRequest }, previewOnly: true).Single();
+    var publisherToken = approvalPreview.Conflicts.Single(c => c.Field == "publisher").ApprovalToken!;
+    var gamePublisherToken = approvalPreview.Conflicts.Single(c => c.Field == "gamePublisher").ApprovalToken!;
+    var yearToken = approvalPreview.Conflicts.Single(c => c.Field == "year").ApprovalToken!;
+    Require(publisherToken.Length == 64 && publisherToken != gamePublisherToken &&
+        yearToken == approvalPreview.Conflicts.Single(c => c.Field == "gameReleaseYear").ApprovalToken &&
+        approvalPreview.Conflicts.Single(c => c.Field == "publicationDate").ApprovalToken is null,
+        "Approval tokens are missing, incorrectly grouped, or offered for invalid data");
+    var selectedApproval = new HashSet<string> { publisherToken };
+    void ExpectRejected(BulkMetadataUpdateRequest request, string error)
+    {
+        var rejected = false;
+        try { approvalStore.ResolveIncomingBatch(new[] { request }); }
+        catch (MetadataPreviewExpiredException) { rejected = true; }
+        Require(rejected && approvalStore.GetDocumentCatalogOverride(approvalItem.Id) is null, error);
+    }
+    ExpectRejected(approvalRequest with { ConflictApprovals = selectedApproval }, "Approval without revision accepted");
+    ExpectRejected(approvalRequest with { ConflictApprovals = selectedApproval, ExpectedRevision = approvalPreview.Revision,
+        Update = approvalRequest.Update with { Publisher = "Different unreviewed publisher" } }, "Changed proposal inherited approval");
+    ExpectRejected(approvalRequest with { ConflictApprovals = new HashSet<string> { new string('A', 64) },
+        ExpectedRevision = approvalPreview.Revision }, "Unknown approval token accepted");
+    ExpectRejected(approvalRequest with { ConflictApprovals = selectedApproval, ExpectedRevision = approvalPreview.Revision,
+        CurrentItem = approvalItem with { Publisher = "Changed since preview" } }, "Stale approval accepted");
+    var lockedApprovalItem = approvalItem with { MetadataLocks = new Dictionary<string, MetadataFieldLock> { ["publisher"] = new() } };
+    var lockedApprovalRequest = approvalRequest with { CurrentItem = lockedApprovalItem };
+    var lockedApprovalPreview = approvalStore.ResolveIncomingBatch(new[] { lockedApprovalRequest }, previewOnly: true).Single();
+    Require(lockedApprovalPreview.Conflicts.Single(c => c.Field == "publisher").ApprovalToken is null,
+        "Locked publisher offered replacement approval");
+    ExpectRejected(lockedApprovalRequest with { ConflictApprovals = selectedApproval, ExpectedRevision = lockedApprovalPreview.Revision },
+        "Prior approval bypassed newly locked field");
+    var providerApproval = approvalStore.ResolveIncomingBatch(new[] { approvalRequest with {
+        WriteContext = new MetadataWriteContext("Lookup", "IGDB") } }, previewOnly: true).Single();
+    Require(providerApproval.Conflicts.Single(c => c.Field == "publisher").ApprovalToken is null,
+        "Provider ownership restriction offered approval");
+    var coldApproval = approvalStore.ResolveIncomingBatch(new[] { approvalRequest with { CurrentItem = null } }, previewOnly: true).Single();
+    Require(coldApproval.Conflicts.All(c => c.ApprovalToken is null), "Cold cache offered replacements");
+    var approvedWrite = approvalStore.ResolveIncomingBatch(new[] { approvalRequest with {
+        ExpectedRevision = approvalPreview.Revision, ConflictApprovals = selectedApproval } }).Single();
+    var approvedReload = new MetadataStore(approvalPath);
+    var approvedItem = approvedReload.ApplyOverride(approvalItem);
+    Require(approvedWrite.ApprovedConflictCount == 1 && approvedItem.Publisher == "Correct publication" &&
+        approvedItem.GamePublisher == "Old game" && approvedItem.Writer == "New writer" && approvedItem.Year == "1997",
+        "Selective replacement did not preserve unapproved fields and accept empty values");
+    Require(approvedReload.GetDocumentCatalogOverride(approvalItem.Id)!.FieldProvenance!["publisher"].Source == "CSV import",
+        "Approved import was not attributed to its real source");
+    var allPreview = approvedReload.ResolveIncomingBatch(new[] { approvalRequest }, previewOnly: true).Single();
+    var allTokens = allPreview.Conflicts.Where(c => c.ApprovalToken is not null).Select(c => c.ApprovalToken!).ToHashSet();
+    var allWrite = approvedReload.ResolveIncomingBatch(new[] { approvalRequest with {
+        ExpectedRevision = allPreview.Revision, ConflictApprovals = allTokens } }).Single();
+    var allItem = approvedReload.ApplyOverride(approvalItem);
+    Require(allWrite.ApprovedConflictCount == 3 && allItem.GamePublisher == "Correct game" &&
+        allItem.GameReleaseYear == "1999" && allItem.Year == "1999" && allWrite.Update.PublicationDate is null,
+        "Approve all failed to update eligible coupled fields or accepted invalid metadata");
+    var approvalsParsed = BulkMetadataJsonReader.Read(JsonSerializer.Deserialize<JsonElement>(
+        JsonSerializer.Serialize(new { updates = new[] { new { id = approvalItem.Id, payload = new { publisher = "Test" },
+            revision = approvalPreview.Revision, conflictApprovals = new[] { publisherToken } } } }))).Single();
+    Require(approvalsParsed.ConflictApprovals?.Contains(publisherToken) == true && approvalsParsed.ExpectedRevision == approvalPreview.Revision,
+        "Bulk JSON did not preserve approval tokens and revision");
+
     var failedProvenancePath = Path.Combine(root, "unwritable-provenance.json");
     Directory.CreateDirectory(failedProvenancePath);
     var failedProvenanceStore = new MetadataStore(failedProvenancePath);

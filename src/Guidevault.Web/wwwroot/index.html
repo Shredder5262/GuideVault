@@ -1347,9 +1347,9 @@ body.colorscape-active #detailMagazineScanHost .gv-verify-evidence{background:rg
                     </div>
                     <label class="metadata-source-import-mode" for="metadataBatchSourceImportMode"><span>Import mode</span>
                       <select id="metadataBatchSourceImportMode">
-                        <option value="overwrite" selected>Overwrite selected fields</option>
+                        <option value="overwrite">Overwrite selected fields</option>
                         <option value="weak">Replace weak / inferred fields</option>
-                        <option value="empty">Fill empty fields only</option>
+                        <option value="empty" selected>Fill empty fields only</option>
                       </select>
                     </label>
                     <div class="settings-actions inline-actions metadata-source-batch-actions">
@@ -1406,6 +1406,23 @@ body.colorscape-active #detailMagazineScanHost .gv-verify-evidence{background:rg
               <details id="metadataManagerConflicts" hidden>
                 <summary id="metadataManagerConflictCount"></summary>
                 <p id="metadataManagerConflictRows" class="sub" style="white-space: pre-wrap; overflow-wrap: anywhere;"></p>
+                <div id="metadataManagerConflictControls" class="metadata-conflict-controls" hidden>
+                  <label for="metadataManagerConflictMode">Conflict resolution
+                    <select id="metadataManagerConflictMode">
+                      <option value="keep" selected>Keep existing values</option>
+                      <option value="replace">Use incoming values for all eligible conflicts</option>
+                      <option value="review">Review conflicts individually</option>
+                    </select>
+                  </label>
+                  <p id="metadataManagerConflictSelectionStatus" class="sub" aria-live="polite"></p>
+                  <div id="metadataManagerConflictReviewRows" class="metadata-conflict-review-rows"></div>
+                  <div class="settings-actions inline-actions">
+                    <button type="button" class="ghost" id="metadataManagerConflictPrevious">Previous</button>
+                    <span id="metadataManagerConflictPage" class="sub"></span>
+                    <button type="button" class="ghost" id="metadataManagerConflictNext">Next</button>
+                  </div>
+                </div>
+                <button type="button" id="metadataManagerConflictRefresh" class="ghost" hidden>Refresh conflict preview</button>
               </details>
             </article>
 

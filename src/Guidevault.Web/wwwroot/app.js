@@ -17716,6 +17716,21 @@ function metadataManagerStagedSource(id, field, source) {
   else fields.delete(field);
   if (fields.size) manager.dirtySources.set(id, fields);
   else manager.dirtySources.delete(id);
+  if (manager.conflictPreview || manager.previewInProgress || manager.previewRevisions?.size) {
+    manager.previewGeneration = (manager.previewGeneration || 0) + 1;
+    manager.previewFailed = true;
+    manager.conflictPreview = null;
+    manager.previewRevisions?.clear();
+    if ($('metadataManagerConflictControls')) $('metadataManagerConflictControls').hidden = true;
+    if ($('metadataManagerConflictRefresh')) $('metadataManagerConflictRefresh').hidden = false;
+    if ($('metadataManagerConflicts')) {
+      $('metadataManagerConflicts').hidden = false;
+      $('metadataManagerConflicts').open = true;
+      $('metadataManagerConflictCount').textContent = 'Conflict preview needs refresh';
+      $('metadataManagerConflictRows').hidden = true;
+    }
+    metadataManagerSetStatus('Staged values changed. Refresh the conflict preview before saving.', '');
+  }
 }
 
 function metadataManagerFieldSourceHints(item, changes, stagedSources) {
@@ -17734,6 +17749,7 @@ function metadataManagerFieldSourceHints(item, changes, stagedSources) {
 }
 
 function metadataManagerMarkDirty(id, field, value) {
+  if (state.metadataManager.savingDirty || state.metadataManager.applyingLookup) return;
   if (!id || !field || METADATA_MANAGER_READONLY_COLUMNS.has(field)) return;
   const item = (state.items || []).find(i => metadataManagerItemId(i) === id);
   if (!item) return;
@@ -17896,13 +17912,16 @@ function metadataManagerConflictSummary(count, conflicts, label = 'Conflicts ret
   if (details) {
     details.hidden = !count;
     details.open = false;
+    $('metadataManagerConflictControls').hidden = true;
+    $('metadataManagerConflictRefresh').hidden = true;
+    $('metadataManagerConflictRows').hidden = false;
     $('metadataManagerConflictCount').textContent = `${label}: ${count} field(s)`;
     const display = value => Array.isArray(value) ? value.join(', ') : String(value ?? '(empty)');
     $('metadataManagerConflictRows').textContent = (conflicts || []).map(row =>
       `${(state.items || []).find(item => metadataManagerItemId(item) === row.id)?.title || row.id} • ${row.field}: ${display(row.currentValue)} [${row.currentSource}] → ${display(row.incomingValue)} [${row.incomingSource}]. ${row.reason}`
     ).join('\n') + (count > (conflicts || []).length ? '\nAdditional conflicts not shown.' : '');
   }
-  return count ? ` ${count} conflicting field(s) retained. See conflict details.` : '';
+  return count ? ` Protected ${count} existing or restricted field value(s). See conflict details.` : '';
 }
 
 function metadataManagerAcceptedRows(chunk, data) {
@@ -17915,18 +17934,101 @@ function metadataManagerAcceptedRows(chunk, data) {
   return chunk.map(row => ({ id: row.id, payload: accepted.get(row.id) }));
 }
 
-async function metadataManagerPreviewDirtyImports() {
-  const manager = state.metadataManager;
-  const index = metadataManagerBuildStateItemIndex();
-  const rows = Object.entries(manager.dirty || {}).flatMap(([id, changes]) => {
-    const item = index.get(id)?.item;
-    if (!item) return [];
-    const payload = normalizeClientMetadataPayload(filterLockedMetadataPayload(item,
-      { ...metadataManagerRowPayload(item, changes), allowExplicitClears: true }).payload, item.kind);
-    return [{ id, payload, fieldSources: metadataManagerFieldSourceHints(item, changes, manager.dirtySources?.get(id)) }];
-  });
+// The review works with tokens issued by the server, not client-side field names.
+// A token may cover several coupled fields, and a protected field never has one.
+function metadataManagerGroupConflicts(conflicts) {
+  const groups = new Map();
+  for (const row of conflicts || []) {
+    const key = row.approvalToken || JSON.stringify([row.id, row.field]);
+    if (!groups.has(key)) groups.set(key, { id: row.id, token: row.approvalToken || '', rows: [] });
+    groups.get(key).rows.push(row);
+  }
+  return [...groups.values()];
+}
+
+function metadataManagerSelectedApprovals(preview) {
+  const byId = new Map();
+  if (!preview || preview.mode === 'keep') return byId;
+  for (const group of preview.groups || []) {
+    if (!group.token || (preview.mode !== 'replace' && !preview.selected.has(group.token))) continue;
+    if (!byId.has(group.id)) byId.set(group.id, new Set());
+    byId.get(group.id).add(group.token);
+  }
+  return new Map([...byId].map(([id, tokens]) => [id, [...tokens]]));
+}
+
+function metadataManagerRenderConflictReview() {
+  const preview = state.metadataManager.conflictPreview;
+  const controls = $('metadataManagerConflictControls');
+  if (!preview || !controls) return;
+  controls.hidden = false;
+  $('metadataManagerConflictRefresh').hidden = false;
+  $('metadataManagerConflictRows').hidden = true;
+  const details = $('metadataManagerConflicts');
+  details.hidden = false;
+  $('metadataManagerConflictMode').value = preview.mode;
+  const eligible = preview.groups.filter(group => group.token);
+  const approved = eligible.filter(group => preview.mode === 'replace' || (preview.mode === 'review' && preview.selected.has(group.token)))
+    .reduce((sum, group) => sum + group.rows.length, 0);
+  const total = preview.groups.reduce((sum, group) => sum + group.rows.length, 0);
+  const protectedCount = preview.groups.filter(group => !group.token).reduce((sum, group) => sum + group.rows.length, 0);
+  $('metadataManagerConflictCount').textContent = `${total} conflicting field(s) — ${approved} selected for replacement`;
+  $('metadataManagerConflictSelectionStatus').textContent =
+    `${approved} will use incoming values; ${total - approved} will be retained${protectedCount ? ` (${protectedCount} protected by safeguards)` : ''}.`;
+  const host = $('metadataManagerConflictReviewRows');
+  host.replaceChildren();
+  const titles = new Map((state.items || []).map(item => [metadataManagerItemId(item), item.title || item.Title]));
+  const pageSize = 30;
+  const pages = Math.max(1, Math.ceil(preview.groups.length / pageSize));
+  preview.page = Math.min(Math.max(0, preview.page || 0), pages - 1);
+  const display = value => Array.isArray(value) ? value.join(', ') : String(value ?? '(empty)');
+  for (const group of preview.groups.slice(preview.page * pageSize, (preview.page + 1) * pageSize)) {
+    const card = document.createElement('div');
+    card.className = 'metadata-conflict-review-row';
+    const label = document.createElement('label');
+    const check = document.createElement('input');
+    check.type = 'checkbox';
+    check.checked = !!group.token && (preview.mode === 'replace' || (preview.mode === 'review' && preview.selected.has(group.token)));
+    check.disabled = !group.token || preview.mode !== 'review';
+    check.addEventListener('change', () => {
+      if (state.metadataManager.savingDirty) { check.checked = preview.selected.has(group.token); return; }
+      if (check.checked) preview.selected.add(group.token); else preview.selected.delete(group.token);
+      metadataManagerRenderConflictReview();
+    });
+    const heading = document.createElement('strong');
+    heading.textContent = titles.get(group.id) || group.id;
+    label.append(check, heading, document.createTextNode(group.token ? ' — Use incoming' : ' — Protected'));
+    card.append(label);
+    for (const row of group.rows) {
+      const field = document.createElement('div');
+      field.className = 'metadata-conflict-review-field';
+      const name = document.createElement('strong');
+      name.textContent = row.field;
+      const values = document.createElement('div');
+      values.className = 'metadata-conflict-review-values';
+      for (const [caption, value, source] of [['Existing', row.currentValue, row.currentSource], ['Incoming', row.incomingValue, row.incomingSource]]) {
+        const side = document.createElement('div');
+        const title = document.createElement('small');
+        title.textContent = `${caption} · ${source}`;
+        const text = document.createElement('div');
+        text.textContent = display(value);
+        side.append(title, text);
+        values.append(side);
+      }
+      const reason = document.createElement('small');
+      reason.textContent = row.reason;
+      field.append(name, values, reason);
+      card.append(field);
+    }
+    host.append(card);
+  }
+  $('metadataManagerConflictPage').textContent = `Page ${preview.page + 1} of ${pages}`;
+  $('metadataManagerConflictPrevious').disabled = preview.page === 0;
+  $('metadataManagerConflictNext').disabled = preview.page + 1 >= pages;
+}
+
+async function metadataManagerPreviewRows(rows) {
   const revisions = new Map();
-  let count = 0;
   const conflicts = [];
   for (let offset = 0; offset < rows.length; offset += 250) {
     const chunk = rows.slice(offset, offset + 250);
@@ -17936,15 +18038,60 @@ async function metadataManagerPreviewDirtyImports() {
     if (!res.ok) throw new Error(`Conflict preview failed (HTTP ${res.status}); reload and import again.`);
     const data = await res.json();
     if (!Array.isArray(data.rows) || data.rows.length !== chunk.length ||
-        chunk.some(row => !data.rows.some(r => r.id === row.id && typeof r.revision === 'string')))
-      throw new Error('Invalid conflict preview response.');
+        chunk.some(row => !data.rows.some(r => r.id === row.id && typeof r.revision === 'string')) ||
+        !Array.isArray(data.conflicts) || data.conflicts.length !== data.conflictCount)
+      throw new Error('Incomplete conflict preview response.');
     for (const row of data.rows) revisions.set(row.id, row.revision);
-    count += Number(data.conflictCount || 0);
-    conflicts.push(...(data.conflicts || []).slice(0, Math.max(0, 25 - conflicts.length)));
+    conflicts.push(...data.conflicts);
+    if (rows.length > 250) metadataManagerSetStatus(`Previewing metadata conflicts: ${Math.min(offset + 250, rows.length)} of ${rows.length} records...`);
+    await metadataManagerYieldToBrowser();
   }
-  manager.previewRevisions = revisions;
-  manager.previewFailed = false;
-  return metadataManagerConflictSummary(count, conflicts, 'Conflicts that will be retained');
+  return { revisions, conflicts };
+}
+
+function metadataManagerPreviewRow(entry, item) {
+  const payload = normalizeClientMetadataPayload(filterLockedMetadataPayload(item, entry.payload || {}).payload, item?.kind || item?.Kind || '');
+  const fieldSources = Object.fromEntries(Object.entries(entry.fieldSources || {}).filter(([key]) => Object.hasOwn(payload, key)));
+  return { id: entry.id, payload, fieldSources };
+}
+
+async function metadataManagerPreviewDirtyImports() {
+  const manager = state.metadataManager;
+  if (manager.previewInProgress || manager.savingDirty) throw new Error('Another metadata operation is in progress.');
+  manager.previewInProgress = true;
+  manager.previewFailed = true;
+  manager.conflictPreview = null;
+  manager.previewRevisions?.clear();
+  $('metadataManagerConflictControls').hidden = true;
+  $('metadataManagerConflictRefresh').hidden = true;
+  const generation = manager.previewGeneration || 0;
+  try {
+    const index = metadataManagerBuildStateItemIndex();
+    const rows = Object.entries(manager.dirty || {}).flatMap(([id, changes]) => {
+      const item = index.get(id)?.item;
+      if (!item) return [];
+      return [metadataManagerPreviewRow({ id, payload: { ...metadataManagerRowPayload(item, changes), allowExplicitClears: true },
+        fieldSources: metadataManagerFieldSourceHints(item, changes, manager.dirtySources?.get(id)) }, item)];
+    });
+    const { revisions, conflicts } = await metadataManagerPreviewRows(rows);
+    if ((manager.previewGeneration || 0) !== generation) throw new Error('Staged values changed during preview. Refresh the preview.');
+    manager.previewRevisions = revisions;
+    manager.previewFailed = false;
+    if (!conflicts.length) return metadataManagerConflictSummary(0, []);
+    manager.conflictPreview = { groups: metadataManagerGroupConflicts(conflicts), mode: 'keep', selected: new Set(), page: 0 };
+    metadataManagerRenderConflictReview();
+    $('metadataManagerConflicts').open = true;
+    return ` Found ${conflicts.length} conflicting field(s). Choose how to resolve them before saving.`;
+  } finally {
+    manager.previewInProgress = false;
+    if (manager.previewFailed) {
+      $('metadataManagerConflicts').hidden = false;
+      $('metadataManagerConflictCount').textContent = 'Conflict preview needs refresh';
+      $('metadataManagerConflictRows').hidden = true;
+      $('metadataManagerConflictRefresh').hidden = false;
+      $('metadataManagerConflicts').open = true;
+    }
+  }
 }
 
 async function metadataManagerPersistBulk(entries) {
@@ -17967,7 +18114,7 @@ async function metadataManagerPersistBulk(entries) {
     skippedLockedFields += lockFiltered.skipped?.length || 0;
     if (!hasChanges) return;
     const fieldSources = Object.fromEntries(Object.entries(entry.fieldSources || {}).filter(([key]) => Object.hasOwn(safePayload, key)));
-    rows.push({ id, payload: safePayload, fieldSources, revision: entry.revision });
+    rows.push({ id, payload: safePayload, fieldSources, revision: entry.revision, conflictApprovals: entry.conflictApprovals });
   });
 
   const reviewText = reviewCount ? metadataCanonicalReviewText(reviewExamples, reviewCount) : '';
@@ -17980,6 +18127,7 @@ async function metadataManagerPersistBulk(entries) {
   const missingIds = [];
   const savedRows = [];
   let conflictCount = 0;
+  let approvedConflictCount = 0;
   const conflicts = [];
 
   try {
@@ -17995,7 +18143,7 @@ async function metadataManagerPersistBulk(entries) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         updateCache: false,
-        updates: chunk.map(row => ({ id: row.id, payload: row.payload, fieldSources: row.fieldSources, revision: row.revision }))
+        updates: chunk.map(row => ({ id: row.id, payload: row.payload, fieldSources: row.fieldSources, revision: row.revision, conflictApprovals: row.conflictApprovals }))
       })
     });
 
@@ -18014,6 +18162,7 @@ async function metadataManagerPersistBulk(entries) {
     }
     const approved = metadataManagerAcceptedRows(chunk, data);
     conflictCount += Number(data.conflictCount || 0);
+    approvedConflictCount += Number(data.approvedConflictCount || 0);
     conflicts.push(...(data.conflicts || []).slice(0, Math.max(0, 25 - conflicts.length)));
     saved += data.saved;
     cacheUpdated += Number(data?.cacheUpdated || 0) || 0;
@@ -18066,14 +18215,15 @@ async function metadataManagerPersistBulk(entries) {
     missingCount,
     missingIds,
     cacheRefreshFailed,
-    reviewText: reviewText + metadataManagerConflictSummary(conflictCount, conflicts),
-    conflictCount
+    reviewText: reviewText + (approvedConflictCount ? ` Replaced ${approvedConflictCount} approved conflicting field(s).` : '') + metadataManagerConflictSummary(conflictCount, conflicts),
+    conflictCount, approvedConflictCount
   };
 }
 
 async function metadataManagerSaveDirtyRows() {
+  if (state.metadataManager.savingDirty || state.metadataManager.previewInProgress || state.metadataManager.applyingLookup) return;
   if (state.metadataManager.previewFailed) {
-    metadataManagerSetStatus('Import preview did not complete. Reload and import again before saving.', 'error');
+    metadataManagerSetStatus('Refresh the conflict preview before saving.', 'error');
     return;
   }
   const dirty = { ...(state.metadataManager.dirty || {}) };
@@ -18085,30 +18235,43 @@ async function metadataManagerSaveDirtyRows() {
 
   metadataManagerSetStatus(`Saving ${ids.length} edited row(s) in bulk batches...`);
   const entries = [];
+  const approvals = metadataManagerSelectedApprovals(state.metadataManager.conflictPreview);
   const stateIndex = metadataManagerBuildStateItemIndex();
   for (const id of ids) {
     const item = stateIndex.get(id)?.item;
     if (!item) continue;
     entries.push({ id, item, payload: { ...metadataManagerRowPayload(item, dirty[id]), allowExplicitClears: true },
       fieldSources: metadataManagerFieldSourceHints(item, dirty[id], state.metadataManager.dirtySources?.get(id)),
-      revision: state.metadataManager.previewRevisions?.get(id) });
+      revision: state.metadataManager.previewRevisions?.get(id), conflictApprovals: approvals.get(id) });
   }
 
+  state.metadataManager.savingDirty = true;
   try {
     const result = await metadataManagerPersistBulk(entries);
     state.metadataManager.dirty = {};
     state.metadataManager.dirtySources?.clear();
     state.metadataManager.previewRevisions?.clear();
+    state.metadataManager.conflictPreview = null;
     state.metadataManager.previewFailed = false;
     if (ids.length > METADATA_MANAGER_DEFAULT_RENDER_LIMIT) metadataManagerResetRenderLimit();
     const skippedText = result.skippedLockedFields ? ` ${result.skippedLockedFields} locked field value(s) were skipped.` : '';
     const missingText = result.missingIds?.length ? ` ${result.missingIds.length} row(s) were saved but not currently loaded in the cache.` : '';
     const cacheText = result.cacheRefreshFailed ? ` Saved metadata, but cache refresh failed: ${result.cacheRefreshFailed}` : '';
-    metadataManagerSetStatus(`Saved ${result.saved} edited row(s) in bulk batches.${skippedText}${missingText}${cacheText}${result.reviewText || ''}`, result.cacheRefreshFailed ? 'error' : 'success');
+    metadataManagerSetStatus(`Processed ${result.saved} record(s).${skippedText}${missingText}${cacheText}${result.reviewText || ''}`, result.cacheRefreshFailed ? 'error' : 'success');
   } catch (err) {
+    if (state.metadataManager.conflictPreview || state.metadataManager.previewRevisions?.size) {
+      state.metadataManager.previewFailed = true;
+      state.metadataManager.conflictPreview = null;
+      $('metadataManagerConflictControls').hidden = true;
+      $('metadataManagerConflictRefresh').hidden = false;
+      $('metadataManagerConflicts').hidden = false;
+      $('metadataManagerConflictCount').textContent = 'Conflict preview needs refresh';
+      $('metadataManagerConflicts').open = true;
+    }
     metadataManagerSetStatus(`Bulk save failed: ${err?.message || err}`, 'error');
     throw err;
   } finally {
+    state.metadataManager.savingDirty = false;
     renderMetadataManager();
   }
 }
@@ -18238,7 +18401,7 @@ function metadataBatchSelectedFieldMap() {
 }
 
 function metadataBatchMode() {
-  return $('metadataBatchSourceImportMode')?.value || 'overwrite';
+  return $('metadataBatchSourceImportMode')?.value || 'empty';
 }
 
 function metadataBatchIsWeakValue(value, key = '') {
@@ -18284,7 +18447,7 @@ function metadataBatchShouldApplyField(item, source, field, incomingValue, mode)
   if (metadataBatchIsWeakValue(incomingValue, field)) return false;
   if (mode === 'overwrite') return true;
   const current = metadataBatchCurrentFieldValue(item, source, field);
-  if (mode === 'empty') return metadataBatchIsWeakValue(current, field);
+  if (mode === 'empty') return Array.isArray(current) ? !current.some(value => String(value ?? '').trim()) : !String(current ?? '').trim();
   return metadataBatchIsWeakValue(current, field);
 }
 
@@ -18860,6 +19023,11 @@ async function metadataManagerRunBatchSourceLookup() {
 }
 
 async function metadataManagerApplyBatchSourceResults() {
+  if (state.metadataManager.applyingLookup) return;
+  if (Object.keys(state.metadataManager.dirty || {}).length || state.metadataManager.previewInProgress || state.metadataManager.savingDirty) {
+    metadataManagerSetStatus('Save or resolve staged metadata edits before applying lookup results.', 'error');
+    return;
+  }
   if (state.metadataSourceBatch?.running) { metadataManagerSetStatus('Wait for the active batch lookup to finish before applying results.', 'error'); return; }
   const results = state.metadataSourceBatch?.results || [];
   if (!results.length) { metadataManagerSetStatus('Run a batch lookup first.', 'error'); return; }
@@ -18883,7 +19051,23 @@ async function metadataManagerApplyBatchSourceResults() {
     entries.push({ row, item, built, id: row.id, payload: built.payload, fieldSources: built.fieldSources });
   }
 
+  state.metadataManager.applyingLookup = true;
   try {
+    // The existing explicit lookup mode already defines which values may replace
+    // existing metadata. Obtain the exact eligible approvals from a fresh preview.
+    const preview = await metadataManagerPreviewRows(entries.map(entry => metadataManagerPreviewRow(entry, entry.item)));
+    const groups = metadataManagerGroupConflicts(preview.conflicts);
+    const eligible = groups.filter(group => group.token).reduce((sum, group) => sum + group.rows.length, 0);
+    const approve = mode !== 'empty' && eligible > 0;
+    if (approve && !window.confirm(`Replace ${eligible} existing unlocked metadata field(s) using the checked lookup results? Locked and restricted fields remain protected.`)) {
+      metadataManagerSetStatus('Lookup changes cancelled; no values saved.', '');
+      return;
+    }
+    const approvals = metadataManagerSelectedApprovals({ groups, mode: approve ? 'replace' : 'keep', selected: new Set() });
+    for (const entry of entries) {
+      entry.revision = preview.revisions.get(entry.id);
+      entry.conflictApprovals = approvals.get(entry.id);
+    }
     const result = await metadataManagerPersistBulk(entries);
     entries.forEach(entry => {
       const updatedItem = (state.items || []).find(i => metadataManagerItemId(i) === entry.id) || { ...entry.item, ...entry.built.payload };
@@ -18901,6 +19085,8 @@ async function metadataManagerApplyBatchSourceResults() {
       entry.row.checked = true;
     });
     metadataManagerSetStatus(`Batch metadata apply failed: ${err?.message || err}`, 'error');
+  } finally {
+    state.metadataManager.applyingLookup = false;
   }
 
   renderMetadataManager();
@@ -19200,7 +19386,7 @@ function metadataManagerChooseImport(format) {
 }
 
 async function metadataManagerImportFile(file, format = 'json') {
-  if (!file) return;
+  if (!file || state.metadataManager.savingDirty || state.metadataManager.previewInProgress || state.metadataManager.applyingLookup) return;
   const input = $('metadataManagerImportFile');
   if (input?.disabled) return;
   if (input) input.disabled = true;
@@ -29331,6 +29517,27 @@ if ($('metadataManagerClearSelection')) $('metadataManagerClearSelection').addEv
 if ($('metadataManagerApplyBatch')) $('metadataManagerApplyBatch').addEventListener('click', async () => { try { await metadataManagerApplyBatch(); } catch (err) { console.error(err); metadataManagerSetStatus(`Batch apply failed: ${err?.message || err}`, 'error'); } });
 if ($('metadataManagerCleanManualTitles')) $('metadataManagerCleanManualTitles').addEventListener('click', metadataManagerStageManualTitleCleanup);
 if ($('metadataManagerNormalizeSelected')) $('metadataManagerNormalizeSelected').addEventListener('click', async () => { try { await metadataManagerNormalizeSelected(); } catch (err) { console.error(err); metadataManagerSetStatus(`Normalize failed: ${err?.message || err}`, 'error'); } });
+if ($('metadataManagerConflictMode')) $('metadataManagerConflictMode').addEventListener('change', e => {
+  const preview = state.metadataManager.conflictPreview;
+  if (!preview || state.metadataManager.savingDirty) return;
+  preview.mode = e.currentTarget.value;
+  metadataManagerRenderConflictReview();
+});
+for (const [id, direction] of [['metadataManagerConflictPrevious', -1], ['metadataManagerConflictNext', 1]]) {
+  if ($(id)) $(id).addEventListener('click', () => {
+    const preview = state.metadataManager.conflictPreview;
+    if (!preview) return;
+    preview.page += direction;
+    metadataManagerRenderConflictReview();
+  });
+}
+if ($('metadataManagerConflictRefresh')) $('metadataManagerConflictRefresh').addEventListener('click', async () => {
+  if (state.metadataManager.previewInProgress || state.metadataManager.savingDirty) return;
+  try {
+    const message = await metadataManagerPreviewDirtyImports();
+    metadataManagerSetStatus(`Preview refreshed.${message} Save Edited Rows when ready.`, 'success');
+  } catch (err) { metadataManagerSetStatus(err.message, 'error'); }
+});
 if ($('metadataManagerSaveDirty')) $('metadataManagerSaveDirty').addEventListener('click', async () => { try { await metadataManagerSaveDirtyRows(); } catch (err) { console.error(err); metadataManagerSetStatus(`Save failed: ${err?.message || err}`, 'error'); } });
 if ($('metadataManagerExportCsv')) $('metadataManagerExportCsv').addEventListener('click', metadataManagerExportCsv);
 if ($('metadataManagerImportJson')) $('metadataManagerImportJson').addEventListener('click', () => metadataManagerChooseImport('json'));
