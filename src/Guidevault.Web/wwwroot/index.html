@@ -2379,6 +2379,35 @@ body.colorscape-active #detailMagazineScanHost .gv-verify-evidence{background:rg
 
             <hr class="system-info-divider" />
 
+            <section id="usageTelemetryPanel">
+              <h2>Optional Usage Statistics</h2>
+              <div class="usage-telemetry-card">
+                <strong id="usageTelemetryStatus" role="status" aria-live="polite">Loading reporting settings...</strong>
+                <p>Help improve GuideVault by reporting installation statistics. Reporting is off by default and is independent of update checking.</p>
+                <details>
+                  <summary>What is sent?</summary>
+                  <ul>
+                    <li>A randomly generated installation identifier (stored as a keyed hash by the collector).</li>
+                    <li>GuideVault version: <span id="usageTelemetryVersion">&#x2014;</span>; deployment type: <span id="usageTelemetryDeployment">&#x2014;</span>.</li>
+                    <li>Reports are sent at most once per UTC day after a successful report.</li>
+                  </ul>
+                  <p>No account details, filenames, library contents, hostnames, or IP addresses are stored in the telemetry database. Cloudflare processes ordinary connection metadata. Inactive installation records expire after 90 days.</p>
+                  <p>Collector: <span id="usageTelemetryCollector">&#x2014;</span></p>
+                </details>
+                <div class="system-more-info-grid">
+                  <span>Last successful report:</span><strong id="usageTelemetryLastSuccess">&#x2014;</strong>
+                  <span>Last attempt:</span><strong id="usageTelemetryLastAttempt">&#x2014;</strong>
+                </div>
+                <div class="system-diagnostic-actions">
+                  <button id="usageTelemetryToggle" class="ghost" type="button" disabled>Enable reporting</button>
+                  <button id="usageTelemetryForget" class="ghost hidden" type="button" disabled>Disable and delete reported data</button>
+                  <button id="usageTelemetryRefresh" class="ghost" type="button">Refresh status</button>
+                </div>
+                <span id="usageTelemetryMessage" role="status" aria-live="polite"></span>
+              </div>
+            </section>
+            <hr class="system-info-divider" />
+
             <h2>Performance</h2>
             <div class="system-more-info-grid system-performance-grid">
               <span>Working Set:</span><strong id="systemWorkingSet">&#x2014;</strong>

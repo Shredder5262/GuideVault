@@ -163,6 +163,77 @@ foreach (var account in new[] { noRead, noLogin })
 Require(!GuidevaultAuthorization.IsAllowed(reader, Request("GET", "/api/items/goldeneye-manual/metadata/provenance"), out _)
     && GuidevaultAuthorization.IsAllowed(administrator, Request("GET", "/api/items/goldeneye-manual/metadata/provenance"), out _),
     "Metadata provenance history is not administrator-only");
+foreach (var (method, route) in new[] { ("GET", "/api/system/usage-telemetry"), ("PUT", "/api/system/usage-telemetry"), ("POST", "/api/system/usage-telemetry/forget") })
+    Require(!GuidevaultAuthorization.IsAllowed(reader, Request(method, route), out _)
+        && GuidevaultAuthorization.IsAllowed(administrator, Request(method, route), out _)
+        && !GuidevaultLaunchBoxIngressPolicy.AllowsAnonymous(Request(method, route), false), "Telemetry route must require administrator access");
+var telemetryRoot = Path.Combine(Path.GetTempPath(), "guidevault-telemetry-" + Guid.NewGuid().ToString("N"));
+var telemetryPath = Path.Combine(telemetryRoot, "telemetry", "consent.json");
+try
+{
+    var clock = new DiagnosticTestClock();
+    using var handler = new UsageTelemetryTestHandler();
+    using var http = new HttpClient(handler);
+    var service = new GuidevaultUsageTelemetry(telemetryPath, "1.5.0", "docker", http, clock);
+    await service.ReportIfDueAsync();
+    Require(handler.Calls.Count == 0 && !File.Exists(telemetryPath) && !(await service.GetAsync()).Enabled,
+        "Telemetry must not create an identifier or contact collector before consent");
+    await service.SetEnabledAsync(true);
+    Require(handler.Calls.Count == 0, "Consent save should not block on collector");
+    await service.ReportIfDueAsync();
+    await service.ReportIfDueAsync();
+    Require(handler.Calls.Count == 1, "Daily reporting was not deduplicated");
+    using var report = JsonDocument.Parse(handler.Calls[0].Body);
+    var id = report.RootElement.GetProperty("installationId").GetString();
+    Require(report.RootElement.EnumerateObject().Count() == 4 && report.RootElement.GetProperty("schemaVersion").GetInt32() == 1
+        && report.RootElement.GetProperty("appVersion").GetString() == "1.5.0"
+        && report.RootElement.GetProperty("deployment").GetString() == "docker"
+        && Guid.TryParse(id, out _) && handler.Calls[0].Route == "/v1/heartbeat",
+        "Telemetry payload must contain only the four agreed fields");
+    Require(!JsonSerializer.Serialize(await service.GetAsync()).Contains(id!), "Admin snapshot leaked the installation token");
+    service = new GuidevaultUsageTelemetry(telemetryPath, "1.5.0", "docker", http, clock);
+    await service.ReportIfDueAsync();
+    Require(handler.Calls.Count == 1 && (await service.GetAsync()).Enabled, "Consent or daily limit did not survive restart");
+    clock.Advance(TimeSpan.FromDays(1));
+    handler.Fail = true;
+    await service.ReportIfDueAsync();
+    await service.ReportIfDueAsync();
+    Require(handler.Calls.Count == 2, "Failed report created a retry storm");
+    service = new GuidevaultUsageTelemetry(telemetryPath, "1.5.0", "docker", http, clock);
+    await service.ReportIfDueAsync();
+    Require(handler.Calls.Count == 2, "Failed report cooldown did not survive restart");
+    await service.SetEnabledAsync(false);
+    clock.Advance(TimeSpan.FromDays(1));
+    await service.ReportIfDueAsync();
+    Require(handler.Calls.Count == 2, "Disabled reporting contacted collector");
+    Require(!await service.ForgetAsync(), "Collector failure was mistaken for deletion");
+    var pending = await service.GetAsync();
+    Require(!pending.Enabled && pending.DeletePending && pending.HasInstallation, "Failed deletion must retain token and opt-out");
+    service = new GuidevaultUsageTelemetry(telemetryPath, "1.5.0", "docker", http, clock);
+    var refused = false;
+    try { await service.SetEnabledAsync(true); } catch (InvalidOperationException) { refused = true; }
+    Require(refused, "Pending deletion was allowed to resume reporting");
+    handler.Fail = false;
+    Require(await service.ForgetAsync(), "Confirmed deletion failed");
+    using var deletion = JsonDocument.Parse(handler.Calls.Last().Body);
+    Require(deletion.RootElement.EnumerateObject().Count() == 2 && deletion.RootElement.GetProperty("installationId").GetString() == id
+        && handler.Calls.Last().Route == "/v1/forget", "Deletion lost original identifier or sent additional data");
+    Require(!(await service.GetAsync()).HasInstallation && !(await service.GetAsync()).Enabled, "Successful deletion retained consent or token");
+    var countAfterDeletion = handler.Calls.Count;
+    await service.ReportIfDueAsync();
+    Require(handler.Calls.Count == countAfterDeletion, "Deleted installation reported again");
+    await service.SetEnabledAsync(true);
+    await service.ReportIfDueAsync();
+    using var newReport = JsonDocument.Parse(handler.Calls.Last().Body);
+    Require(newReport.RootElement.GetProperty("installationId").GetString() != id, "New consent after deletion reused old identifier");
+    // An unreadable config fails closed and must not be overwritten.
+    File.WriteAllText(telemetryPath, "not json");
+    var broken = new GuidevaultUsageTelemetry(telemetryPath, "1.5.0", "docker", http, clock);
+    var beforeBroken = handler.Calls.Count;
+    await broken.ReportIfDueAsync();
+    Require((await broken.GetAsync()).ConfigurationError && handler.Calls.Count == beforeBroken, "Corrupt consent did not fail closed");
+}
+finally { if (Directory.Exists(telemetryRoot)) Directory.Delete(telemetryRoot, true); }
 var goldeneyeManual = Manual("goldeneye-manual", "GoldenEye 007") with { LibraryName = "Game Manuals", Rating = "T" };
 var goldeneyeGuide = Manual("goldeneye-guide", "GoldenEye Strategy Guide") with { LibraryName = "Strategy Guides", Rating = "T", Kind = "Strategy Guide" };
 var hiddenManual = Manual("hidden", "Restricted manual") with { LibraryName = "Restricted", Rating = "T" };
@@ -718,5 +789,20 @@ sealed class StableUpdateTestHandler : HttpMessageHandler
             body = "Release summary\ncontinued on the next line.\n\n## Changes\n- First item\n  continues here.\n- Second item."
         } }));
         return Task.FromResult(response);
+    }
+}
+
+
+sealed class UsageTelemetryTestHandler : HttpMessageHandler
+{
+    public bool Fail { get; set; }
+    public List<(string Route, string Body)> Calls { get; } = new();
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        if (request.RequestUri!.GetLeftPart(UriPartial.Authority) != GuidevaultUsageTelemetry.CollectorOrigin
+            || request.Method != HttpMethod.Post || request.Headers.Authorization is not null || request.Headers.Contains("Cookie"))
+            throw new Exception("Unexpected telemetry destination, authentication, or method");
+        Calls.Add((request.RequestUri.AbsolutePath, await request.Content!.ReadAsStringAsync(cancellationToken)));
+        return new HttpResponseMessage(Fail ? System.Net.HttpStatusCode.ServiceUnavailable : System.Net.HttpStatusCode.NoContent);
     }
 }

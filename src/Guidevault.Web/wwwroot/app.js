@@ -1920,7 +1920,7 @@ function currentUserHasPermission(permission) {
 function applyAuthenticatedUserAccess() {
   const isAdmin = currentUserIsAdmin();
   document.body.classList.toggle('guidevault-non-admin', !isAdmin);
-  if (!isAdmin) stopStableUpdatePolling();
+  if (!isAdmin) { stopStableUpdatePolling(); resetUsageTelemetryUI(); }
   ['file-management', 'server', 'info'].forEach(group => {
     document.querySelectorAll(`[data-settings-group="${group}"], [data-settings-parent="${group}"]`).forEach(element => { element.hidden = !isAdmin; });
   });
@@ -1937,6 +1937,7 @@ function guidevaultUserStorageKey(baseKey) {
 }
 function resetAuthenticatedUserRuntimeState() {
   stopStableUpdatePolling();
+  resetUsageTelemetryUI();
   accountAvatarRevision++;
   state.items = [];
   state.filtered = [];
@@ -3962,6 +3963,130 @@ function stopStableUpdatePolling() {
   state.updatePreferenceMemory = null;
   state.updateNotifiedVersion = null;
   renderUpdateNotification();
+}
+
+let usageTelemetrySnapshot = null;
+let usageTelemetryBusy = false;
+let usageTelemetryGeneration = 0;
+
+function resetUsageTelemetryUI() {
+  usageTelemetryGeneration++;
+  usageTelemetryBusy = false;
+  usageTelemetrySnapshot = null;
+  renderUsageTelemetry();
+}
+
+function renderUsageTelemetry(message = '') {
+  const snapshot = usageTelemetrySnapshot;
+  const admin = currentUserIsAdmin();
+  const usable = admin && snapshot && !snapshot.configurationError;
+  const status = !snapshot ? 'Reporting status unavailable.' : snapshot.configurationError
+    ? 'Telemetry settings could not be read. Reporting is disabled.'
+    : snapshot.deletePending ? 'Reporting disabled. Remote deletion is pending.'
+    : snapshot.enabled ? 'Usage reporting enabled' : 'Usage reporting disabled';
+  const setText = (id, value) => { const el = $(id); if (el) el.textContent = value; };
+  $('usageTelemetryPanel')?.classList.toggle('hidden', !admin);
+  setText('usageTelemetryStatus', status);
+  setText('usageTelemetryCollector', snapshot?.collector || '—');
+  setText('usageTelemetryVersion', snapshot?.version || '—');
+  setText('usageTelemetryDeployment', snapshot?.deployment || '—');
+  const time = value => value ? new Date(value).toLocaleString() : '—';
+  setText('usageTelemetryLastSuccess', time(snapshot?.lastSuccessUtc));
+  setText('usageTelemetryLastAttempt', time(snapshot?.lastAttemptUtc));
+  setText('usageTelemetryMessage', message);
+  const toggle = $('usageTelemetryToggle');
+  if (toggle) {
+    toggle.textContent = snapshot?.enabled ? 'Disable reporting' : 'Enable reporting';
+    toggle.disabled = !usable || usageTelemetryBusy || !!snapshot?.deletePending;
+  }
+  const forget = $('usageTelemetryForget');
+  if (forget) {
+    forget.classList.toggle('hidden', !usable || !snapshot?.hasInstallation);
+    forget.textContent = snapshot?.deletePending ? 'Retry remote deletion' : 'Disable and delete reported data';
+    forget.disabled = !usable || usageTelemetryBusy;
+  }
+  const refresh = $('usageTelemetryRefresh');
+  if (refresh) refresh.disabled = !admin || usageTelemetryBusy;
+}
+
+async function fetchUsageTelemetry() {
+  const res = await fetch('/api/system/usage-telemetry', { cache: 'no-store' });
+  if (!res.ok) throw new Error('Unable to retrieve usage reporting status.');
+  return res.json();
+}
+
+async function loadUsageTelemetry() {
+  if (!currentUserIsAdmin() || usageTelemetryBusy) return;
+  const generation = usageTelemetryGeneration;
+  usageTelemetryBusy = true;
+  renderUsageTelemetry();
+  try {
+    const result = await fetchUsageTelemetry();
+    if (generation === usageTelemetryGeneration && currentUserIsAdmin()) usageTelemetrySnapshot = result;
+  } catch {
+    if (generation === usageTelemetryGeneration) usageTelemetrySnapshot = null;
+  } finally {
+    if (generation === usageTelemetryGeneration) {
+      usageTelemetryBusy = false;
+      renderUsageTelemetry(usageTelemetrySnapshot ? '' : 'Could not load reporting settings. Refresh to retry.');
+    }
+  }
+}
+
+async function changeUsageTelemetry(action) {
+  if (!currentUserIsAdmin() || usageTelemetryBusy || !usageTelemetrySnapshot || usageTelemetrySnapshot.configurationError) return;
+  const snapshot = usageTelemetrySnapshot;
+  const generation = usageTelemetryGeneration;
+  if (action === 'enable' && snapshot.deletePending) return;
+  if (action === 'forget' && !snapshot.hasInstallation) return;
+  if (!['enable', 'disable', 'forget'].includes(action)) return;
+  usageTelemetryBusy = true;
+  renderUsageTelemetry();
+  let message = '';
+  try {
+    if (action !== 'disable') {
+      const confirmed = await showAppConfirm(action === 'forget' ? {
+        title: 'Disable reporting and delete reported data?',
+        message: 'GuideVault will stop usage reporting and request deletion of this installation record. No library data is removed.',
+        okText: 'Delete reported data', cancelText: 'Cancel', danger: true
+      } : {
+        title: 'Enable optional usage reporting?',
+        message: 'GuideVault will send its random installation identifier, version and deployment type to the GuideVault collector. You can disable reporting and request deletion at any time.',
+        okText: 'Enable reporting', cancelText: 'Cancel'
+      });
+      if (!confirmed || generation !== usageTelemetryGeneration || !currentUserIsAdmin()) return;
+    }
+    const forget = action === 'forget';
+    const res = await fetch('/api/system/usage-telemetry' + (forget ? '/forget' : ''), {
+      method: forget ? 'POST' : 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      ...(forget ? {} : { body: JSON.stringify({enabled: action === 'enable'}) })
+    });
+    if (!res.ok) {
+      const error = await res.json().catch(() => ({}));
+      message = error.error || 'Unable to update reporting settings.';
+      // The server may have disabled reporting even when remote deletion failed.
+      const refreshed = await fetchUsageTelemetry().catch(() => null);
+      if (generation === usageTelemetryGeneration && currentUserIsAdmin()) usageTelemetrySnapshot = refreshed;
+    } else {
+      const result = await res.json();
+      if (generation === usageTelemetryGeneration && currentUserIsAdmin()) {
+        usageTelemetrySnapshot = result;
+        message = forget ? 'Reported installation data deleted.' : action === 'enable'
+          ? 'Reporting enabled. The first report will be sent in the background.'
+          : 'Reporting disabled. Existing reported data can be deleted separately.';
+      }
+    }
+  } catch {
+    message = 'Unable to confirm the change. Refresh the reporting status.';
+    const refreshed = await fetchUsageTelemetry().catch(() => null);
+    if (generation === usageTelemetryGeneration && currentUserIsAdmin()) usageTelemetrySnapshot = refreshed;
+  } finally {
+    if (generation === usageTelemetryGeneration) {
+      usageTelemetryBusy = false;
+      renderUsageTelemetry(message);
+    }
+  }
 }
 
 async function loadSystemInfo(force = false) {
@@ -27063,7 +27188,7 @@ function activateSettingsTab(tab = 'account') {
   if (active === 'users') openUsersSettingsPanel();
   if (active === 'tasks') loadTaskSettings(false);
   if (active === 'statistics') renderStatistics();
-  if (active === 'info') { trimSystemUpdateHistory(); loadSystemInfo(false); loadSystemPerformance(); checkStableUpdates(false); }
+  if (active === 'info') { trimSystemUpdateHistory(); loadSystemInfo(false); loadSystemPerformance(); checkStableUpdates(false); loadUsageTelemetry(); }
   if (active === 'events') { loadServerSettings(false); loadSystemEvents(false); }
   if (active === 'reading-profiles') renderReadingProfileSettings();
   if (active === 'dossiers') { renderDossierSettings(); loadGameDossiers(false); }
@@ -27550,6 +27675,9 @@ if ($('detailClearEntryProfile')) $('detailClearEntryProfile').addEventListener(
 if ($('detailReadingProfileManagePresets')) $('detailReadingProfileManagePresets').addEventListener('click', e => { e.preventDefault(); showSettingsScreen('reading-profiles'); });
 if ($('taskMonitorBtn') && $('taskMonitorBtn').dataset.guidevaultTopbarBound !== '1') $('taskMonitorBtn').addEventListener('click', e => { e.preventDefault(); setTaskPanelVisible(!state.taskPanelVisible); pollTasks(false); });
 if ($('updateNotifyBtn')) $('updateNotifyBtn').addEventListener('click', e => { e.preventDefault(); showSettingsScreen('info'); setSystemInfoStatus('A stable container image update is available. Pull the new image from your Docker host when ready.', 'success'); });
+$('usageTelemetryToggle')?.addEventListener('click', () => changeUsageTelemetry(usageTelemetrySnapshot?.enabled ? 'disable' : 'enable'));
+$('usageTelemetryForget')?.addEventListener('click', () => changeUsageTelemetry('forget'));
+$('usageTelemetryRefresh')?.addEventListener('click', () => loadUsageTelemetry());
 $('systemUpdateSnooze')?.addEventListener('click', () => setStableUpdatePreference('snooze'));
 $('systemUpdateDismiss')?.addEventListener('click', () => setStableUpdatePreference('dismiss'));
 $('systemUpdateRestore')?.addEventListener('click', () => setStableUpdatePreference('restore'));

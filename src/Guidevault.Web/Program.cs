@@ -119,6 +119,9 @@ var taskMonitor = new TaskMonitor();
 var fileConversionJobs = new FileConversionJobStore();
 var cache = new LibraryCache(loadedSettings.Libraries, metadataStore, fileIdentityStore, indexCachePath, taskMonitor);
 var updateChecker = new StableUpdateChecker(options.Updates, GuidevaultVersion);
+var usageTelemetry = new GuidevaultUsageTelemetry(Path.Combine(dataRoot, "telemetry", "consent.json"),
+    GuidevaultVersion, string.Equals(Environment.GetEnvironmentVariable("DOTNET_RUNNING_IN_CONTAINER"), "true", StringComparison.OrdinalIgnoreCase)
+        ? "docker" : "native");
 var categoryCoverPrewarmGate = new SemaphoreSlim(1, 1);
 var scheduledTaskRunner = new GuidevaultScheduledTaskRunner(
     taskSettingsStore,
@@ -710,6 +713,32 @@ app.MapPost("/api/system/performance/trim", () =>
 });
 
 app.MapGet("/api/system/update-check", async (bool force = false) => Results.Ok(await updateChecker.CheckAsync(force)));
+
+// Administrator-only via the existing /api/system authorization policy.
+app.MapGet("/api/system/usage-telemetry", async (HttpContext context) =>
+{
+    context.Response.Headers.CacheControl = "no-store";
+    return Results.Ok(await usageTelemetry.GetAsync());
+});
+app.MapPut("/api/system/usage-telemetry", async (GuidevaultTelemetryConsent consent) =>
+{
+    if (consent.Enabled is null) return Results.BadRequest(new { error = "Explicit consent is required." });
+    try { return Results.Ok(await usageTelemetry.SetEnabledAsync(consent.Enabled.Value)); }
+    catch (Exception) { return Results.Json(new { error = "Unable to save telemetry settings. Check configuration or pending deletion." }, statusCode: 409); }
+});
+app.MapPost("/api/system/usage-telemetry/forget", async () =>
+{
+    try
+    {
+        var deleted = await usageTelemetry.ForgetAsync(app.Lifetime.ApplicationStopping);
+        return deleted ? Results.Ok(await usageTelemetry.GetAsync())
+            : Results.Json(new { error = "Reporting is disabled. Remote deletion was not confirmed. Retry deletion." }, statusCode: 503);
+    }
+    catch (Exception)
+    {
+        return Results.Json(new { error = "Unable to complete deletion. Check reporting status and retry." }, statusCode: 503);
+    }
+});
 
 app.MapGet("/api/server/settings", () => Results.Ok(serverSettingsStore.GetClientSnapshot()));
 
@@ -4758,6 +4787,7 @@ app.MapFallbackToFile("index.html", new StaticFileOptions
 
 app.Lifetime.ApplicationStarted.Register(() => scheduledTaskRunner.Start());
 app.Lifetime.ApplicationStarted.Register(() => { _ = Task.Run(() => updateChecker.RunAsync(app.Lifetime.ApplicationStopping)); });
+app.Lifetime.ApplicationStarted.Register(() => { _ = Task.Run(() => usageTelemetry.RunAsync(app.Lifetime.ApplicationStopping)); });
 app.Lifetime.ApplicationStopping.Register(scheduledTaskRunner.Dispose);
 app.Run();
 

@@ -23582,3 +23582,13 @@ body.colorscape-active.detail-page-mode #detailMagazineScanHost input[type=check
   margin-top:3px!important;
 }
 .stable-update-task-card .task-card-action:focus-visible { outline:2px solid var(--accent-2); outline-offset:3px; }
+
+.usage-telemetry-card {
+  padding:16px 18px; max-width:900px; border:1px solid var(--line); border-radius:12px;
+  background:var(--panel); overflow-wrap:anywhere;
+}
+.usage-telemetry-card p, .usage-telemetry-card li { color:var(--muted); }
+.usage-telemetry-card details { margin:12px 0; }
+.usage-telemetry-card summary { cursor:pointer; font-weight:650; }
+.usage-telemetry-card .system-more-info-grid { margin-top:12px; }
+#usageTelemetryMessage:not(:empty) { display:block; margin-top:10px; color:var(--muted); }
