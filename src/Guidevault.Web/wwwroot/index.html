@@ -2354,56 +2354,72 @@ body.colorscape-active #detailMagazineScanHost .gv-verify-evidence{background:rg
             <hr class="system-info-divider" />
 
             <h2>Stable Updates</h2>
-            <div id="systemUpdateNotice" class="system-update-notice hidden" data-status="">
-              <div class="system-update-notice-main">
-                <strong id="systemUpdateStatus">Checking for stable releases...</strong>
-                <span>Current: <b id="systemUpdateCurrent">&#x2014;</b> &#x2022; Latest: <b id="systemUpdateLatest">&#x2014;</b></span>
-                <span>Last check: <b id="systemUpdateChecked">&#x2014;</b> &#x2022; Last verified: <b id="systemUpdateVerified">&#x2014;</b></span>
-                <span>Image: <b id="systemUpdateImage">&#x2014;</b></span>
-                <span>Feed: <b id="systemUpdateFeed">&#x2014;</b></span>
-                <span>Release: <b id="systemUpdateReleasePath">&#x2014;</b></span>
-                <span>Package: <b id="systemUpdatePackagePath">&#x2014;</b></span>
+            <div id="systemUpdateNotice" class="system-update-notice compact-system-card hidden" data-status="">
+              <div class="compact-system-summary">
+                <div class="system-update-notice-main">
+                  <strong id="systemUpdateStatus">Checking for stable releases...</strong>
+                  <span>Current version: <b id="systemUpdateCurrent">&#x2014;</b><span id="systemUpdateLatestRow" class="hidden"> &#x2022; Latest: <b id="systemUpdateLatest">&#x2014;</b></span></span>
+                </div>
+                <div class="system-diagnostic-actions compact-system-actions">
+                  <button id="systemCheckUpdates" class="ghost" type="button">Check for updates</button>
+                  <button id="systemUpdateSnooze" class="ghost hidden" type="button">Remind tomorrow</button>
+                  <button id="systemUpdateDismiss" class="ghost hidden" type="button">Dismiss this version</button>
+                  <button id="systemUpdateRestore" class="ghost hidden" type="button">Show reminder</button>
+                </div>
               </div>
-              <p id="systemUpdateDockerHelp" class="hidden">Update from your Docker host: change any pinned image tag to the desired release, then pull the image and recreate the container. Review the release notes and back up your data first.</p>
-              <ul id="systemUpdateNotes" class="system-update-notes"><li>No release notes were provided by the stable feed.</li></ul>
-              <div class="system-diagnostic-actions">
-                <button id="systemCheckUpdates" class="ghost" type="button">Check for stable update</button>
-                <a id="systemUpdateLink" class="ghost hidden" href="#" target="_blank" rel="noreferrer">Open release</a>
-                <button id="systemUpdateDesktopAlerts" class="ghost hidden" type="button">Enable desktop alerts</button>
-                <button id="systemUpdateSnooze" class="ghost hidden" type="button">Remind tomorrow</button>
-                <button id="systemUpdateDismiss" class="ghost hidden" type="button">Dismiss this version</button>
-                <button id="systemUpdateRestore" class="ghost hidden" type="button">Show reminder</button>
-                <a id="systemUpdatePackageLink" class="ghost hidden" href="#" target="_blank" rel="noreferrer">Open package</a>
-              </div>
+              <details id="systemUpdateTechnicalDetails" class="compact-system-details">
+                <summary>Technical details</summary>
+                <div class="system-more-info-grid compact-system-facts">
+                  <span>Last check:</span><strong id="systemUpdateChecked">&#x2014;</strong>
+                  <span>Last verified:</span><strong id="systemUpdateVerified">&#x2014;</strong>
+                  <span>Image:</span><strong id="systemUpdateImage">&#x2014;</strong>
+                  <span>Feed:</span><strong id="systemUpdateFeed">&#x2014;</strong>
+                  <span>Release:</span><strong id="systemUpdateReleasePath">&#x2014;</strong>
+                  <span>Package:</span><strong id="systemUpdatePackagePath">&#x2014;</strong>
+                </div>
+                <p id="systemUpdateDockerHelp" class="hidden">Update from your Docker host: change any pinned image tag to the desired release, then pull the image and recreate the container. Review the release notes and back up your data first.</p>
+                <div class="system-diagnostic-actions">
+                  <a id="systemUpdateLink" class="ghost hidden" href="#" target="_blank" rel="noreferrer">Open release</a>
+                  <button id="systemUpdateDesktopAlerts" class="ghost hidden" type="button">Enable desktop alerts</button>
+                  <a id="systemUpdatePackageLink" class="ghost hidden" href="#" target="_blank" rel="noreferrer">Open package</a>
+                </div>
+              </details>
             </div>
 
             <hr class="system-info-divider" />
 
             <section id="usageTelemetryPanel">
               <h2>Optional Usage Statistics</h2>
-              <div class="usage-telemetry-card">
-                <strong id="usageTelemetryStatus" role="status" aria-live="polite">Loading reporting settings...</strong>
-                <p>Help improve GuideVault by reporting installation statistics. Reporting is off by default and is independent of update checking.</p>
-                <details>
+              <div class="usage-telemetry-card compact-system-card">
+                <div class="compact-system-summary">
+                  <div>
+                    <strong id="usageTelemetryStatus" role="status" aria-live="polite">Loading reporting settings...</strong>
+                    <p class="compact-system-caption">Share optional installation statistics to help improve GuideVault.</p>
+                  </div>
+                  <div class="system-diagnostic-actions compact-system-actions">
+                    <button id="usageTelemetryToggle" class="ghost" type="button" disabled>Enable reporting</button>
+                    <button id="usageTelemetryForget" class="ghost hidden" type="button" disabled>Disable and delete reported data</button>
+                  </div>
+                </div>
+                <span id="usageTelemetryMessage" role="status" aria-live="polite"></span>
+                <details id="usageTelemetryPrivacyDetails" class="compact-system-details">
                   <summary>What is sent?</summary>
                   <ul>
                     <li>A randomly generated installation identifier (stored as a keyed hash by the collector).</li>
                     <li>GuideVault version: <span id="usageTelemetryVersion">&#x2014;</span>; deployment type: <span id="usageTelemetryDeployment">&#x2014;</span>.</li>
                     <li>Reports are sent at most once per UTC day after a successful report.</li>
                   </ul>
-                  <p>No account details, filenames, library contents, hostnames, or IP addresses are stored in the telemetry database. Cloudflare processes ordinary connection metadata. Inactive installation records expire after 90 days.</p>
-                  <p>Collector: <span id="usageTelemetryCollector">&#x2014;</span></p>
                 </details>
-                <div class="system-more-info-grid">
-                  <span>Last successful report:</span><strong id="usageTelemetryLastSuccess">&#x2014;</strong>
-                  <span>Last attempt:</span><strong id="usageTelemetryLastAttempt">&#x2014;</strong>
-                </div>
-                <div class="system-diagnostic-actions">
-                  <button id="usageTelemetryToggle" class="ghost" type="button" disabled>Enable reporting</button>
-                  <button id="usageTelemetryForget" class="ghost hidden" type="button" disabled>Disable and delete reported data</button>
-                  <button id="usageTelemetryRefresh" class="ghost" type="button">Refresh status</button>
-                </div>
-                <span id="usageTelemetryMessage" role="status" aria-live="polite"></span>
+                <details id="usageTelemetryTechnicalDetails" class="compact-system-details">
+                  <summary>Reporting details</summary>
+                  <div class="system-more-info-grid compact-system-facts">
+                    <span>Last successful report:</span><strong id="usageTelemetryLastSuccess">&#x2014;</strong>
+                    <span>Last attempt:</span><strong id="usageTelemetryLastAttempt">&#x2014;</strong>
+                  </div>
+                  <div class="system-diagnostic-actions">
+                    <button id="usageTelemetryRefresh" class="ghost" type="button">Refresh status</button>
+                  </div>
+                </details>
               </div>
             </section>
             <hr class="system-info-divider" />

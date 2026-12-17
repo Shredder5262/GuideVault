@@ -3851,20 +3851,16 @@ function renderUpdateNotification() {
   $('systemUpdateDockerHelp')?.classList.toggle('hidden', !available);
   $('systemUpdateDesktopAlerts')?.classList.toggle('hidden', !admin || !('Notification' in window) || Notification.permission !== 'default');
   const setText = (id, value) => { const el = $(id); if (el) el.textContent = value || '—'; };
-  setText('systemUpdateStatus', update?.message || 'Checking for stable releases...');
+  setText('systemUpdateStatus', update?.status === 'current' ? 'No updates available' : update?.message || 'Checking for stable releases...');
   setText('systemUpdateChecked', update?.checkedAt ? new Date(update.checkedAt).toLocaleString() : '');
   setText('systemUpdateVerified', update?.lastSuccessfulCheckAt ? new Date(update.lastSuccessfulCheckAt).toLocaleString() : '');
   setText('systemUpdateCurrent', update?.currentVersion || GUIDEVAULT_APP_VERSION);
   setText('systemUpdateLatest', update?.latestVersion || '\u2014');
+  $('systemUpdateLatestRow')?.classList.toggle('hidden', !update?.latestVersion || update.latestVersion === (update.currentVersion || GUIDEVAULT_APP_VERSION));
   setText('systemUpdateImage', update?.latestImage || update?.currentImage || '\u2014');
   setText('systemUpdateFeed', update?.feedUrl || '\u2014');
   setText('systemUpdateReleasePath', update?.releasePath || update?.releaseUrl || '\u2014');
   setText('systemUpdatePackagePath', update?.packageUrl || '\u2014');
-  const notes = $('systemUpdateNotes');
-  if (notes) {
-    const values = Array.isArray(update?.notes) ? update.notes.filter(Boolean) : [];
-    notes.innerHTML = values.length ? values.map(note => `<li>${escapeHtml(note)}</li>`).join('') : '<li>No release notes were provided by the stable feed.</li>';
-  }
   const link = $('systemUpdateLink');
   if (link) {
     const url = safeStableUpdateUrl(update?.releaseUrl || update?.releasePath || '');
@@ -3987,7 +3983,6 @@ function renderUsageTelemetry(message = '') {
   const setText = (id, value) => { const el = $(id); if (el) el.textContent = value; };
   $('usageTelemetryPanel')?.classList.toggle('hidden', !admin);
   setText('usageTelemetryStatus', status);
-  setText('usageTelemetryCollector', snapshot?.collector || '—');
   setText('usageTelemetryVersion', snapshot?.version || '—');
   setText('usageTelemetryDeployment', snapshot?.deployment || '—');
   const time = value => value ? new Date(value).toLocaleString() : '—';

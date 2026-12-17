@@ -23592,3 +23592,26 @@ body.colorscape-active.detail-page-mode #detailMagazineScanHost input[type=check
 .usage-telemetry-card summary { cursor:pointer; font-weight:650; }
 .usage-telemetry-card .system-more-info-grid { margin-top:12px; }
 #usageTelemetryMessage:not(:empty) { display:block; margin-top:10px; color:var(--muted); }
+
+/* Compact system settings. Reveal troubleshooting and privacy information only on demand. */
+.compact-system-card {
+  max-width:900px; padding:12px 16px; border:1px solid var(--line);
+  border-radius:10px; background:var(--panel); color:var(--text);
+  box-shadow:none; overflow-wrap:anywhere;
+}
+.system-update-notice.compact-system-card[data-status="available"] {
+  border-color:#447bb3; box-shadow:none;
+}
+.compact-system-summary { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px 16px; }
+.compact-system-summary > :first-child { min-width:0; flex:1 1 220px; }
+.compact-system-card .system-update-notice-main { gap:3px; }
+.compact-system-card .system-update-notice-main strong { font-size:16px; color:var(--text); }
+.compact-system-card .compact-system-caption { margin:3px 0 0; color:var(--muted); font-size:13px; }
+.compact-system-card .compact-system-actions { margin:0; gap:8px; }
+.compact-system-card .compact-system-details {
+  margin:8px 0 0; padding-top:8px; border-top:1px solid var(--line);
+}
+.compact-system-card .compact-system-details > summary { cursor:pointer; color:var(--muted); font-size:13px; font-weight:600; }
+.compact-system-card .compact-system-details > summary:hover { color:var(--text); }
+.compact-system-card .compact-system-facts { margin:10px 0 0; }
+.compact-system-card .compact-system-facts strong { overflow-wrap:anywhere; min-width:0; }
