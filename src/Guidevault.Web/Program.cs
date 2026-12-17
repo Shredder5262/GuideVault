@@ -37,7 +37,7 @@ builder.Services.AddResponseCompression(responseCompression =>
         "image/svg+xml"
     });
 });
-const string GuidevaultVersion = "1.4.2";
+const string GuidevaultVersion = "1.5.0";
 var app = builder.Build();
 var metadataJsonOptions = new JsonSerializerOptions(JsonSerializerDefaults.Web) { PropertyNameCaseInsensitive = true };
 var options = app.Configuration.GetSection("Guidevault").Get<GuidevaultOptions>() ?? new GuidevaultOptions();
@@ -104,6 +104,8 @@ var launchBoxIntegrationStore = new GuidevaultLaunchBoxIntegrationStore(launchBo
 // GUIDEVAULT_LAUNCHBOX_CONTROLLED_V1: Source configuration never includes machine-specific IDs in links.
 var launchBoxSourceSettingsStore = new GuidevaultLaunchBoxSourceSettingsStore(
     Path.Combine(dataRoot, "config", "launchbox.source.json"));
+var launchBoxDiagnosticsStore = new GuidevaultLaunchBoxDiagnosticsStore(
+    Path.Combine(dataRoot, "config", "launchbox.diagnostics.json"));
 // Confirmed edition relationships survive LaunchBox resyncs and are backed up with /data/config.
 var launchBoxEditionGroupsStore = new GuidevaultLaunchBoxEditionGroupsStore(
     Path.Combine(dataRoot, "config", "launchbox.edition-groups.json"));
@@ -452,17 +454,26 @@ app.UseStaticFiles(new StaticFileOptions
         {
             context.Context.Response.Headers.CacheControl = "public, max-age=604800";
         }
+        else if (requestPath.EndsWith(".html", StringComparison.OrdinalIgnoreCase))
+        {
+            // Always resolve the current HTML entry point and its asset fingerprints.
+            context.Context.Response.Headers.CacheControl = "no-store, no-cache, must-revalidate";
+        }
         else if (requestPath.EndsWith(".js", StringComparison.OrdinalIgnoreCase)
             || requestPath.EndsWith(".css", StringComparison.OrdinalIgnoreCase))
         {
-            // Script and stylesheet names are not content-hashed, so require revalidation
-            // and let the cache-busting query string select each deployed revision.
+            // Published Docker builds fingerprint the URL query, while local builds
+            // use versioned URLs. Revalidate both, including unversioned direct requests.
             context.Context.Response.Headers.CacheControl = "no-cache, must-revalidate";
         }
     }
 });
 
-const string GuidevaultAuthCookieName = "guidevault_session";
+const string GuidevaultAuthCookieName = GuidevaultLaunchBoxIngressPolicy.SessionCookieName;
+var requireAuthenticatedLaunchBoxIngress = GuidevaultLaunchBoxIngressPolicy.RequireAuthentication(
+    Environment.GetEnvironmentVariable("GUIDEVAULT_REQUIRE_AUTHENTICATED_LAUNCHBOX_INGRESS"));
+if (!requireAuthenticatedLaunchBoxIngress)
+    app.Logger.LogWarning("Legacy LaunchBox anonymous sync/open compatibility is enabled. Verify the Windows connector before setting GUIDEVAULT_REQUIRE_AUTHENTICATED_LAUNCHBOX_INGRESS=1.");
 const string GuidevaultUserContextKey = "guidevault.authenticated-user";
 void SetGuidevaultAuthCookie(HttpResponse response, HttpRequest request, string token)
 {
@@ -489,13 +500,13 @@ bool IsGuidevaultPublicApiRequest(HttpRequest request)
         || path.Equals("/api/auth/invite", StringComparison.OrdinalIgnoreCase)
         || path.Equals("/api/auth/invite/accept", StringComparison.OrdinalIgnoreCase)) return true;
 
-    // These are existing connector ingress endpoints. Their payload/token
-    // protocols remain backward compatible while browser and administrative
-    // APIs are protected by the server session below.
+    // Only truly cookie-less legacy sync/open callers may use the temporary
+    // compatibility path. A supplied session (even an expired one) is validated.
+    if (GuidevaultLaunchBoxIngressPolicy.AllowsAnonymous(request, requireAuthenticatedLaunchBoxIngress)) return true;
+
+    // These endpoints authenticate their own credential/token payloads.
     if (HttpMethods.IsPost(request.Method)
-        && (path.Equals("/api/integrations/launchbox/sync", StringComparison.OrdinalIgnoreCase)
-            || path.Equals("/api/integrations/launchbox/open", StringComparison.OrdinalIgnoreCase)
-            || path.Equals("/api/integrations/launchbox/browser-login-link", StringComparison.OrdinalIgnoreCase)
+        && (path.Equals("/api/integrations/launchbox/browser-login-link", StringComparison.OrdinalIgnoreCase)
             || path.Equals("/api/home-assistant/command", StringComparison.OrdinalIgnoreCase))) return true;
 
     return false;
@@ -765,6 +776,7 @@ app.MapGet("/api/integrations/launchbox/status", () =>
     var job = launchBoxIntegrationStore.GetJobSnapshot();
     var connection = launchBoxIntegrationStore.GetConnectionSnapshot();
     var coverage = GuidevaultLaunchBoxMatcher.BuildCoverage(snapshot, cache.GetItemsSnapshot());
+    var sourceRoot = launchBoxSourceSettingsStore.Get().RootPath;
     return Results.Ok(new
     {
         enabled = true,
@@ -772,6 +784,9 @@ app.MapGet("/api/integrations/launchbox/status", () =>
         configured = snapshot.Games.Count > 0,
         connectedSinceBoot = connection.ConnectedSinceBoot,
         connectedSinceBootAt = connection.ConnectedSinceBootAt,
+        lastConnectorActivityAt = connection.LastConnectedAt,
+        directSourceConfigured = !string.IsNullOrWhiteSpace(sourceRoot),
+        sourceDiagnostics = launchBoxDiagnosticsStore.Get(sourceRoot),
         source = snapshot.Source,
         pluginVersion = snapshot.PluginVersion,
         lastSyncedAt = snapshot.LastSyncedAt,
@@ -809,26 +824,30 @@ app.MapGet("/api/integrations/launchbox/source", () =>
 
 app.MapPut("/api/integrations/launchbox/source", (GuidevaultLaunchBoxSourceSettings input) =>
 {
-    try { return (IResult)Results.Ok(launchBoxSourceSettingsStore.Save(input)); }
+    try
+    {
+        var saved = launchBoxSourceSettingsStore.Save(input);
+        launchBoxDiagnosticsStore.Invalidate(saved.RootPath);
+        return (IResult)Results.Ok(saved);
+    }
     catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException)
     { return (IResult)Results.BadRequest(new { error = ex.Message }); }
 });
 
-// GUIDEVAULT_LAUNCHBOX_DIRECT_SOURCE_BADGE_FIX_V1
+// Phase 1: test direct XML health independently of legacy connector activity.
 app.MapGet("/api/integrations/launchbox/source/test", () =>
 {
-    try
+    var root = launchBoxSourceSettingsStore.Get().RootPath;
+    var test = launchBoxDiagnosticsStore.Test(root);
+    if (test.Ok)
     {
-        var root = launchBoxSourceSettingsStore.Get().RootPath;
-        var inspection = GuidevaultLaunchBoxCatalogReader.Inspect(root);
-        // An XML source is a successful LaunchBox connection even when the legacy plugin is absent.
-        // Do not mark connected if the directory exists but contains no platform XML files.
-        if (Directory.EnumerateFiles(Path.Combine(root, "Data", "Platforms"), "*.xml", SearchOption.TopDirectoryOnly).Any())
-            launchBoxIntegrationStore.MarkConnectedSinceBoot();
-        return (IResult)Results.Ok(inspection);
+        launchBoxIntegrationStore.MarkConnectedSinceBoot(connectorActivity: false);
+        return (IResult)Results.Ok(new { test.Ok, test.RootPath, test.PlatformCount, test.Platforms, test.Diagnostics,
+            note = "Only catalog XML is read; LaunchBox is never modified. Paths inside game XML are not used as match keys." });
     }
-    catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or IOException or UnauthorizedAccessException)
-    { return (IResult)Results.BadRequest(new { error = ex.Message }); }
+    return (IResult)Results.BadRequest(new { error = test.Diagnostics.Message,
+        code = test.Diagnostics.Code, guidance = test.Diagnostics.Guidance,
+        diagnostics = test.Diagnostics, platforms = test.Platforms });
 });
 
 app.MapPost("/api/integrations/launchbox/catalog/preview", (GuidevaultLaunchBoxScopedRequest payload) =>
@@ -1602,22 +1621,28 @@ app.MapGet("/api/integrations/launchbox/manual-match/items", (string? q, string?
 
 app.MapGet("/api/integrations/launchbox/open/pending", (HttpRequest request, long? after) =>
 {
-    var signal = launchBoxOpenSignalStore.GetLatestAfter(after.GetValueOrDefault());
+    request.HttpContext.Response.Headers.CacheControl = "no-store";
     var currentUser = CurrentGuidevaultUser(request);
-    if (signal is null || currentUser is null) return Results.Ok((GuidevaultLaunchBoxOpenSignal?)null);
-    if (!currentUser.IsAdmin)
-    {
-        var item = cache.TryGetCachedItem(signal.ItemId);
-        if (item is null || !GuidevaultUserAccess.CanAccess(currentUser, item)) return Results.Ok((GuidevaultLaunchBoxOpenSignal?)null);
-    }
+    if (currentUser is null) return Results.Ok((GuidevaultLaunchBoxOpenSignal?)null);
+    var signal = launchBoxOpenSignalStore.GetLatestAfter(after.GetValueOrDefault(), currentUser.UserId,
+        allowLegacyBroadcast: !requireAuthenticatedLaunchBoxIngress);
+    if (signal is null) return Results.Ok((GuidevaultLaunchBoxOpenSignal?)null);
+    var item = cache.TryGetCachedItem(signal.ItemId);
+    if (item is null || !GuidevaultUserAccess.CanAccess(currentUser, item)) return Results.Ok((GuidevaultLaunchBoxOpenSignal?)null);
     return Results.Ok(signal);
 });
 
 app.MapPost("/api/integrations/launchbox/open", (HttpRequest request, GuidevaultLaunchBoxOpenRequest payload) =>
 {
+    request.HttpContext.Response.Headers.CacheControl = "no-store";
+    var currentUser = CurrentGuidevaultUser(request);
     var snapshot = launchBoxIntegrationStore.GetSnapshot();
-    var items = cache.GetItemsSnapshot();
-    var result = GuidevaultLaunchBoxMatcher.ResolveOpenRequest(snapshot, items, payload, PublicBaseUrl(request));
+    var allItems = cache.GetItemsSnapshot();
+    // Legacy cookie-less callers retain the old contract until strict mode is
+    // enabled. Authenticated callers must never resolve another user's items.
+    var items = currentUser is null ? allItems : VisibleLibraryItems(request, allItems);
+    var result = GuidevaultLaunchBoxMatcher.ResolveOpenRequest(snapshot, items, payload, PublicBaseUrl(request),
+        requireExactItemId: currentUser is not null);
     if (!result.Found) return Results.NotFound(result);
     launchBoxIntegrationStore.MarkConnectedSinceBoot();
 
@@ -1630,7 +1655,7 @@ app.MapPost("/api/integrations/launchbox/open", (HttpRequest request, Guidevault
     // for the legacy "open in active GuideVault tab" behavior.
     if (payload.BroadcastOpenSignal && !payload.SuppressOpenSignal)
     {
-        var signal = launchBoxOpenSignalStore.Enqueue(result);
+        var signal = launchBoxOpenSignalStore.Enqueue(result, currentUser?.UserId);
         RecordSystemEvent("Integration", "LaunchBox opened Guidevault item", $"{result.ItemTitle} was requested from LaunchBox and queued for open signal {signal.SignalId}.", "launchbox", result.ItemId, result.ItemTitle);
     }
     else
@@ -1643,6 +1668,8 @@ app.MapPost("/api/integrations/launchbox/open", (HttpRequest request, Guidevault
 
 app.MapPost("/api/integrations/launchbox/browser-login-link", (HttpRequest request, GuidevaultLaunchBoxBrowserLoginLinkRequest payload) =>
 {
+    request.HttpContext.Response.Headers.CacheControl = "no-store";
+    request.HttpContext.Response.Headers["Referrer-Policy"] = "no-referrer";
     var identity = string.IsNullOrWhiteSpace(payload?.Username) ? payload?.Email : payload.Username;
     if (!authenticationStore.ValidateCredentials(identity, payload?.Password, out var authenticatedUser) || authenticatedUser is null)
         return Results.Json(new { success = false, message = "The configured Guidevault username/email or password is incorrect." }, statusCode: StatusCodes.Status401Unauthorized);
@@ -1655,6 +1682,8 @@ app.MapPost("/api/integrations/launchbox/browser-login-link", (HttpRequest reque
 
 app.MapGet("/launchbox/browser-login", (HttpRequest request, HttpResponse response, string? token) =>
 {
+    response.Headers.CacheControl = "no-store";
+    response.Headers["Referrer-Policy"] = "no-referrer";
     var record = launchBoxBrowserLoginStore.Consume(token);
     if (record is null)
     {
@@ -1664,12 +1693,13 @@ app.MapGet("/launchbox/browser-login", (HttpRequest request, HttpResponse respon
 <h1>GuideVault LaunchBox link expired</h1>
 <p>Return to LaunchBox and open the manual or strategy guide again.</p>
 </body></html>
-""", "text/html");
+""", "text/html", statusCode: StatusCodes.Status401Unauthorized);
     }
 
     var authenticationSession = authenticationStore.CreateSessionForUser(record.UserId);
-    if (!string.IsNullOrWhiteSpace(authenticationSession))
-        SetGuidevaultAuthCookie(response, request, authenticationSession);
+    if (string.IsNullOrWhiteSpace(authenticationSession))
+        return Results.Content("GuideVault account is no longer available. Check your configured account.", "text/plain", statusCode: StatusCodes.Status401Unauthorized);
+    SetGuidevaultAuthCookie(response, request, authenticationSession);
 
     var profileJson = JsonSerializer.Serialize(new
     {
@@ -1696,9 +1726,6 @@ app.MapGet("/launchbox/browser-login", (HttpRequest request, HttpResponse respon
   const backupKey = 'guidevault.localLoginProfile.backup.v1';
   try {
     const existing = JSON.parse(localStorage.getItem(key) || '{}') || {};
-    if (existing && Object.keys(existing).length) {
-      try { localStorage.setItem(backupKey, JSON.stringify(existing)); } catch {}
-    }
     const now = new Date().toISOString();
     const merged = {
       ...existing,
@@ -1721,9 +1748,13 @@ app.MapGet("/launchbox/browser-login", (HttpRequest request, HttpResponse respon
 });
 
 
-app.MapGet("/launchbox/sign-in", (string? target) =>
+app.MapGet("/launchbox/sign-in", (HttpRequest request, HttpResponse response, string? target) =>
 {
-    var targetJson = JsonSerializer.Serialize(string.IsNullOrWhiteSpace(target) ? "/" : target);
+    response.Headers.CacheControl = "no-store";
+    response.Headers["Referrer-Policy"] = "no-referrer";
+    if (!GuidevaultBrowserLoginTarget.TryNormalize(target, PublicBaseUrl(request), out var safeTarget))
+        return Results.BadRequest(new { error = "Invalid GuideVault reader target." });
+    var targetJson = JsonSerializer.Serialize(safeTarget);
     var html = $$"""
 <!doctype html>
 <html>
@@ -1787,7 +1818,7 @@ app.MapGet("/launchbox/sign-in", (string? target) =>
     <div class="brand">Guide<span>Vault</span></div>
     <p class="small">LaunchBox connector browser sign-in</p>
     <h1>Sign in to GuideVault</h1>
-    <p>This creates or updates the local GuideVault browser profile for this browser, then opens the requested LaunchBox match.</p>
+    <p>Sign in securely to GuideVault, then open the requested LaunchBox match.</p>
     <label for="username">Username</label>
     <input id="username" name="username" autocomplete="username" required>
     <label for="email">Email</label>
@@ -1796,7 +1827,7 @@ app.MapGet("/launchbox/sign-in", (string? target) =>
     <input id="password" name="password" type="password" autocomplete="current-password" required>
     <button type="submit">Sign In and Open</button>
     <p class="status" id="status"></p>
-    <p class="small">GuideVault currently uses a local browser profile, so this only signs in this browser on this machine.</p>
+    <p class="small">Your password is verified by the server and is not saved in browser storage.</p>
   </form>
 <script>
 (() => {
@@ -1812,31 +1843,51 @@ app.MapGet("/launchbox/sign-in", (string? target) =>
     }
   } catch {}
   try { sessionStorage.setItem('guidevault.launchboxWebView.v1', '1'); } catch {}
-  form.addEventListener('submit', event => {
+  // Remove credentials left by earlier versions without deleting profile preferences.
+  for (const storageKey of [key, 'guidevault.localLoginProfile.backup.v1']) {
+    try {
+      const profile = JSON.parse(localStorage.getItem(storageKey) || 'null');
+      if (profile && typeof profile === 'object' && 'password' in profile) {
+        delete profile.password;
+        localStorage.setItem(storageKey, JSON.stringify(profile));
+      }
+    } catch {}
+  }
+  form.addEventListener('submit', async event => {
     event.preventDefault();
     const username = document.getElementById('username').value.trim();
-    const emailInput = document.getElementById('email').value.trim();
-    const password = document.getElementById('password').value;
-    if (!username || !password) {
+    const passwordInput = document.getElementById('password');
+    const button = form.querySelector('button');
+    if (!username || !passwordInput.value) {
       status.textContent = 'Username and password are required.';
       return;
     }
-    const email = emailInput || (username.includes('@') ? username : `${username}@guidevault.local`);
-    const now = new Date().toISOString();
-    let existing = {};
-    try { existing = JSON.parse(localStorage.getItem(key) || '{}') || {}; } catch {}
-    const profile = {
-      ...existing,
-      username,
-      email,
-      password,
-      avatarDataUrl: existing.avatarDataUrl || '',
-      createdAt: existing.createdAt || now,
-      updatedAt: now
-    };
-    localStorage.setItem(key, JSON.stringify(profile));
-    status.textContent = 'Signed in. Opening GuideVault...';
-    window.location.replace(target || '/');
+    button.disabled = true;
+    try {
+      const response = await fetch('/api/auth/login', {
+        method: 'POST', credentials: 'same-origin', cache: 'no-store',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ identity: username, password: passwordInput.value })
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || !data.authenticated) {
+        status.textContent = 'Sign-in failed. Verify your GuideVault credentials.';
+        return;
+      }
+      const user = data.user || {};
+      const profile = { username: user.username || username, email: user.email || '', password: '' };
+      try {
+        localStorage.setItem(key, JSON.stringify(profile));
+        localStorage.setItem('guidevault.localLoginProfile.backup.v1', JSON.stringify(profile));
+      } catch {}
+      status.textContent = 'Signed in. Opening GuideVault...';
+      window.location.replace(target || '/');
+    } catch {
+      status.textContent = 'GuideVault could not be reached. Try again.';
+    } finally {
+      passwordInput.value = '';
+      button.disabled = false;
+    }
   });
 })();
 </script>
@@ -2977,7 +3028,15 @@ app.MapDelete("/api/dossiers/{id}", (string id) =>
 });
 
 
-app.MapPut("/api/items/{id}/metadata", (string id, JsonElement payload) =>
+app.MapGet("/api/items/{id}/metadata/provenance", (HttpRequest request, string id) =>
+{
+    if (CurrentGuidevaultUser(request)?.IsAdmin != true) return (IResult)Results.StatusCode(403);
+    var item = cache.TryGetCachedItem(id);
+    if (item is null || !VisibleLibraryItems(request, new[] { item }).Any()) return Results.NotFound();
+    return Results.Ok(new { itemId = id, fields = metadataStore.DescribeProvenance(item) });
+});
+
+app.MapPut("/api/items/{id}/metadata", (HttpRequest request, string id, JsonElement payload) =>
 {
     if (string.IsNullOrWhiteSpace(id))
         return Results.BadRequest(new { error = "Item id is required." });
@@ -2987,8 +3046,11 @@ app.MapPut("/api/items/{id}/metadata", (string id, JsonElement payload) =>
     // rebuild, making a simple metadata save feel like it is hanging.
     var cached = cache.TryGetCachedItem(id);
     var update = ItemMetadataJsonReader.Read(payload);
-    var effectiveUpdate = metadataStore.PrepareIncomingOverride(id, update, MetadataPayloadOptions.OverwriteLockedFields(payload), cached?.Kind);
-    metadataStore.MergeOverride(id, effectiveUpdate);
+    var outcome = metadataStore.ResolveIncomingBatch(new[] { new BulkMetadataUpdateRequest(id, update,
+        MetadataPayloadOptions.OverwriteLockedFields(payload), MetadataPayloadOptions.AllowExplicitClears(payload),
+        new MetadataWriteContext("Metadata save", update.MetadataSource), cached, AllowLockChanges: MetadataPayloadOptions.IsLockOnlyUpdate(payload)) }).Single();
+    var effectiveUpdate = outcome.Update;
+    request.HttpContext.Response.Headers["X-GuideVault-Metadata-Conflicts"] = outcome.Conflicts.Count.ToString();
 
     // If the item is already loaded, update the active/persisted cache immediately
     // and return the full updated item. If it is not loaded, still return success;
@@ -3287,6 +3349,20 @@ app.MapPost("/api/items/{id}/magazine-scan", async (HttpRequest request, string 
     catch (Exception) { return Results.Problem("Magazine scan failed. Check file readability and OCR runtime tools."); }
 });
 
+app.MapPost("/api/items/metadata/bulk/preview", (HttpRequest request, JsonElement payload) =>
+{
+    if (CurrentGuidevaultUser(request)?.IsAdmin != true) return (IResult)Results.StatusCode(403);
+    try
+    {
+        var rows = BulkMetadataJsonReader.Read(payload);
+        if (rows.Count == 0 || rows.Count > 250) return Results.BadRequest(new { error = "Preview requires 1–250 rows." });
+        var outcomes = metadataStore.ResolveIncomingBatch(rows.Select(row => row with { CurrentItem = cache.TryGetCachedItem(row.Id), ExpectedRevision = null, ConflictApprovals = null }), previewOnly: true);
+        return Results.Ok(new { rows = outcomes.Select(o => new { o.Id, o.Revision }), conflictCount = outcomes.Sum(o => o.Conflicts.Count),
+            conflicts = outcomes.SelectMany(o => o.Conflicts).ToArray() });
+    }
+    catch (ArgumentException ex) { return Results.BadRequest(new { error = ex.Message }); }
+});
+
 app.MapPost("/api/items/metadata/bulk", (JsonElement payload) =>
 {
     try
@@ -3295,23 +3371,8 @@ app.MapPost("/api/items/metadata/bulk", (JsonElement payload) =>
         if (requests.Count == 0)
             return Results.BadRequest(new { error = "No metadata updates were supplied." });
 
-        var effectiveUpdates = requests
-            .Where(request => !string.IsNullOrWhiteSpace(request.Id))
-            .Select(request =>
-            {
-                var itemId = request.Id.Trim();
-                var cachedItem = cache.TryGetCachedItem(itemId);
-                return new BulkMetadataUpdateRequest(
-                    itemId,
-                    metadataStore.PrepareIncomingOverride(itemId, request.Update, request.OverwriteLockedFields, cachedItem?.Kind),
-                    request.OverwriteLockedFields);
-            })
-            .ToArray();
-
-        if (effectiveUpdates.Length == 0)
-            return Results.BadRequest(new { error = "No valid metadata updates were supplied." });
-
-        metadataStore.MergeOverrides(effectiveUpdates);
+        var outcomes = metadataStore.ResolveIncomingBatch(requests.Select(row => row with { CurrentItem = cache.TryGetCachedItem(row.Id) }));
+        var effectiveUpdates = outcomes.ToArray();
 
         var updateCache = true;
         if (payload.ValueKind == JsonValueKind.Object)
@@ -3363,6 +3424,11 @@ app.MapPost("/api/items/metadata/bulk", (JsonElement payload) =>
         {
             processed = requests.Count,
             saved = effectiveUpdates.Length,
+            conflictCount = outcomes.Sum(o => o.Conflicts.Count),
+            approvedConflictCount = outcomes.Sum(o => o.ApprovedConflictCount),
+            conflicts = outcomes.SelectMany(o => o.Conflicts).Take(25).ToArray(),
+            applied = outcomes.Select(o => new { o.Id, payload = JsonSerializer.SerializeToElement(o.Update,
+                new JsonSerializerOptions(JsonSerializerDefaults.Web) { DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull }) }),
             cacheUpdated,
             cacheRefreshDeferred = !updateCache,
             missingCount = missingIds.Count,
@@ -3370,6 +3436,7 @@ app.MapPost("/api/items/metadata/bulk", (JsonElement payload) =>
             message = $"Saved {effectiveUpdates.Length} metadata row(s) in one bulk write."
         });
     }
+    catch (MetadataPreviewExpiredException ex) { return Results.Conflict(new { error = ex.Message }); }
     catch (Exception ex)
     {
         app.Logger.LogError(ex, "Bulk metadata save failed.");
@@ -3406,9 +3473,6 @@ app.MapPost("/api/items/{id}/metadata/native-export", async (string id, JsonElem
         return Results.BadRequest(new { error = "Item id is required." });
 
     var update = ItemMetadataJsonReader.Read(payload);
-    var effectiveUpdate = metadataStore.PrepareIncomingOverride(id, update, true);
-    metadataStore.MergeOverride(id, effectiveUpdate);
-
     var cached = cache.TryGetCachedItem(id);
     if (cached is null)
     {
@@ -3426,6 +3490,8 @@ app.MapPost("/api/items/{id}/metadata/native-export", async (string id, JsonElem
 
     try
     {
+        var effectiveUpdate = metadataStore.PrepareIncomingOverride(id, update, currentItem: cached);
+        metadataStore.MergeOverride(id, effectiveUpdate, cached, new MetadataWriteContext("Native export form", update.MetadataSource, "User-supplied export metadata"));
         var updated = metadataStore.ApplyOverride(cached);
         updated = MetadataStore.ApplyUpdateSnapshot(updated, effectiveUpdate);
         cache.ReplaceCachedItem(updated, persist: false);
@@ -3939,8 +4005,9 @@ app.MapPost("/api/items/{id}/metadata/enrich-native", async (string id) =>
             MetadataSource = string.IsNullOrWhiteSpace(nativeUpdate.MetadataSource) ? "Guidevault JSON" : nativeUpdate.MetadataSource
         };
 
-        var effectiveUpdate = metadataStore.PrepareIncomingOverride(id, normalizedUpdate, false);
-        metadataStore.MergeOverride(id, effectiveUpdate);
+        var outcome = metadataStore.ResolveIncomingBatch(new[] { new BulkMetadataUpdateRequest(id, normalizedUpdate,
+            WriteContext: new MetadataWriteContext("Native metadata import", nativeUpdate.MetadataSource, "Embedded GuideVault JSON"), CurrentItem: cached) }).Single();
+        var effectiveUpdate = outcome.Update;
         var updated = metadataStore.ApplyOverride(cached);
         updated = MetadataStore.ApplyUpdateSnapshot(updated, effectiveUpdate);
         cache.ReplaceCachedItem(updated, persist: true);
@@ -3948,7 +4015,9 @@ app.MapPost("/api/items/{id}/metadata/enrich-native", async (string id) =>
         return Results.Ok(new
         {
             item = updated,
-            message = "Read Guidevault JSON metadata from this package and updated the Guidevault index/database entry."
+            conflictCount = outcome.Conflicts.Count,
+            conflicts = outcome.Conflicts.Take(25),
+            message = $"Read Guidevault JSON metadata; {outcome.Conflicts.Count} conflicting field(s) retained."
         });
     }
     finally
@@ -3963,9 +4032,6 @@ app.MapPost("/api/items/{id}/file/rename-to-suggested", async (string id, JsonEl
         return Results.BadRequest(new { error = "Item id is required." });
 
     var update = ItemMetadataJsonReader.Read(payload);
-    var effectiveUpdate = metadataStore.PrepareIncomingOverride(id, update, true);
-    metadataStore.MergeOverride(id, effectiveUpdate);
-
     var cached = cache.TryGetCachedItem(id);
     if (cached is null)
     {
@@ -3981,6 +4047,8 @@ app.MapPost("/api/items/{id}/file/rename-to-suggested", async (string id, JsonEl
     if (string.IsNullOrWhiteSpace(cached.Path) || !File.Exists(cached.Path))
         return Results.BadRequest(new { error = "The source file could not be found. Refresh the library before renaming." });
 
+    var effectiveUpdate = metadataStore.PrepareIncomingOverride(id, update, currentItem: cached);
+    metadataStore.MergeOverride(id, effectiveUpdate, cached, new MetadataWriteContext("Rename form", update.MetadataSource, "User-supplied rename metadata"));
     var updated = metadataStore.ApplyOverride(cached);
     updated = MetadataStore.ApplyUpdateSnapshot(updated, effectiveUpdate);
 
@@ -4094,13 +4162,14 @@ app.MapPost("/api/items/{id}/strategy-platforms/resolve", async (string id) =>
         PlatformResolverSource: resolution.Source,
         PlatformResolverConfidence: resolution.Confidence,
         MetadataSource: "Strategy platform resolver");
-    metadataStore.MergeOverride(id, metadataStore.PrepareIncomingOverride(id, platformUpdate, false));
+    var outcome = metadataStore.ResolveIncomingBatch(new[] { new BulkMetadataUpdateRequest(id, platformUpdate,
+        WriteContext: new MetadataWriteContext("Strategy platform lookup", KnownSource: "Strategy platform resolver"), CurrentItem: item) }).Single();
 
     cache.Invalidate();
     var updated = (await cache.GetItemsAsync()).FirstOrDefault(i => i.Id == id);
     return updated is null
         ? Results.NotFound(new { error = "Item not found after lookup." })
-        : Results.Ok(new { item = updated, resolution });
+        : Results.Ok(new { item = updated, resolution, conflictCount = outcome.Conflicts.Count });
 });
 
 
@@ -4677,7 +4746,15 @@ app.MapGet("/opds/items/{id}/cover", async (HttpRequest request, string id) =>
         : Results.File(image.Value.Bytes, image.Value.ContentType, enableRangeProcessing: true);
 });
 
-app.MapFallbackToFile("index.html");
+app.MapFallbackToFile("index.html", new StaticFileOptions
+{
+    OnPrepareResponse = context =>
+    {
+        context.Context.Response.Headers.CacheControl = "no-store, no-cache, must-revalidate";
+        context.Context.Response.Headers["X-Content-Type-Options"] = "nosniff";
+        context.Context.Response.ContentType = "text/html; charset=utf-8";
+    }
+});
 
 app.Lifetime.ApplicationStarted.Register(() => scheduledTaskRunner.Start());
 app.Lifetime.ApplicationStopping.Register(scheduledTaskRunner.Dispose);
@@ -9300,6 +9377,7 @@ public sealed class GuidevaultLaunchBoxConnectionState
 {
     public bool ConnectedSinceBoot { get; set; }
     public DateTimeOffset? ConnectedSinceBootAt { get; set; }
+    public DateTimeOffset? LastConnectedAt { get; set; }
 }
 
 public sealed class GuidevaultLaunchBoxIntegrationStore
@@ -9310,6 +9388,7 @@ public sealed class GuidevaultLaunchBoxIntegrationStore
     private GuidevaultLaunchBoxIntegrationData _data;
     private GuidevaultLaunchBoxSyncJobStatus _job = new();
     private DateTimeOffset? _connectedSinceBootAt;
+    private DateTimeOffset? _lastConnectedAt;
     private CancellationTokenSource? _jobCancellation;
     private int _jobSequence;
 
@@ -9370,16 +9449,19 @@ public sealed class GuidevaultLaunchBoxIntegrationStore
             return new GuidevaultLaunchBoxConnectionState
             {
                 ConnectedSinceBoot = _connectedSinceBootAt.HasValue,
-                ConnectedSinceBootAt = _connectedSinceBootAt
+                ConnectedSinceBootAt = _connectedSinceBootAt,
+                LastConnectedAt = _lastConnectedAt
             };
         }
     }
 
-    public void MarkConnectedSinceBoot()
+    public void MarkConnectedSinceBoot(bool connectorActivity = true)
     {
         lock (_gate)
         {
-            _connectedSinceBootAt ??= DateTimeOffset.UtcNow;
+            var now = DateTimeOffset.UtcNow;
+            if (connectorActivity) _lastConnectedAt = now;
+            _connectedSinceBootAt ??= now;
         }
     }
 
@@ -9450,11 +9532,24 @@ public sealed class GuidevaultLaunchBoxIntegrationStore
 
         lock (_gate)
         {
+            var previousById = _data.Games.GroupBy(game => game.Id, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(group => group.Key, group => group.First(), StringComparer.OrdinalIgnoreCase);
+            foreach (var game in games)
+            {
+                if (!previousById.TryGetValue(game.Id, out var previous)
+                    || !string.Equals(CleanPlatformKey(game.Platform), CleanPlatformKey(previous.Platform), StringComparison.OrdinalIgnoreCase)) continue;
+                if (string.IsNullOrWhiteSpace(game.SortTitle)) game.SortTitle = previous.SortTitle;
+                if (string.IsNullOrWhiteSpace(game.Region)) game.Region = previous.Region;
+                if (string.IsNullOrWhiteSpace(game.ReleaseYear)) game.ReleaseYear = previous.ReleaseYear;
+                if (string.IsNullOrWhiteSpace(game.Series)) game.Series = previous.Series;
+                if (string.IsNullOrWhiteSpace(game.DatabaseId)) game.DatabaseId = previous.DatabaseId;
+                if (string.IsNullOrWhiteSpace(game.Developer)) game.Developer = previous.Developer;
+                if (string.IsNullOrWhiteSpace(game.Publisher)) game.Publisher = previous.Publisher;
+            }
             _data.Source = string.IsNullOrWhiteSpace(safeRequest.Source) ? "LaunchBox" : safeRequest.Source.Trim();
             _data.LaunchBoxRoot = safeRequest.LaunchBoxRoot?.Trim() ?? string.Empty;
             _data.PluginVersion = safeRequest.PluginVersion?.Trim() ?? string.Empty;
             _data.LastSyncedAt = DateTimeOffset.UtcNow;
-            _connectedSinceBootAt ??= _data.LastSyncedAt;
 
             if (mergeSelectedPlatforms)
             {
@@ -9483,9 +9578,12 @@ public sealed class GuidevaultLaunchBoxIntegrationStore
                 .ToList();
 
             Save();
+            _connectedSinceBootAt ??= _data.LastSyncedAt;
+            if (!string.Equals(_data.Source, "LaunchBox XML", StringComparison.OrdinalIgnoreCase))
+                _lastConnectedAt = _data.LastSyncedAt;
             var message = mergeSelectedPlatforms
                 ? $"LaunchBox selected platform sync imported {games.Count} game(s) across {selectedPlatforms.Count} platform(s). Other previously synced platforms were preserved."
-                : "LaunchBox games imported. Matching will run in the background.";
+                : "LaunchBox games imported. No automatic matching was started.";
             return BuildImportResultLocked(message);
         }
     }
@@ -11490,15 +11588,21 @@ public static class GuidevaultLaunchBoxMatcher
         };
     }
 
-    public static GuidevaultLaunchBoxOpenResult ResolveOpenRequest(GuidevaultLaunchBoxIntegrationData data, IReadOnlyList<LibraryItem> guidevaultItems, GuidevaultLaunchBoxOpenRequest? request, string baseUrl)
+    public static GuidevaultLaunchBoxOpenResult ResolveOpenRequest(GuidevaultLaunchBoxIntegrationData data, IReadOnlyList<LibraryItem> guidevaultItems, GuidevaultLaunchBoxOpenRequest? request, string baseUrl, bool requireExactItemId = false)
     {
         var payload = request ?? new GuidevaultLaunchBoxOpenRequest();
-        var itemId = (payload.GuideVaultItemId ?? payload.ItemId ?? string.Empty).Trim();
+        var itemId = (string.IsNullOrWhiteSpace(payload.GuideVaultItemId) ? payload.ItemId ?? string.Empty : payload.GuideVaultItemId).Trim();
         LibraryItem? item = null;
         if (!string.IsNullOrWhiteSpace(itemId))
+        {
             item = guidevaultItems.FirstOrDefault(i => string.Equals(i.Id, itemId, StringComparison.OrdinalIgnoreCase));
+            // Do not substitute another document when an authenticated caller
+            // explicitly requests a missing or inaccessible item identifier.
+            if (item is null && requireExactItemId)
+                return new GuidevaultLaunchBoxOpenResult { Found = false, Message = "Requested GuideVault item was not found." };
+        }
 
-        var matchType = NormalizeMatchType(payload.MatchType ?? payload.Kind);
+        var matchType = NormalizeMatchType(string.IsNullOrWhiteSpace(payload.MatchType) ? payload.Kind : payload.MatchType);
         if (item is null)
         {
             var gameId = (payload.LaunchBoxGameId ?? string.Empty).Trim();
@@ -12350,6 +12454,35 @@ internal sealed class GuidevaultLaunchBoxBrowserLoginRecord
     public DateTimeOffset ExpiresAt { get; set; } = DateTimeOffset.UtcNow.AddMinutes(3);
 }
 
+public static class GuidevaultBrowserLoginTarget
+{
+    public static bool TryNormalize(string? input, string baseUrl, out string target)
+    {
+        target = "/";
+        if (string.IsNullOrWhiteSpace(input)) return true;
+        var value = input.Trim();
+        if (value.Any(char.IsControl) || value.Contains('\\') || value.StartsWith("//", StringComparison.Ordinal)) return false;
+        if (!Uri.TryCreate(baseUrl, UriKind.Absolute, out var origin) ||
+            (origin.Scheme != Uri.UriSchemeHttp && origin.Scheme != Uri.UriSchemeHttps) ||
+            origin.UserInfo.Length != 0) return false;
+        Uri? destination;
+        if (value.StartsWith("/", StringComparison.Ordinal))
+        {
+            if (!Uri.TryCreate(origin, value, out destination)) return false;
+        }
+        else if (!Uri.TryCreate(value, UriKind.Absolute, out destination)) return false;
+        if (destination.Scheme != origin.Scheme || destination.Host != origin.Host ||
+            destination.Port != origin.Port || destination.UserInfo.Length != 0) return false;
+        var path = destination.AbsolutePath;
+        var decoded = Uri.UnescapeDataString(path);
+        if (!path.StartsWith("/", StringComparison.Ordinal) ||
+            decoded.StartsWith("//", StringComparison.Ordinal) || decoded.Contains('\\') ||
+            decoded.Any(char.IsControl)) return false;
+        target = destination.PathAndQuery + destination.Fragment;
+        return true;
+    }
+}
+
 internal sealed class GuidevaultLaunchBoxBrowserLoginStore
 {
     private readonly object syncRoot = new();
@@ -12362,10 +12495,8 @@ internal sealed class GuidevaultLaunchBoxBrowserLoginStore
     {
         var username = authenticatedUser.Username.Trim();
         var email = authenticatedUser.Email.Trim();
-        var target = (payload?.TargetUrl ?? string.Empty).Trim();
-        if (string.IsNullOrWhiteSpace(target)
-            || !target.StartsWith("/", StringComparison.Ordinal)
-            || target.StartsWith("//", StringComparison.Ordinal)) target = "/";
+        if (!GuidevaultBrowserLoginTarget.TryNormalize(payload?.TargetUrl, baseUrl, out var target))
+            return new GuidevaultLaunchBoxBrowserLoginLinkResult { Message = "Invalid GuideVault reader target." };
 
         var now = DateTimeOffset.UtcNow;
         var token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
@@ -12432,13 +12563,14 @@ public sealed class GuidevaultLaunchBoxOpenSignal
     public string Message { get; set; } = string.Empty;
 }
 
-internal sealed class GuidevaultLaunchBoxOpenSignalStore
+public sealed class GuidevaultLaunchBoxOpenSignalStore
 {
     private readonly object syncRoot = new();
     private long nextSignalId;
-    private GuidevaultLaunchBoxOpenSignal? latest;
+    private GuidevaultLaunchBoxOpenSignal? latestLegacy;
+    private readonly Dictionary<string, GuidevaultLaunchBoxOpenSignal> latestByUser = new(StringComparer.OrdinalIgnoreCase);
 
-    public GuidevaultLaunchBoxOpenSignal Enqueue(GuidevaultLaunchBoxOpenResult result)
+    public GuidevaultLaunchBoxOpenSignal Enqueue(GuidevaultLaunchBoxOpenResult result, string? userId)
     {
         lock (syncRoot)
         {
@@ -12457,15 +12589,20 @@ internal sealed class GuidevaultLaunchBoxOpenSignalStore
                 DetailsUrl = result.DetailsUrl,
                 Message = result.Message
             };
-            latest = signal;
+            if (string.IsNullOrWhiteSpace(userId)) latestLegacy = signal;
+            else latestByUser[userId] = signal;
             return signal;
         }
     }
 
-    public GuidevaultLaunchBoxOpenSignal? GetLatestAfter(long afterSignalId)
+    public GuidevaultLaunchBoxOpenSignal? GetLatestAfter(long afterSignalId, string userId, bool allowLegacyBroadcast)
     {
         lock (syncRoot)
         {
+            latestByUser.TryGetValue(userId, out var latest);
+            if (allowLegacyBroadcast && latestLegacy is not null
+                && (latest is null || latestLegacy.SignalId > latest.SignalId))
+                latest = latestLegacy;
             return latest is not null && latest.SignalId > afterSignalId ? latest : null;
         }
     }
@@ -13547,6 +13684,35 @@ public sealed class GuidevaultUserInviteRequest
 
 public sealed record GuidevaultUserInviteResult(GuidevaultUserRecord User);
 
+// Phase 2B: explicit opt-in enforcement until the external Windows connector
+// has been verified. The credential-based browser login link is not exempted
+// here; it continues to validate its own credentials at its existing handler.
+public static class GuidevaultLaunchBoxIngressPolicy
+{
+    public const string SessionCookieName = "guidevault_session";
+
+    public static bool RequireAuthentication(string? value) => value?.Trim() switch
+    {
+        null or "" or "0" => false,
+        "1" => true,
+        _ => throw new InvalidOperationException("GUIDEVAULT_REQUIRE_AUTHENTICATED_LAUNCHBOX_INGRESS must be 0 or 1.")
+    };
+
+    public static bool IsOpen(HttpRequest request) =>
+        HttpMethods.IsPost(request.Method) && HasPath(request, "/api/integrations/launchbox/open");
+
+    public static bool IsPending(HttpRequest request) =>
+        (HttpMethods.IsGet(request.Method) || HttpMethods.IsHead(request.Method))
+        && HasPath(request, "/api/integrations/launchbox/open/pending");
+
+    public static bool AllowsAnonymous(HttpRequest request, bool requireAuthentication) =>
+        !requireAuthentication && !request.Cookies.ContainsKey(SessionCookieName)
+        && (IsOpen(request) || (HttpMethods.IsPost(request.Method) && HasPath(request, "/api/integrations/launchbox/sync")));
+
+    private static bool HasPath(HttpRequest request, string expected) =>
+        string.Equals(request.Path.Value?.TrimEnd('/'), expected, StringComparison.OrdinalIgnoreCase);
+}
+
 public static class GuidevaultAuthorization
 {
     private static readonly string[] AdministrativeGetPrefixes =
@@ -13583,10 +13749,15 @@ public static class GuidevaultAuthorization
             && path.EndsWith("/file", StringComparison.OrdinalIgnoreCase))
             return user.HasPermission("Download") || Denied("Download permission is required.", out message);
 
+        if (GuidevaultLaunchBoxIngressPolicy.IsOpen(request) || GuidevaultLaunchBoxIngressPolicy.IsPending(request))
+            return user.HasPermission("Read Only") || Denied("Read Only permission is required.", out message);
+
         if (HttpMethods.IsGet(request.Method) || HttpMethods.IsHead(request.Method))
         {
-            if (path.Equals("/api/integrations/launchbox/open/pending", StringComparison.OrdinalIgnoreCase)
-                || path.Equals("/api/tasks", StringComparison.OrdinalIgnoreCase)) return true;
+            if (path.Equals("/api/tasks", StringComparison.OrdinalIgnoreCase)) return true;
+            if (path.StartsWith("/api/items/", StringComparison.OrdinalIgnoreCase)
+                && path.EndsWith("/metadata/provenance", StringComparison.OrdinalIgnoreCase))
+                return Denied("Administrator access is required.", out message);
             if (AdministrativeGetPrefixes.Any(prefix => path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)))
                 return Denied("Administrator access is required.", out message);
             if (path.StartsWith("/api/client/", StringComparison.OrdinalIgnoreCase))
@@ -15066,7 +15237,93 @@ public sealed record ItemMetadataUpdate(
     string? LaunchBoxMatchStatus = null,
     string? LaunchBoxMatchSource = null,
     string? LaunchBoxMatchedAt = null,
-    Dictionary<string, MetadataFieldLock>? MetadataLocks = null);
+    Dictionary<string, MetadataFieldLock>? MetadataLocks = null,
+    Dictionary<string, MetadataFieldProvenance>? FieldProvenance = null);
+
+// Issue #25B: a blank import is not an instruction to delete metadata.
+public static class MetadataWriteSafeguards
+{
+    public static ItemMetadataUpdate PreserveBlankImports(ItemMetadataUpdate update, bool allowExplicitClears = false)
+    {
+        static string? Nonblank(string? value) => string.IsNullOrWhiteSpace(value) ? null : value;
+        string[]? List(string[]? values)
+        {
+            if (values is null) return null;
+            var cleaned = values.Where(value => !string.IsNullOrWhiteSpace(value)).ToArray();
+            return cleaned.Length > 0 || allowExplicitClears ? cleaned : null;
+        }
+        return update with
+        {
+            Title = Nonblank(update.Title),
+            Kind = Nonblank(update.Kind),
+            System = Nonblank(update.System),
+            Category = Nonblank(update.Category),
+            Publisher = Nonblank(update.Publisher),
+            Year = Nonblank(update.Year),
+            Summary = allowExplicitClears ? update.Summary : Nonblank(update.Summary),
+            Series = Nonblank(update.Series),
+            Writer = Nonblank(update.Writer),
+            IssueNumber = Nonblank(update.IssueNumber),
+            Rating = Nonblank(update.Rating),
+            WebLink = Nonblank(update.WebLink),
+            Asin = Nonblank(update.Asin),
+            Isbn10 = Nonblank(update.Isbn10),
+            Isbn13 = Nonblank(update.Isbn13),
+            LanguageTag = Nonblank(update.LanguageTag),
+            PlatformMatchTitle = Nonblank(update.PlatformMatchTitle),
+            PlatformResolverSource = Nonblank(update.PlatformResolverSource),
+            MagazineTitle = Nonblank(update.MagazineTitle),
+            Volume = Nonblank(update.Volume),
+            CoverDate = Nonblank(update.CoverDate),
+            PublicationDate = Nonblank(update.PublicationDate),
+            Region = Nonblank(update.Region),
+            PlatformFocus = Nonblank(update.PlatformFocus),
+            PrimarySystem = Nonblank(update.PrimarySystem),
+            MagazineCategory = Nonblank(update.MagazineCategory),
+            CoverSubject = allowExplicitClears ? update.CoverSubject : Nonblank(update.CoverSubject),
+            BarcodeUpcIssn = Nonblank(update.BarcodeUpcIssn),
+            Issn = Nonblank(update.Issn),
+            GameTitle = Nonblank(update.GameTitle),
+            GuideType = Nonblank(update.GuideType),
+            Edition = Nonblank(update.Edition),
+            Franchise = Nonblank(update.Franchise),
+            Developer = Nonblank(update.Developer),
+            GamePublisher = Nonblank(update.GamePublisher),
+            GameReleaseYear = Nonblank(update.GameReleaseYear),
+            Genre = Nonblank(update.Genre),
+            ManualTitle = Nonblank(update.ManualTitle),
+            ManualType = Nonblank(update.ManualType),
+            ControlScheme = Nonblank(update.ControlScheme),
+            WarrantySupport = Nonblank(update.WarrantySupport),
+            MetadataSource = Nonblank(update.MetadataSource),
+            MetadataStatus = Nonblank(update.MetadataStatus),
+            Notes = Nonblank(update.Notes),
+            LaunchBoxGameId = Nonblank(update.LaunchBoxGameId),
+            LaunchBoxGameTitle = Nonblank(update.LaunchBoxGameTitle),
+            LaunchBoxPlatform = Nonblank(update.LaunchBoxPlatform),
+            LaunchBoxDatabaseId = Nonblank(update.LaunchBoxDatabaseId),
+            LaunchBoxMatchType = Nonblank(update.LaunchBoxMatchType),
+            LaunchBoxMatchStatus = Nonblank(update.LaunchBoxMatchStatus),
+            LaunchBoxMatchSource = Nonblank(update.LaunchBoxMatchSource),
+            LaunchBoxMatchedAt = Nonblank(update.LaunchBoxMatchedAt),
+            Tags = update.Tags?.Any(value => !string.IsNullOrWhiteSpace(value)) == true ? List(update.Tags) : null,
+            AssociatedPlatforms = List(update.AssociatedPlatforms),
+            FeaturedGames = List(update.FeaturedGames),
+            MentionedGames = List(update.MentionedGames),
+            FeaturedPlatforms = List(update.FeaturedPlatforms),
+            SpecialFeatures = List(update.SpecialFeatures),
+            IncludedExtras = List(update.IncludedExtras),
+            CoveredGames = List(update.CoveredGames),
+            CoveredPlatforms = List(update.CoveredPlatforms),
+            GuideTopics = List(update.GuideTopics),
+            CharactersCovered = List(update.CharactersCovered),
+            LocationsCovered = List(update.LocationsCovered),
+            IncludedSections = List(update.IncludedSections),
+            ItemsCovered = List(update.ItemsCovered),
+            PageCount = update.PageCount is > 0 ? update.PageCount : null
+        };
+    }
+}
 
 public static class MagazineIdentifiers
 {
@@ -15253,7 +15510,7 @@ public static class ItemMetadataJsonReader
                 .Select(v => v!.Trim())),
             JsonValueKind.True => "true",
             JsonValueKind.False => "false",
-            JsonValueKind.Null => string.Empty,
+            JsonValueKind.Null => null,
             _ => value.ToString()
         };
     }
@@ -15263,8 +15520,10 @@ public static class ItemMetadataJsonReader
         if (!TryGetProperty(json, camelName, out var value)) return null;
         if (value.ValueKind == JsonValueKind.Array)
         {
+            // Malformed arrays are not a request to erase an existing list.
+            if (value.EnumerateArray().Any(v => v.ValueKind != JsonValueKind.String)) return null;
             return value.EnumerateArray()
-                .Select(v => v.ValueKind == JsonValueKind.String ? v.GetString() : v.ToString())
+                .Select(v => v.GetString())
                 .Where(HasText)
                 .Select(v => v!.Trim())
                 .Distinct(StringComparer.OrdinalIgnoreCase)
@@ -15276,7 +15535,8 @@ public static class ItemMetadataJsonReader
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToArray() ?? Array.Empty<string>();
         }
-        return Array.Empty<string>();
+        // Invalid/null values are absent, not an explicitly empty array.
+        return null;
     }
 
     private static int? GetInt(JsonElement json, string camelName)
@@ -15345,7 +15605,8 @@ public static class ItemMetadataJsonReader
     private static bool HasText(string? value) => !string.IsNullOrWhiteSpace(value);
 }
 
-public sealed record BulkMetadataUpdateRequest(string Id, ItemMetadataUpdate Update, bool OverwriteLockedFields = false);
+public sealed record BulkMetadataUpdateRequest(string Id, ItemMetadataUpdate Update, bool OverwriteLockedFields = false, bool AllowExplicitClears = false,
+    MetadataWriteContext? WriteContext = null, LibraryItem? CurrentItem = null, string? ExpectedRevision = null, bool AllowLockChanges = false, IReadOnlySet<string>? ConflictApprovals = null);
 
 public static class BulkMetadataJsonReader
 {
@@ -15367,10 +15628,29 @@ public static class BulkMetadataJsonReader
             var metadataPayload = ResolveMetadataPayload(entry);
             if (metadataPayload.ValueKind != JsonValueKind.Object) continue;
 
-            results.Add(new BulkMetadataUpdateRequest(id.Trim(), ItemMetadataJsonReader.Read(metadataPayload), rowOverwriteLockedFields));
+            var update = ItemMetadataJsonReader.Read(metadataPayload);
+            results.Add(new BulkMetadataUpdateRequest(id.Trim(), update, rowOverwriteLockedFields,
+                MetadataPayloadOptions.AllowExplicitClears(metadataPayload),
+                new MetadataWriteContext("Bulk metadata save", update.MetadataSource, FieldSources: MetadataWriteContext.ReadFieldSources(entry)), ExpectedRevision: GetString(entry, "revision"), ConflictApprovals: ReadConflictApprovals(entry)));
         }
 
         return results;
+    }
+
+    private static IReadOnlySet<string>? ReadConflictApprovals(JsonElement entry)
+    {
+        if (!TryGetProperty(entry, "conflictApprovals", out var value) || value.ValueKind == JsonValueKind.Null) return null;
+        if (value.ValueKind != JsonValueKind.Array || value.GetArrayLength() > 80)
+            throw new ArgumentException("Invalid metadata conflict approvals.");
+        var tokens = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var token in value.EnumerateArray())
+        {
+            if (token.ValueKind != JsonValueKind.String || token.GetString() is not string text ||
+                text.Length != 64 || text.Any(c => !Uri.IsHexDigit(c)))
+                throw new ArgumentException("Invalid metadata conflict approval token.");
+            tokens.Add(text);
+        }
+        return tokens;
     }
 
     private static JsonElement ResolveUpdatesArray(JsonElement payload)
@@ -15653,10 +15933,19 @@ public static class MetadataStatusHelper
 
 public static class MetadataPayloadOptions
 {
-    public static bool OverwriteLockedFields(JsonElement payload)
+    public static bool OverwriteLockedFields(JsonElement payload) => Flag(payload, "overwriteLockedFields");
+    public static bool AllowExplicitClears(JsonElement payload) => Flag(payload, "allowExplicitClears");
+
+    // Lock mutations come from the dedicated lock control, not imported metadata.
+    public static bool IsLockOnlyUpdate(JsonElement payload) =>
+        payload.ValueKind == JsonValueKind.Object
+        && TryGet(payload, "metadataLocks", out var locks) && locks.ValueKind == JsonValueKind.Object
+        && payload.EnumerateObject().All(property => property.Name.Equals("metadataLocks", StringComparison.OrdinalIgnoreCase));
+
+    private static bool Flag(JsonElement payload, string name)
     {
         if (payload.ValueKind != JsonValueKind.Object) return false;
-        if (!TryGet(payload, "overwriteLockedFields", out var value)) return false;
+        if (!TryGet(payload, name, out var value)) return false;
         return value.ValueKind switch
         {
             JsonValueKind.True => true,
@@ -15738,13 +16027,6 @@ public static class MetadataLockHelper
             if (locks.TryGetValue(key, out var fieldLock) && fieldLock.Locked) return true;
         }
         return false;
-    }
-
-    public static bool ShouldRespectLocks(ItemMetadataUpdate update)
-    {
-        var source = update.MetadataSource?.Trim() ?? string.Empty;
-        if (string.IsNullOrWhiteSpace(source)) return false;
-        return !source.Contains("Manual edit", StringComparison.OrdinalIgnoreCase);
     }
 
     public static ItemMetadataUpdate FilterLockedFields(ItemMetadataUpdate update, Dictionary<string, MetadataFieldLock>? locks)
@@ -16040,7 +16322,7 @@ public sealed class MetadataStore
             if(!SameCatalogOverride(before,expected))throw new InvalidOperationException("Metadata changed during analysis. Run Scan Magazine again.");
             if(before?.Removed==true||GuidevaultDocumentIndex.CatalogFingerprint(item)!=plan.Fingerprint)throw new InvalidOperationException("The magazine changed during analysis.");
             if(plan.Changes.Count==0)return item;
-            var after=MergeMetadataUpdate(before,plan.Update);
+            var after=MergeWithProvenance(item.Id,before,plan.Update,item,new MetadataWriteContext("Magazine catalog", KnownSource: "Magazine document catalog"));
             var dir=DocumentCatalogJournalDirectory(root,item.Id);Directory.CreateDirectory(dir);
             var file=Path.Combine(dir,DateTime.UtcNow.Ticks.ToString("D19")+"-"+Guid.NewGuid().ToString("N")+".json");
             var journal=new DocumentCatalogJournal(item.Id,plan.Fingerprint,DateTimeOffset.UtcNow,item,before,after,plan.Changes.ToArray());
@@ -16084,19 +16366,41 @@ public sealed class MetadataStore
         }
     }
 
-    public ItemMetadataUpdate PrepareIncomingOverride(string id, ItemMetadataUpdate update, bool overwriteLockedFields = false, string? kindHint = null)
+    public ItemMetadataUpdate PrepareIncomingOverride(string id, ItemMetadataUpdate update, bool overwriteLockedFields = false,
+        string? kindHint = null, LibraryItem? currentItem = null, bool allowExplicitClears = false, bool allowLockChanges = false)
     {
         lock (_gate)
         {
             _overrides.TryGetValue(id, out var existing);
-            var effectiveKind = First(update.Kind, First(existing?.Kind, kindHint ?? string.Empty));
-            update = ApplyManualYearRule(update, effectiveKind);
-            if (!overwriteLockedFields && MetadataLockHelper.ShouldRespectLocks(update))
+            update = MetadataWriteSafeguards.PreserveBlankImports(update, allowExplicitClears);
+            // Do not import lock changes out of CSV, native files or enrichment.
+            // The lock-only endpoint payload is the explicit user action.
+            if (!allowLockChanges) update = update with { MetadataLocks = null };
+            else if (existing?.MetadataLocks is null && currentItem?.MetadataLocks is not null && update.MetadataLocks is not null)
             {
-                update = MetadataLockHelper.FilterLockedFields(update, existing?.MetadataLocks);
-                update = ApplyManualYearRule(update, effectiveKind);
+                var lockPatch = new Dictionary<string, MetadataFieldLock>(currentItem.MetadataLocks, StringComparer.OrdinalIgnoreCase);
+                foreach (var pair in update.MetadataLocks) lockPatch[pair.Key] = pair.Value;
+                update = update with { MetadataLocks = lockPatch };
             }
-            return update;
+            var priorKind = First(existing?.Kind, currentItem?.Kind ?? kindHint ?? string.Empty);
+            var effectiveKind = First(update.Kind, priorKind);
+            if (!overwriteLockedFields)
+            {
+                // A persisted empty lock map represents an explicit unlock; when
+                // no server lock override exists, honor locks from native metadata.
+                var locks = MetadataLockHelper.NormalizeLocks(existing?.MetadataLocks ?? currentItem?.MetadataLocks);
+                update = MetadataLockHelper.FilterLockedFields(update, locks);
+                effectiveKind = First(update.Kind, priorKind);
+                if ((effectiveKind.Equals("Manual", StringComparison.OrdinalIgnoreCase)
+                    || priorKind.Equals("Manual", StringComparison.OrdinalIgnoreCase))
+                    && MetadataLockHelper.IsLocked(locks, "year", "publishYear", "gameReleaseYear"))
+                {
+                    // The manual Year/GameReleaseYear mirror must not bypass either lock.
+                    update = update with { Year = null, GameReleaseYear = null };
+                }
+            }
+            update = GuidevaultMetadataCanonicalization.Normalize(update, effectiveKind).Update;
+            return ApplyManualYearRule(update, effectiveKind);
         }
     }
 
@@ -16158,14 +16462,111 @@ public sealed class MetadataStore
     private static string First(string? candidate, string fallback) => string.IsNullOrWhiteSpace(candidate) ? fallback : candidate.Trim();
     private static string[] CleanDistinct(IEnumerable<string> values) => values.Where(v => !string.IsNullOrWhiteSpace(v)).Select(v => v.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
 
-    public void MergeOverride(string id, ItemMetadataUpdate update)
+    // Compute effective values using the same store read path, without persisting
+    // the temporary record. Caller holds _gate (Monitor is re-entrant).
+    private ItemMetadataUpdate MergeWithProvenance(string id, ItemMetadataUpdate? before, ItemMetadataUpdate update,
+        LibraryItem? currentItem, MetadataWriteContext? context)
+    {
+        var after = MergeMetadataUpdate(before, update);
+        if (context is null) return after; // internal preservation/move; no new provenance
+        if (currentItem is null) return GuidevaultMetadataProvenance.Track(before, after, null, null, context, DateTimeOffset.UtcNow);
+        var visibleBefore = ApplyOverride(currentItem);
+        _overrides[id] = after;
+        try
+        {
+            var visibleAfter = ApplyOverride(currentItem);
+            return GuidevaultMetadataProvenance.Track(before, after, visibleBefore, visibleAfter, context, DateTimeOffset.UtcNow);
+        }
+        finally
+        {
+            if (before is null) _overrides.Remove(id); else _overrides[id] = before;
+        }
+    }
+
+    public IReadOnlyList<GuidevaultMetadataProvenance.Row> DescribeProvenance(LibraryItem item)
+    {
+        lock (_gate)
+        {
+            _overrides.TryGetValue(item.Id, out var existing);
+            return GuidevaultMetadataProvenance.Describe(ApplyOverride(item), existing);
+        }
+    }
+
+    public void MergeOverride(string id, ItemMetadataUpdate update, LibraryItem? currentItem = null,
+        MetadataWriteContext? context = null)
     {
         if (string.IsNullOrWhiteSpace(id)) return;
         lock (_gate)
         {
             _overrides.TryGetValue(id, out var existing);
-            _overrides[id] = MergeMetadataUpdate(existing, update);
-            Persist();
+            _overrides[id] = MergeWithProvenance(id, existing, update, currentItem, context);
+            try { Persist(); }
+            catch { if (existing is null) _overrides.Remove(id); else _overrides[id] = existing; throw; }
+        }
+    }
+
+    // Preview and commit use the same policy, with revision checks and persistence
+    // inside the store lock. No chunk is partly applied on a stale revision.
+    public IReadOnlyList<MetadataWriteOutcome> ResolveIncomingBatch(IEnumerable<BulkMetadataUpdateRequest> updates, bool previewOnly = false)
+    {
+        lock (_gate)
+        {
+            var requests = updates.ToArray();
+            if (requests.Select(r => r.Id).Distinct(_overrides.Comparer).Count() != requests.Length)
+                throw new ArgumentException("Duplicate metadata item ids in one batch.");
+            var originals = new Dictionary<string, ItemMetadataUpdate?>(_overrides.Comparer);
+            var outcomes = new List<MetadataWriteOutcome>();
+            foreach (var request in requests)
+            {
+                _overrides.TryGetValue(request.Id, out var existing);
+                var visible = request.CurrentItem is null ? null : ApplyOverride(request.CurrentItem);
+                var context = request.WriteContext ?? new MetadataWriteContext("Metadata import");
+                var explicitOverride = request.OverwriteLockedFields && context.KnownSource is null &&
+                    context.ReportedSource == "Manual edit" && (context.FieldSources is null || context.FieldSources.Values.All(s => s == "Manual edit"));
+                var incoming = request.Update;
+                if ((incoming.Kind ?? visible?.Kind ?? existing?.Kind) == "Magazine" &&
+                    MagazineIdentifiers.LegacyIssn(incoming.BarcodeUpcIssn) is string legacy)
+                    incoming = incoming with { Issn = incoming.Issn ?? legacy, BarcodeUpcIssn = null };
+                var prepared = PrepareIncomingOverride(request.Id, incoming, explicitOverride,
+                    visible?.Kind, visible, request.AllowExplicitClears, request.AllowLockChanges);
+                if (!explicitOverride && visible?.Kind == "Magazine" && prepared.PublicationDate is not null &&
+                    MetadataLockHelper.IsLocked(existing?.MetadataLocks ?? visible.MetadataLocks, "year", "publishYear"))
+                {
+                    var derivedYear = System.Text.RegularExpressions.Regex.Match(prepared.PublicationDate, @"\b(?:19|20)\d{2}\b");
+                    if (derivedYear.Success && derivedYear.Value != visible.Year) prepared = prepared with { PublicationDate = null };
+                }
+                var approvals = previewOnly ? null : request.ConflictApprovals;
+                if (approvals is { Count: > 0 } && (string.IsNullOrWhiteSpace(request.ExpectedRevision) || request.OverwriteLockedFields))
+                    throw new MetadataPreviewExpiredException(request.Id);
+                var outcome = GuidevaultMetadataConflictPolicy.Evaluate(request.Id, prepared, existing, visible, context, incoming, approvals);
+                if (request.ExpectedRevision is not null && !string.Equals(request.ExpectedRevision, outcome.Revision, StringComparison.Ordinal))
+                    throw new MetadataPreviewExpiredException(request.Id);
+                originals.Add(request.Id, existing);
+                outcomes.Add(outcome);
+            }
+            if (previewOnly) return outcomes;
+            try
+            {
+                for (var i = 0; i < requests.Length; i++)
+                {
+                    var request = requests[i];
+                    var outcome = outcomes[i];
+                    var before = originals[request.Id];
+                    if (outcome.Update == new ItemMetadataUpdate()) continue;
+                    var after = MergeWithProvenance(request.Id, before, outcome.Update, request.CurrentItem, request.WriteContext);
+                    // A held/no-op import must not create an empty override or rewrite attribution.
+                    if (JsonSerializer.Serialize(after) != JsonSerializer.Serialize(before ?? new ItemMetadataUpdate()))
+                        _overrides[request.Id] = after;
+                }
+                if (originals.Any(pair => _overrides.GetValueOrDefault(pair.Key) != pair.Value)) Persist();
+                return outcomes;
+            }
+            catch
+            {
+                foreach (var pair in originals)
+                    if (pair.Value is null) _overrides.Remove(pair.Key); else _overrides[pair.Key] = pair.Value;
+                throw;
+            }
         }
     }
 
@@ -16174,16 +16575,25 @@ public sealed class MetadataStore
         if (updates is null) return;
         lock (_gate)
         {
-            var changed = false;
-            foreach (var request in updates)
+            var originals = new Dictionary<string, ItemMetadataUpdate?>(_overrides.Comparer);
+            try
             {
-                if (string.IsNullOrWhiteSpace(request.Id)) continue;
-                _overrides.TryGetValue(request.Id, out var existing);
-                _overrides[request.Id] = MergeMetadataUpdate(existing, request.Update);
-                changed = true;
+                foreach (var request in updates)
+                {
+                    if (string.IsNullOrWhiteSpace(request.Id)) continue;
+                    _overrides.TryGetValue(request.Id, out var existing);
+                    originals.TryAdd(request.Id, existing);
+                    _overrides[request.Id] = MergeWithProvenance(request.Id, existing, request.Update,
+                        request.CurrentItem, request.WriteContext);
+                }
+                if (originals.Count > 0) Persist();
             }
-
-            if (changed) Persist();
+            catch
+            {
+                foreach (var pair in originals)
+                    if (pair.Value is null) _overrides.Remove(pair.Key); else _overrides[pair.Key] = pair.Value;
+                throw;
+            }
         }
     }
 
@@ -16264,7 +16674,8 @@ public sealed class MetadataStore
             LaunchBoxMatchStatus: update.LaunchBoxMatchStatus ?? existing?.LaunchBoxMatchStatus,
             LaunchBoxMatchSource: update.LaunchBoxMatchSource ?? existing?.LaunchBoxMatchSource,
             LaunchBoxMatchedAt: update.LaunchBoxMatchedAt ?? existing?.LaunchBoxMatchedAt,
-            MetadataLocks: MetadataLockHelper.MergeLocks(existing?.MetadataLocks, update.MetadataLocks));
+            MetadataLocks: MetadataLockHelper.MergeLocks(existing?.MetadataLocks, update.MetadataLocks),
+            FieldProvenance: existing?.FieldProvenance);
     }
 }
 
@@ -22663,7 +23074,7 @@ static class GuidevaultLibraryIoGate
 
 static class GuidevaultBuildInfo
 {
-    public const string Version = "1.4.2";
+    public const string Version = "1.5.0";
 }
 
 // GUIDEVAULT_SETTINGS_POLISH_V1

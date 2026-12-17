@@ -1,5 +1,6 @@
 using System.IO.Compression;
 using System.Text.Json;
+using Microsoft.AspNetCore.Http;
 
 const string platform = "Super Nintendo Entertainment System";
 GuidevaultLaunchBoxGame Game(string id, string name, string alias, string region = "North America") => new()
@@ -8,6 +9,28 @@ LibraryItem Manual(string id, string name, string region = "North America") => J
 { Id = id, Title = name, GameTitle = name, ManualTitle = name, Kind = "Manual", System = platform, Region = region,
     PrimarySystem = platform, PlatformFocus = "", GameReleaseYear = "", Year = "", AssociatedPlatforms = Array.Empty<string>(), CoveredPlatforms = Array.Empty<string>() }))!;
 void Require(bool condition, string message) { if (!condition) throw new Exception(message); }
+// DreamPause supplies absolute reader URLs; preserve the exact same-origin deep link.
+const string loginOrigin = "https://guidevault.example";
+Require(GuidevaultBrowserLoginTarget.TryNormalize(loginOrigin + "/?read=manual1&launchbox=1", loginOrigin, out var absoluteReaderTarget)
+    && absoluteReaderTarget == "/?read=manual1&launchbox=1", "Absolute DreamPause reader target was lost");
+Require(GuidevaultBrowserLoginTarget.TryNormalize("/?read=guide1", loginOrigin, out var relativeReaderTarget)
+    && relativeReaderTarget == "/?read=guide1", "Relative connector reader target was lost");
+foreach (var unsafeTarget in new[] { "//evil.example/", "https://evil.example/", "http://guidevault.example/", "/\\evil.example/", "/%2fevil.example/", "https://user@guidevault.example/", "javascript:alert(1)" })
+    Require(!GuidevaultBrowserLoginTarget.TryNormalize(unsafeTarget, loginOrigin, out _), "Unsafe browser login target accepted: " + unsafeTarget);
+// Resolve the checked-out web root from the test assembly, independent of the working directory.
+DirectoryInfo? sourceDir = new DirectoryInfo(AppContext.BaseDirectory);
+while (sourceDir != null && !Directory.Exists(Path.Combine(sourceDir.FullName, "src", "Guidevault.Web", "wwwroot")))
+    sourceDir = sourceDir.Parent;
+Require(sourceDir != null, "GuideVault source web root not found for icon validation");
+var webRoot = Path.Combine(sourceDir!.FullName, "src", "Guidevault.Web", "wwwroot");
+using (var iconManifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(webRoot, "assets", "icons", "platforms", "manifest.json"))))
+{
+    foreach (var icon in iconManifest.RootElement.EnumerateObject())
+    {
+        var relativeIcon = Uri.UnescapeDataString(icon.Value.GetString() ?? "").TrimStart('/');
+        Require(File.Exists(Path.Combine(webRoot, relativeIcon)), "Missing platform icon: " + icon.Name);
+    }
+}
 var games = new[] { Game("a", "Boxing Legends of the Ring", "Chavez II"), Game("b", "Chavez II", "Boxing Legends of the Ring"),
     Game("c", "Cannondale Cup", "Exertainment Mountain Bike Rally"), Game("d", "Exertainment Mountain Bike Rally", "Cannondale Cup"),
     Game("e", "Chavez", "Riddick Bowe Boxing"), Game("f", "Riddick Bowe Boxing", "Chavez") };
@@ -29,6 +52,97 @@ var coverageGames = games.Concat(new[] { Game("never", "No candidate", ""), Game
 coverageGames[^1].Platform = "Sega Dreamcast";
 var coverageManuals = manuals.Concat(new[] { Manual("orphan", "No title match"), Manual("otherManual", "Other platform") with { System = "Sega Dreamcast", PrimarySystem = "Sega Dreamcast" }, Manual("guide", "A guide") with { Kind = "Strategy Guide" } }).ToArray();
 GuidevaultLaunchBoxMatch Link(string game, string doc, string status, string kind = "Manual") => new() { LaunchBoxGameId = game, GuideVaultItemId = doc, MatchStatus = status, MatchType = kind };
+// Issue #21 Phase 2B: compatibility is explicit and only for the two old POST routes.
+const string openPath = "/api/integrations/launchbox/open";
+const string syncPath = "/api/integrations/launchbox/sync";
+const string pendingPath = openPath + "/pending";
+const string literaturePath = "/api/client/launchbox/game/goldeneye/literature";
+const string loginLinkPath = "/api/integrations/launchbox/browser-login-link";
+HttpRequest Request(string method, string path, string? cookie = null)
+{
+    var request = new DefaultHttpContext().Request;
+    request.Method = method;
+    request.Path = path;
+    if (cookie is not null) request.Headers.Cookie = GuidevaultLaunchBoxIngressPolicy.SessionCookieName + "=" + cookie;
+    return request;
+}
+Require(!GuidevaultLaunchBoxIngressPolicy.RequireAuthentication(null)
+    && !GuidevaultLaunchBoxIngressPolicy.RequireAuthentication("0")
+    && GuidevaultLaunchBoxIngressPolicy.RequireAuthentication("1"), "Unexpected legacy authentication mode");
+bool invalidModeRejected = false;
+try { GuidevaultLaunchBoxIngressPolicy.RequireAuthentication("typo"); }
+catch (InvalidOperationException) { invalidModeRejected = true; }
+Require(invalidModeRejected, "Invalid mode silently enabled anonymous compatibility");
+foreach (var route in new[] { openPath, syncPath, openPath.ToUpperInvariant() + "/", syncPath + "/" })
+{
+    Require(GuidevaultLaunchBoxIngressPolicy.AllowsAnonymous(Request("POST", route), false), "Legacy cookie-less POST contract changed: " + route);
+    Require(!GuidevaultLaunchBoxIngressPolicy.AllowsAnonymous(Request("POST", route), true), "Strict anonymous POST bypass: " + route);
+    Require(!GuidevaultLaunchBoxIngressPolicy.AllowsAnonymous(Request("POST", route, "expired"), false), "Invalid session can bypass authentication: " + route);
+    Require(!GuidevaultLaunchBoxIngressPolicy.AllowsAnonymous(Request("GET", route), false), "Incorrect HTTP method exempted: " + route);
+}
+foreach (var route in new[] { pendingPath, literaturePath, loginLinkPath, syncPath + "/cancel", openPath + "/unknown" })
+    Require(!GuidevaultLaunchBoxIngressPolicy.AllowsAnonymous(Request("POST", route), false), "Unexpected legacy exemption: " + route);
+
+var reader = new GuidevaultAuthenticatedUser("reader-a", "reader-a", "Reader A", "reader@example.test", "User",
+    new[] { "Login", "Read Only" }, new[] { "Game Manuals", "Strategy Guides" }, "Teen", false,
+    DateTimeOffset.UtcNow, DateTimeOffset.UtcNow);
+var noRead = reader with { Permissions = new[] { "Login" } };
+var noLogin = reader with { Permissions = new[] { "Read Only" } };
+var administrator = reader with { Role = "Admin" };
+Require(GuidevaultAuthorization.IsAllowed(reader, Request("POST", openPath), out _)
+    && GuidevaultAuthorization.IsAllowed(reader, Request("GET", pendingPath), out _)
+    && GuidevaultAuthorization.IsAllowed(reader, Request("GET", literaturePath), out _), "Reader's authenticated client routes were denied");
+Require(!GuidevaultAuthorization.IsAllowed(reader, Request("POST", syncPath), out _)
+    && GuidevaultAuthorization.IsAllowed(administrator, Request("POST", syncPath), out _), "Catalog writes must require an administrator");
+foreach (var account in new[] { noRead, noLogin })
+{
+    Require(!GuidevaultAuthorization.IsAllowed(account, Request("POST", openPath), out _)
+        && !GuidevaultAuthorization.IsAllowed(account, Request("GET", pendingPath), out _)
+        && !GuidevaultAuthorization.IsAllowed(account, Request("GET", literaturePath), out _), "Reader permissions were bypassed");
+}
+Require(!GuidevaultAuthorization.IsAllowed(reader, Request("GET", "/api/items/goldeneye-manual/metadata/provenance"), out _)
+    && GuidevaultAuthorization.IsAllowed(administrator, Request("GET", "/api/items/goldeneye-manual/metadata/provenance"), out _),
+    "Metadata provenance history is not administrator-only");
+var goldeneyeManual = Manual("goldeneye-manual", "GoldenEye 007") with { LibraryName = "Game Manuals", Rating = "T" };
+var goldeneyeGuide = Manual("goldeneye-guide", "GoldenEye Strategy Guide") with { LibraryName = "Strategy Guides", Rating = "T", Kind = "Strategy Guide" };
+var hiddenManual = Manual("hidden", "Restricted manual") with { LibraryName = "Restricted", Rating = "T" };
+var matureManual = Manual("mature", "Age restricted manual") with { LibraryName = "Game Manuals", Rating = "M" };
+var goldeneyeItems = new[] { goldeneyeManual, goldeneyeGuide, hiddenManual, matureManual };
+var goldeneyeSnapshot = new GuidevaultLaunchBoxIntegrationData
+{
+    Games = new() { Game("goldeneye", "007:GoldenEye", "") },
+    Matches = new() { Link("goldeneye", goldeneyeManual.Id, "Confirmed"), Link("goldeneye", goldeneyeGuide.Id, "Confirmed", "Strategy Guide"),
+        Link("goldeneye", hiddenManual.Id, "Confirmed"), Link("goldeneye", matureManual.Id, "Confirmed") }
+};
+var visibleItems = GuidevaultUserAccess.Filter(reader, goldeneyeItems);
+Require(visibleItems.Select(item => item.Id).SequenceEqual(new[] { goldeneyeManual.Id, goldeneyeGuide.Id }), "Library or age restrictions not applied");
+GuidevaultLaunchBoxOpenResult Resolve(GuidevaultLaunchBoxOpenRequest request) =>
+    GuidevaultLaunchBoxMatcher.ResolveOpenRequest(goldeneyeSnapshot, visibleItems, request, loginOrigin, requireExactItemId: true);
+var resolvedManual = Resolve(new() { LaunchBoxGameId = "goldeneye", MatchType = "Manual" });
+Require(resolvedManual.Found && resolvedManual.ItemId == goldeneyeManual.Id
+    && resolvedManual.AbsoluteReaderUrl == loginOrigin + "/?read=goldeneye-manual", "Confirmed manual link failed when titles differ");
+Require(Resolve(new() { LaunchBoxGameId = "goldeneye", Kind = "Strategy Guide" }).ItemId == goldeneyeGuide.Id, "Legacy Kind alias failed");
+Require(Resolve(new() { ItemId = goldeneyeGuide.Id }).ItemId == goldeneyeGuide.Id, "Legacy ItemId alias failed");
+foreach (var id in new[] { hiddenManual.Id, matureManual.Id, "missing" })
+{
+    var denied = Resolve(new() { GuideVaultItemId = id, LaunchBoxGameId = "goldeneye" });
+    Require(!denied.Found && denied.ItemId == "" && denied.ItemTitle == "", "Restricted or missing explicit ID fell back to another item");
+}
+var legacyResolved = GuidevaultLaunchBoxMatcher.ResolveOpenRequest(goldeneyeSnapshot, goldeneyeItems,
+    new() { LaunchBoxGameId = "goldeneye", MatchType = "Manual" }, loginOrigin);
+Require(legacyResolved.Found && legacyResolved.ReaderUrl == "/?read=goldeneye-manual", "Legacy open DTO changed");
+var signals = new GuidevaultLaunchBoxOpenSignalStore();
+var firstSignal = signals.Enqueue(resolvedManual, reader.UserId);
+Require(signals.GetLatestAfter(0, "other-reader", true) is null, "Authenticated open signal leaked to another account");
+var secondSignal = signals.Enqueue(Resolve(new() { ItemId = goldeneyeGuide.Id }), "other-reader");
+Require(signals.GetLatestAfter(0, reader.UserId, true)?.SignalId == firstSignal.SignalId
+    && signals.GetLatestAfter(firstSignal.SignalId, reader.UserId, true) is null
+    && signals.GetLatestAfter(0, "other-reader", true)?.SignalId == secondSignal.SignalId, "Open signal cursor or account ownership failed");
+var legacySignal = signals.Enqueue(legacyResolved, null);
+Require(signals.GetLatestAfter(0, "other-reader", true)?.SignalId == legacySignal.SignalId
+    && signals.GetLatestAfter(0, "other-reader", false)?.SignalId == secondSignal.SignalId
+    && signals.GetLatestAfter(0, "third-reader", false) is null, "Legacy broadcast compatibility leaked into strict mode");
+
 var coverageSnapshot = new GuidevaultLaunchBoxIntegrationData { Games = coverageGames, Matches = new() {
     Link("a", "ma", "Confirmed"), Link("b", "mb", "AutoMatched"), Link("c", "mc", "Rejected"),
     Link("d", "md", "Ambiguous"), Link("e", "me", "NeedsMetadata"), Link("f", "missing", "Confirmed"),
@@ -47,6 +161,371 @@ var root = Path.Combine(Path.GetTempPath(), "gv-identity-" + Guid.NewGuid().ToSt
 try
 {
     Directory.CreateDirectory(root);
+    // Issue #25B: blank inputs and source labels cannot destroy curated metadata.
+    var safeguardsPath = Path.Combine(root, "metadata-safeguards.json");
+    var safeguards = new MetadataStore(safeguardsPath);
+    var protectedLocks = new Dictionary<string, MetadataFieldLock>(StringComparer.OrdinalIgnoreCase)
+    {
+        ["publisher"] = new(), ["year"] = new()
+    };
+    safeguards.MergeOverride("protected", new ItemMetadataUpdate(Kind: "Manual", Publisher: "Manual publisher",
+        GamePublisher: "Game publisher", Year: "1997", GameReleaseYear: "1997", LanguageTag: "ja",
+        Region: "Japan", PageCount: 12, AssociatedPlatforms: new[] { platform }, MetadataLocks: protectedLocks));
+    var blankImport = JsonSerializer.Deserialize<JsonElement>("""{"publisher":" ","gamePublisher":null,"region":"","languageTag":" ","associatedPlatforms":[],"pageCount":0,"metadataSource":"CSV import"}""");
+    safeguards.MergeOverride("protected", safeguards.PrepareIncomingOverride("protected", ItemMetadataJsonReader.Read(blankImport)));
+    var protectedRecord = new MetadataStore(safeguardsPath).GetDocumentCatalogOverride("protected")!;
+    Require(protectedRecord.Publisher == "Manual publisher" && protectedRecord.GamePublisher == "Game publisher"
+        && protectedRecord.LanguageTag == "ja" && protectedRecord.Region == "Japan"
+        && protectedRecord.PageCount == 12 && protectedRecord.AssociatedPlatforms!.SequenceEqual(new[] { platform }),
+        "Blank metadata import overwrote stored values");
+    var spoofedManualEdit = new ItemMetadataUpdate(Publisher: "Wrong", GamePublisher: "New game publisher",
+        GameReleaseYear: "2001", MetadataSource: "Manual edit", MetadataLocks: new() { ["publisher"] = new(false) });
+    var guardedEdit = safeguards.PrepareIncomingOverride("protected", spoofedManualEdit);
+    Require(guardedEdit.Publisher is null && guardedEdit.GameReleaseYear is null && guardedEdit.Year is null
+        && guardedEdit.MetadataLocks is null && guardedEdit.GamePublisher == "New game publisher",
+        "Source label or manual year alias bypassed metadata locks");
+    safeguards.MergeOverride("protected", guardedEdit);
+    protectedRecord = new MetadataStore(safeguardsPath).GetDocumentCatalogOverride("protected")!;
+    Require(protectedRecord.Publisher == "Manual publisher" && protectedRecord.GamePublisher == "New game publisher"
+        && protectedRecord.Year == "1997" && protectedRecord.GameReleaseYear == "1997"
+        && protectedRecord.MetadataLocks!["publisher"].Locked, "Separate publisher or saved locks were lost");
+    var forcedEdit = safeguards.PrepareIncomingOverride("protected", spoofedManualEdit, overwriteLockedFields: true);
+    Require(forcedEdit.Publisher == "Wrong" && forcedEdit.Year == "2001" && forcedEdit.MetadataLocks is null,
+        "Explicit overwrite did not work or silently changed locks");
+    var unlock = JsonSerializer.Deserialize<JsonElement>("""{"metadataLocks":{"publisher":{"locked":false}}}""");
+    Require(MetadataPayloadOptions.IsLockOnlyUpdate(unlock) && !MetadataPayloadOptions.IsLockOnlyUpdate(blankImport),
+        "Lock-only payload classification failed");
+    safeguards.MergeOverride("protected", safeguards.PrepareIncomingOverride("protected", ItemMetadataJsonReader.Read(unlock),
+        allowLockChanges: MetadataPayloadOptions.IsLockOnlyUpdate(unlock)));
+    var afterUnlock = new MetadataStore(safeguardsPath);
+    Require(afterUnlock.PrepareIncomingOverride("protected", new ItemMetadataUpdate(Publisher: "Edited")).Publisher == "Edited"
+        && afterUnlock.PrepareIncomingOverride("protected", new ItemMetadataUpdate(Year: "2001")).Year is null,
+        "Explicit unlock did not survive reload or unlocked another field");
+    var nativeLocked = Manual("native-locked", "Native") with { MetadataLocks = new() { ["gameReleaseYear"] = new() } };
+    Require(safeguards.PrepareIncomingOverride(nativeLocked.Id, new ItemMetadataUpdate(Year: "2000"), currentItem: nativeLocked).Year is null,
+        "Native metadata lock was ignored");
+    safeguards.MergeOverride("magazine", new ItemMetadataUpdate(Kind: "Magazine", MentionedGames: new[] { "Game" }, CoverSubject: "Cover"));
+    var blankList = new ItemMetadataUpdate(MentionedGames: Array.Empty<string>(), CoverSubject: "");
+    safeguards.MergeOverride("magazine", safeguards.PrepareIncomingOverride("magazine", blankList));
+    Require(safeguards.GetDocumentCatalogOverride("magazine")!.MentionedGames!.Length == 1, "Import cleared nonempty list");
+    safeguards.MergeOverride("magazine", safeguards.PrepareIncomingOverride("magazine", blankList, allowExplicitClears: true));
+    var clearedRecord = new MetadataStore(safeguardsPath).GetDocumentCatalogOverride("magazine")!;
+    Require(clearedRecord.MentionedGames!.Length == 0 && clearedRecord.CoverSubject == "", "Explicit clear did not persist");
+    var malformed = ItemMetadataJsonReader.Read(JsonSerializer.Deserialize<JsonElement>("""{"mentionedGames":null,"featuredGames":42,"coveredGames":[null],"publisher":null}"""));
+    Require(malformed.MentionedGames is null && malformed.FeaturedGames is null && malformed.CoveredGames is null
+        && malformed.Publisher is null, "Malformed/null values were converted to clears");
+    var bulkClear = BulkMetadataJsonReader.Read(JsonSerializer.Deserialize<JsonElement>("""{"updates":[{"id":"magazine","metadata":{"mentionedGames":[],"allowExplicitClears":true}}]}""")).Single();
+    Require(bulkClear.AllowExplicitClears && bulkClear.Update.MentionedGames!.Length == 0 && !bulkClear.OverwriteLockedFields,
+        "Bulk explicit-clear flag not parsed correctly");
+
+    var catalogPath = Path.Combine(root, "metadata-safeguards-launchbox.json");
+    var catalog = new GuidevaultLaunchBoxIntegrationStore(catalogPath);
+    catalog.SyncImportOnly(new() { Games = new() { new() { Id = "persist", Title = "Title", Platform = platform,
+        Region = "Japan", Publisher = "Game publisher", Developer = "Developer", ReleaseYear = "1997", DatabaseId = "123" } } });
+    catalog.SyncImportOnly(new() { Games = new() { new() { Id = "persist", Title = "Updated title", Platform = platform, Publisher = " " } } });
+    var synced = new GuidevaultLaunchBoxIntegrationStore(catalogPath).GetSnapshot().Games.Single();
+    Require(synced.Title == "Updated title" && synced.Publisher == "Game publisher" && synced.Developer == "Developer"
+        && synced.Region == "Japan" && synced.ReleaseYear == "1997" && synced.DatabaseId == "123", "LaunchBox blank resync lost metadata");
+    catalog.SyncImportOnly(new() { Games = new() { new() { Id = "persist", Title = "Updated title", Platform = platform, Publisher = "Updated publisher" } } });
+    Require(catalog.GetSnapshot().Games.Single().Publisher == "Updated publisher", "Nonempty LaunchBox change was blocked");
+    catalog.SyncImportOnly(new() { Games = new() { new() { Id = "persist", Title = "Other title", Platform = "Sega Dreamcast" } } });
+    Require(catalog.GetSnapshot().Games.Single().Publisher == "", "Metadata crossed platforms during catalog sync");
+    // Issue #25C: server and browser use the same fixtures for canonical writes.
+    var canonicalJsonOptions = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+    using (var canonicalFixtures = JsonDocument.Parse(File.ReadAllText(Path.Combine(sourceDir!.FullName,
+        "tests", "GuideVault.IdentitySmoke", "metadata_canonical_fixtures.json"))))
+    {
+        foreach (var fixture in canonicalFixtures.RootElement.EnumerateArray())
+        {
+            var name = fixture.GetProperty("name").GetString()!;
+            var kind = fixture.GetProperty("kind").GetString()!;
+            var input = fixture.GetProperty("input").Deserialize<ItemMetadataUpdate>(canonicalJsonOptions)!;
+            var result = GuidevaultMetadataCanonicalization.Normalize(input, kind);
+            var actual = JsonSerializer.SerializeToElement(result.Update, canonicalJsonOptions);
+            foreach (var property in fixture.GetProperty("expected").EnumerateObject())
+                Require(actual.GetProperty(property.Name).GetRawText() == property.Value.GetRawText(),
+                    "Canonical fixture " + name + " differed at " + property.Name);
+            var expectedReviews = fixture.GetProperty("reviewFields").EnumerateArray()
+                .Select(value => value.GetString()!).OrderBy(value => value, StringComparer.Ordinal);
+            Require(result.Reviews.Select(review => review.Field).OrderBy(value => value, StringComparer.Ordinal)
+                .SequenceEqual(expectedReviews), "Canonical review mismatch: " + name);
+            var twice = GuidevaultMetadataCanonicalization.Normalize(result.Update, kind);
+            Require(JsonSerializer.Serialize(twice.Update, canonicalJsonOptions) == actual.GetRawText(),
+                "Canonical write was not idempotent: " + name);
+        }
+    }
+    var canonicalStorePath = Path.Combine(root, "metadata-canonical.json");
+    var canonicalStore = new MetadataStore(canonicalStorePath);
+    canonicalStore.MergeOverride("canonical", new ItemMetadataUpdate(Kind: "Manual", LanguageTag: "ja",
+        Region: "Japan", Publisher: "Publication publisher", GamePublisher: "Game publisher",
+        MetadataLocks: new() { ["languageTag"] = new() }));
+    var canonicalIncoming = ItemMetadataJsonReader.Read(JsonSerializer.Deserialize<JsonElement>(
+        """{"system":"N64","category":"N64","languageTag":"eng","region":" ","publicationDate":"1997/8/25","gameReleaseYear":"1997","metadataSource":"CSV import"}"""));
+    var canonicalEffective = canonicalStore.PrepareIncomingOverride("canonical", canonicalIncoming);
+    Require(canonicalEffective.LanguageTag is null && canonicalEffective.Region is null && canonicalEffective.System == "Nintendo 64"
+        && canonicalEffective.PublicationDate == "1997-08-25" && canonicalEffective.Year == "1997",
+        "Canonical write bypassed blank/lock safeguards or failed manual year mirroring");
+    canonicalStore.MergeOverride("canonical", canonicalEffective);
+    var canonicalReload = new MetadataStore(canonicalStorePath).GetDocumentCatalogOverride("canonical")!;
+    Require(canonicalReload.LanguageTag == "ja" && canonicalReload.Region == "Japan" && canonicalReload.PublicationDate == "1997-08-25"
+        && canonicalReload.System == "Nintendo 64" && canonicalReload.Publisher == "Publication publisher"
+        && canonicalReload.GamePublisher == "Game publisher", "Canonical save/reload lost protected metadata");
+    var canonicalEmpty = canonicalStore.PrepareIncomingOverride("canonical", new ItemMetadataUpdate(AssociatedPlatforms: Array.Empty<string>()), allowExplicitClears: true);
+    Require(canonicalEmpty.AssociatedPlatforms is { Length: 0 }, "Canonical write removed explicit list clear");
+
+    // Issue #25D: only effective changed values gain provenance; old rows remain legacy.
+    var provenancePath = Path.Combine(root, "field-provenance.json");
+    var provenanceStore = new MetadataStore(provenancePath);
+    var provenanceItem = Manual("provenance", "Existing title") with
+    {
+        Publisher = "Original manual publisher", GamePublisher = "Original game publisher",
+        LanguageTag = "English", Region = "Japan", Tags = new[] { "old" }, Year = "1997", GameReleaseYear = "1997"
+    };
+    Require(provenanceStore.DescribeProvenance(provenanceItem).All(row => row.Provenance is null),
+        "Legacy values acquired invented provenance");
+    var firstWrite = provenanceStore.PrepareIncomingOverride(provenanceItem.Id,
+        new ItemMetadataUpdate(Title: "Existing title", Publisher: "Updated manual publisher", LanguageTag: "EN",
+            Region: "", MetadataSource: "Manual edit"), currentItem: provenanceItem);
+    provenanceStore.MergeOverride(provenanceItem.Id, firstWrite, provenanceItem, new MetadataWriteContext("Metadata save", "Manual edit"));
+    var firstRecord = provenanceStore.GetDocumentCatalogOverride(provenanceItem.Id)!.FieldProvenance!;
+    Require(firstRecord.Count == 1 && firstRecord["publisher"].PreviousValue!.Value.GetString() == "Original manual publisher"
+        && firstRecord["publisher"].CurrentValue.GetString() == "Updated manual publisher"
+        && firstRecord["publisher"].SourceKind == "Reported" && firstRecord["publisher"].DeliberateEditReported == true,
+        "Unchanged or blank fields acquired provenance, or changed value was not tracked");
+    var firstTimestamp = firstRecord["publisher"].ChangedAt;
+    var provenanceBulk = BulkMetadataJsonReader.Read(JsonSerializer.Deserialize<JsonElement>(
+        """{"updates":[{"id":"provenance","payload":{"publisher":"Updated manual publisher","gamePublisher":"New game publisher","region":"USA","gameReleaseYear":"1998","tags":["new","two"],"metadataSource":"Bulk metadata manager"},"fieldSources":{"publisher":"CSV import","gamePublisher":"Manual edit","region":"CSV import","gameReleaseYear":"JSON import","tags":"CSV import","notAField":"Manual edit","languageTag":"not allowed"}}]}""")).Single();
+    Require(provenanceBulk.WriteContext!.FieldSources!.Count == 5, "Bulk field-source allowlist failed");
+    var bulkEffective = provenanceStore.PrepareIncomingOverride(provenanceItem.Id, provenanceBulk.Update, currentItem: provenanceItem);
+    provenanceStore.MergeOverrides(new[] { provenanceBulk with { Update = bulkEffective, CurrentItem = provenanceItem } });
+    var reloadedProvenanceStore = new MetadataStore(provenancePath);
+    var fieldRecords = reloadedProvenanceStore.GetDocumentCatalogOverride(provenanceItem.Id)!.FieldProvenance!;
+    Require(fieldRecords["publisher"].ChangedAt == firstTimestamp && fieldRecords["publisher"].Source == "Manual edit"
+        && fieldRecords["gamePublisher"].Source == "Manual edit" && fieldRecords["region"].Source == "CSV import"
+        && fieldRecords["region"].CurrentValue.GetString() == "US"
+        && fieldRecords["year"].Source == "JSON import" && fieldRecords["gameReleaseYear"].Source == "JSON import",
+        "No-op changed attribution or mixed field sources/manual year mirror were lost");
+    Require(reloadedProvenanceStore.DescribeProvenance(provenanceItem).Single(row => row.Field == "tags").Status == "Tracked",
+        "Array provenance failed after JSON reload");
+    var lockedProvenanceItem = reloadedProvenanceStore.ApplyOverride(provenanceItem) with
+    { MetadataLocks = new() { ["publisher"] = new() } };
+    var blockedProvenanceWrite = reloadedProvenanceStore.PrepareIncomingOverride(provenanceItem.Id,
+        new ItemMetadataUpdate(Publisher: "Blocked", MetadataSource: "IGDB"), currentItem: lockedProvenanceItem);
+    reloadedProvenanceStore.MergeOverride(provenanceItem.Id, blockedProvenanceWrite, lockedProvenanceItem,
+        new MetadataWriteContext("Metadata save", "IGDB"));
+    Require(reloadedProvenanceStore.GetDocumentCatalogOverride(provenanceItem.Id)!.FieldProvenance!["publisher"].ChangedAt == firstTimestamp,
+        "Locked change replaced provenance");
+    var secondWrite = reloadedProvenanceStore.PrepareIncomingOverride(provenanceItem.Id,
+        new ItemMetadataUpdate(GamePublisher: "Embedded game publisher"), currentItem: provenanceItem);
+    reloadedProvenanceStore.MergeOverride(provenanceItem.Id, secondWrite, provenanceItem,
+        new MetadataWriteContext("Native metadata import", "Unverified original label", "Embedded GuideVault JSON"));
+    var secondRecord = reloadedProvenanceStore.GetDocumentCatalogOverride(provenanceItem.Id)!.FieldProvenance!["gamePublisher"];
+    Require(secondRecord.Source == "Embedded GuideVault JSON" && secondRecord.SourceKind == "Server operation"
+        && secondRecord.PreviousSource == "Manual edit" && secondRecord.PreviousValue!.Value.GetString() == "New game publisher",
+        "Trusted operation did not preserve immediate previous value/source");
+    var provenanceMagazine = Manual("provenance-magazine", "Magazine") with { Kind = "Magazine", MentionedGames = new[] { "Existing game" } };
+    var clearWrite = reloadedProvenanceStore.PrepareIncomingOverride(provenanceMagazine.Id,
+        new ItemMetadataUpdate(MentionedGames: Array.Empty<string>()), currentItem: provenanceMagazine, allowExplicitClears: true);
+    reloadedProvenanceStore.MergeOverride(provenanceMagazine.Id, clearWrite, provenanceMagazine, new MetadataWriteContext("Metadata save", "Manual edit"));
+    var clearRecord = reloadedProvenanceStore.GetDocumentCatalogOverride(provenanceMagazine.Id)!.FieldProvenance!["mentionedGames"];
+    Require(clearRecord.CurrentValue.GetArrayLength() == 0 && clearRecord.PreviousValue!.Value.GetArrayLength() == 1,
+        "Explicit list clear without previous override was not tracked");
+    reloadedProvenanceStore.MergeOverride("cold-provenance", new ItemMetadataUpdate(Publisher: "Cold value"),
+        context: new MetadataWriteContext("Metadata save", "CSV import"));
+    var coldRecord = reloadedProvenanceStore.GetDocumentCatalogOverride("cold-provenance")!.FieldProvenance!["publisher"];
+    Require(coldRecord.Basis == "Stored override" && !coldRecord.PreviousValueKnown && coldRecord.PreviousValue is null,
+        "Cold save invented a previous value");
+    // Internal preservation and direct import data cannot forge provenance.
+    reloadedProvenanceStore.MergeOverride(provenanceItem.Id, new ItemMetadataUpdate(GamePublisher: "Internal changed value",
+        FieldProvenance: new() { ["publisher"] = coldRecord }));
+    var staleRow = reloadedProvenanceStore.DescribeProvenance(provenanceItem).Single(row => row.Field == "gamePublisher");
+    Require(staleRow.Provenance is null && staleRow.Status.Contains("differs"), "Stale provenance was presented as current");
+    Require(reloadedProvenanceStore.GetDocumentCatalogOverride(provenanceItem.Id)!.FieldProvenance!["publisher"].ChangedAt == firstTimestamp,
+        "Incoming provenance replaced server-owned records");
+    var injected = ItemMetadataJsonReader.Read(JsonSerializer.Deserialize<JsonElement>("""{"publisher":"New","fieldProvenance":{"publisher":{"source":"fake"}}}"""));
+    Require(injected.FieldProvenance is null, "Untrusted payload could inject stored provenance");
+    // Persistence failure must roll back both values and provenance in memory.
+    // Issue #25E: preview and write use identical conflict decisions; a stale
+    // revision rejects the entire chunk, not only the row that changed.
+    var conflictPath = Path.Combine(root, "metadata-conflicts.json");
+    var conflictStore = new MetadataStore(conflictPath);
+    var conflictItem = Manual("conflict", "Existing title") with
+    {
+        Publisher = "Original publication publisher", GamePublisher = "Original game publisher",
+        Year = "1997", GameReleaseYear = "1997", Region = "Japan", LanguageTag = "en",
+        Writer = "", Summary = "", Developer = ""
+    };
+    var deliberate = new MetadataWriteContext("Metadata save", "Manual edit");
+    var csvContext = new MetadataWriteContext("Bulk metadata save", "CSV import");
+    conflictStore.ResolveIncomingBatch(new[] { new BulkMetadataUpdateRequest(conflictItem.Id,
+        new ItemMetadataUpdate(Publisher: "Curated publisher"), WriteContext: deliberate, CurrentItem: conflictItem) });
+    var curated = conflictStore.GetDocumentCatalogOverride(conflictItem.Id)!;
+    var candidate = new BulkMetadataUpdateRequest(conflictItem.Id, new ItemMetadataUpdate(
+        Publisher: "Imported publisher", GamePublisher: "Imported game publisher", Writer: "New writer",
+        LanguageTag: "EN", Region: "", GameReleaseYear: "1998", MetadataSource: "CSV import"),
+        WriteContext: csvContext, CurrentItem: conflictItem);
+    var preview = conflictStore.ResolveIncomingBatch(new[] { candidate }, previewOnly: true).Single();
+    Require(preview.Conflicts.Any(c => c.Field == "publisher" && c.CurrentSource == "Manual edit" && c.IncomingSource == "CSV import")
+        && preview.Conflicts.Any(c => c.Field == "gamePublisher" && c.CurrentSource == "Legacy / unknown")
+        && preview.Update.Writer == "New writer" && preview.Update.Publisher is null && preview.Update.LanguageTag is null &&
+        preview.Update.Region is null && preview.Update.GameReleaseYear is null && preview.Update.Year is null,
+        "Preview did not preserve curated/legacy values, blanks and equivalent aliases");
+    Require(ReferenceEquals(curated, conflictStore.GetDocumentCatalogOverride(conflictItem.Id)), "Preview changed stored metadata");
+    var appliedConflict = conflictStore.ResolveIncomingBatch(new[] { candidate with { ExpectedRevision = preview.Revision } }).Single();
+    Require(appliedConflict.Conflicts.Count == preview.Conflicts.Count, "Preview and save conflicted differently");
+    var conflictReload = new MetadataStore(conflictPath);
+    var retained = conflictReload.ApplyOverride(conflictItem);
+    Require(retained.Publisher == "Curated publisher" && retained.GamePublisher == "Original game publisher" &&
+        retained.Writer == "New writer" && retained.GameReleaseYear == "1997", "Precedence failed after reload");
+    Require(conflictReload.GetDocumentCatalogOverride(conflictItem.Id)!.FieldProvenance!["publisher"].ChangedAt ==
+        curated.FieldProvenance!["publisher"].ChangedAt, "Held import rewrote curated provenance");
+    var other = Manual("other-conflict", "Other title") with { Writer = "" };
+    var otherRequest = new BulkMetadataUpdateRequest(other.Id, new ItemMetadataUpdate(Writer: "Should not save"), WriteContext: csvContext, CurrentItem: other);
+    var stale = false;
+    try { conflictReload.ResolveIncomingBatch(new[] { otherRequest, candidate with { ExpectedRevision = preview.Revision } }); }
+    catch (MetadataPreviewExpiredException) { stale = true; }
+    Require(stale && conflictReload.GetDocumentCatalogOverride(other.Id) is null, "Stale preview wrote part of a chunk");
+    var manualReplacement = conflictReload.ResolveIncomingBatch(new[] { candidate with
+    { Update = new ItemMetadataUpdate(Publisher: "Explicit replacement"), WriteContext = deliberate } }).Single();
+    Require(manualReplacement.Conflicts.Count == 0 && conflictReload.ApplyOverride(conflictItem).Publisher == "Explicit replacement",
+        "Deliberate unlocked edit blocked");
+    var invalidSource = conflictReload.ResolveIncomingBatch(new[] { candidate with {
+        Update = new ItemMetadataUpdate(Writer: "IGDB author", PublicationDate: "2024-99-99", Isbn13: "1234567890123"),
+        WriteContext = new MetadataWriteContext("Lookup", "IGDB") } }, previewOnly: true).Single();
+    Require(invalidSource.Update.Writer is null && invalidSource.Update.PublicationDate is null && invalidSource.Update.Isbn13 is null,
+        "Game provider wrote publication-owned fields");
+    var invalidDate = conflictReload.ResolveIncomingBatch(new[] { candidate with {
+        Update = new ItemMetadataUpdate(PublicationDate: "2024-99-99") } }, previewOnly: true).Single();
+    Require(invalidDate.Update.PublicationDate is null && invalidDate.Conflicts.Count == 1, "Invalid date was accepted");
+    var cold = conflictReload.ResolveIncomingBatch(new[] { new BulkMetadataUpdateRequest("cold-conflict",
+        new ItemMetadataUpdate(Publisher: "Unknown"), WriteContext: csvContext) }).Single();
+    Require(cold.Conflicts.Count == 1 && conflictReload.GetDocumentCatalogOverride("cold-conflict") is null,
+        "Cold cache import guessed that unknown fields were empty");
+    var lockedItem = Manual("locked-conflict", "Locked") with { Publisher = "Locked publisher",
+        MetadataLocks = new Dictionary<string, MetadataFieldLock> { ["publisher"] = new() } };
+    var lockedOutcome = conflictReload.ResolveIncomingBatch(new[] { new BulkMetadataUpdateRequest(lockedItem.Id,
+        new ItemMetadataUpdate(Publisher: "Import"), OverwriteLockedFields: true, WriteContext: csvContext, CurrentItem: lockedItem) }).Single();
+    Require(lockedOutcome.Update.Publisher is null && lockedOutcome.Conflicts.Any(c => c.Field == "publisher"),
+        "Import bypassed a locked field");
+    var spoofed = conflictReload.ResolveIncomingBatch(new[] { candidate with {
+        Update = new ItemMetadataUpdate(Publisher: "Spoofed embedded manual edit"),
+        WriteContext = new MetadataWriteContext("Native metadata import", "Manual edit", "Embedded GuideVault JSON") } }, previewOnly: true).Single();
+    Require(spoofed.Update.Publisher is null && spoofed.Conflicts.Single().IncomingSource == "Embedded GuideVault JSON",
+        "Embedded source label bypassed precedence");
+
+    // Issue #25F: explicit selection changes only the previewed, valid conflicts.
+    var approvalPath = Path.Combine(root, "metadata-approvals.json");
+    var approvalStore = new MetadataStore(approvalPath);
+    var approvalItem = conflictItem with { Id = "approval", Publisher = "Old publication", GamePublisher = "Old game" };
+    var approvalRequest = new BulkMetadataUpdateRequest(approvalItem.Id,
+        new ItemMetadataUpdate(Publisher: "Correct publication", GamePublisher: "Correct game", GameReleaseYear: "1999",
+            LanguageTag: "EN", PublicationDate: "2024-99-99", Writer: "New writer"),
+        WriteContext: csvContext, CurrentItem: approvalItem);
+    var approvalPreview = approvalStore.ResolveIncomingBatch(new[] { approvalRequest }, previewOnly: true).Single();
+    var publisherToken = approvalPreview.Conflicts.Single(c => c.Field == "publisher").ApprovalToken!;
+    var gamePublisherToken = approvalPreview.Conflicts.Single(c => c.Field == "gamePublisher").ApprovalToken!;
+    var yearToken = approvalPreview.Conflicts.Single(c => c.Field == "year").ApprovalToken!;
+    Require(publisherToken.Length == 64 && publisherToken != gamePublisherToken &&
+        yearToken == approvalPreview.Conflicts.Single(c => c.Field == "gameReleaseYear").ApprovalToken &&
+        approvalPreview.Conflicts.Single(c => c.Field == "publicationDate").ApprovalToken is null,
+        "Approval tokens are missing, incorrectly grouped, or offered for invalid data");
+    var selectedApproval = new HashSet<string> { publisherToken };
+    void ExpectRejected(BulkMetadataUpdateRequest request, string error)
+    {
+        var rejected = false;
+        try { approvalStore.ResolveIncomingBatch(new[] { request }); }
+        catch (MetadataPreviewExpiredException) { rejected = true; }
+        Require(rejected && approvalStore.GetDocumentCatalogOverride(approvalItem.Id) is null, error);
+    }
+    ExpectRejected(approvalRequest with { ConflictApprovals = selectedApproval }, "Approval without revision accepted");
+    ExpectRejected(approvalRequest with { ConflictApprovals = selectedApproval, ExpectedRevision = approvalPreview.Revision,
+        Update = approvalRequest.Update with { Publisher = "Different unreviewed publisher" } }, "Changed proposal inherited approval");
+    ExpectRejected(approvalRequest with { ConflictApprovals = new HashSet<string> { new string('A', 64) },
+        ExpectedRevision = approvalPreview.Revision }, "Unknown approval token accepted");
+    ExpectRejected(approvalRequest with { ConflictApprovals = selectedApproval, ExpectedRevision = approvalPreview.Revision,
+        CurrentItem = approvalItem with { Publisher = "Changed since preview" } }, "Stale approval accepted");
+    var lockedApprovalItem = approvalItem with { MetadataLocks = new Dictionary<string, MetadataFieldLock> { ["publisher"] = new() } };
+    var lockedApprovalRequest = approvalRequest with { CurrentItem = lockedApprovalItem };
+    var lockedApprovalPreview = approvalStore.ResolveIncomingBatch(new[] { lockedApprovalRequest }, previewOnly: true).Single();
+    Require(lockedApprovalPreview.Conflicts.Single(c => c.Field == "publisher").ApprovalToken is null,
+        "Locked publisher offered replacement approval");
+    ExpectRejected(lockedApprovalRequest with { ConflictApprovals = selectedApproval, ExpectedRevision = lockedApprovalPreview.Revision },
+        "Prior approval bypassed newly locked field");
+    var providerApproval = approvalStore.ResolveIncomingBatch(new[] { approvalRequest with {
+        WriteContext = new MetadataWriteContext("Lookup", "IGDB") } }, previewOnly: true).Single();
+    Require(providerApproval.Conflicts.Single(c => c.Field == "publisher").ApprovalToken is null,
+        "Provider ownership restriction offered approval");
+    var coldApproval = approvalStore.ResolveIncomingBatch(new[] { approvalRequest with { CurrentItem = null } }, previewOnly: true).Single();
+    Require(coldApproval.Conflicts.All(c => c.ApprovalToken is null), "Cold cache offered replacements");
+    var approvedWrite = approvalStore.ResolveIncomingBatch(new[] { approvalRequest with {
+        ExpectedRevision = approvalPreview.Revision, ConflictApprovals = selectedApproval } }).Single();
+    var approvedReload = new MetadataStore(approvalPath);
+    var approvedItem = approvedReload.ApplyOverride(approvalItem);
+    Require(approvedWrite.ApprovedConflictCount == 1 && approvedItem.Publisher == "Correct publication" &&
+        approvedItem.GamePublisher == "Old game" && approvedItem.Writer == "New writer" && approvedItem.Year == "1997",
+        "Selective replacement did not preserve unapproved fields and accept empty values");
+    Require(approvedReload.GetDocumentCatalogOverride(approvalItem.Id)!.FieldProvenance!["publisher"].Source == "CSV import",
+        "Approved import was not attributed to its real source");
+    var allPreview = approvedReload.ResolveIncomingBatch(new[] { approvalRequest }, previewOnly: true).Single();
+    var allTokens = allPreview.Conflicts.Where(c => c.ApprovalToken is not null).Select(c => c.ApprovalToken!).ToHashSet();
+    var allWrite = approvedReload.ResolveIncomingBatch(new[] { approvalRequest with {
+        ExpectedRevision = allPreview.Revision, ConflictApprovals = allTokens } }).Single();
+    var allItem = approvedReload.ApplyOverride(approvalItem);
+    Require(allWrite.ApprovedConflictCount == 3 && allItem.GamePublisher == "Correct game" &&
+        allItem.GameReleaseYear == "1999" && allItem.Year == "1999" && allWrite.Update.PublicationDate is null,
+        "Approve all failed to update eligible coupled fields or accepted invalid metadata");
+    var approvalsParsed = BulkMetadataJsonReader.Read(JsonSerializer.Deserialize<JsonElement>(
+        JsonSerializer.Serialize(new { updates = new[] { new { id = approvalItem.Id, payload = new { publisher = "Test" },
+            revision = approvalPreview.Revision, conflictApprovals = new[] { publisherToken } } } }))).Single();
+    Require(approvalsParsed.ConflictApprovals?.Contains(publisherToken) == true && approvalsParsed.ExpectedRevision == approvalPreview.Revision,
+        "Bulk JSON did not preserve approval tokens and revision");
+
+    var failedProvenancePath = Path.Combine(root, "unwritable-provenance.json");
+    Directory.CreateDirectory(failedProvenancePath);
+    var failedProvenanceStore = new MetadataStore(failedProvenancePath);
+    var provenanceFailed = false;
+    try { failedProvenanceStore.MergeOverride("fail", new ItemMetadataUpdate(Publisher: "Should not persist"),
+        context: new MetadataWriteContext("Metadata save", "Manual edit")); }
+    catch (IOException) { provenanceFailed = true; }
+    catch (UnauthorizedAccessException) { provenanceFailed = true; }
+    Require(provenanceFailed && failedProvenanceStore.GetDocumentCatalogOverride("fail") is null,
+        "Failed provenance write left in-memory state changed");
+
+    // Issue #21: source tests must never mutate LaunchBox or infer health from connector traffic.
+    var diagnosticRoot = Path.Combine(root, "lb-source");
+    var diagnosticPath = Path.Combine(root, "launchbox.diagnostics.json");
+    var diagnosticClock = new DiagnosticTestClock();
+    var diagnostics = new GuidevaultLaunchBoxDiagnosticsStore(diagnosticPath, diagnosticClock);
+    Require(diagnostics.Get(diagnosticRoot).State == "untested", "Untested source appeared connected");
+    Require(diagnostics.Test(diagnosticRoot).Diagnostics.Code == "PLATFORM_FOLDER_MISSING", "Missing XML folder misclassified");
+    var platformFolder = Path.Combine(diagnosticRoot, "Data", "Platforms");
+    Directory.CreateDirectory(platformFolder);
+    Require(diagnostics.Test(diagnosticRoot).Diagnostics.Code == "NO_PLATFORM_XML", "Empty XML folder passed connection test");
+    var testXml = Path.Combine(platformFolder, "Test.xml");
+    File.WriteAllText(testXml, "<LaunchBox><Game>");
+    Require(diagnostics.Test(diagnosticRoot).Diagnostics.Code == "PLATFORM_XML_INVALID", "Malformed XML passed connection test");
+    File.WriteAllText(testXml, "<LaunchBox><Game><ID>test-id</ID><Title>Test Game</Title><Platform>Test</Platform></Game></LaunchBox>");
+    var originalXml = File.ReadAllText(testXml);
+    var success = diagnostics.Test(diagnosticRoot);
+    Require(success.Ok && success.PlatformCount == 1 && success.Diagnostics.LastSuccessfulAt.HasValue, "Valid XML failed diagnostics");
+    Require(File.ReadAllText(testXml) == originalXml, "Diagnostics modified LaunchBox XML");
+    var restarted = new GuidevaultLaunchBoxDiagnosticsStore(diagnosticPath, diagnosticClock);
+    Require(restarted.Get(diagnosticRoot).State == "stale" && restarted.Get(diagnosticRoot).LastSuccessfulAt == success.Diagnostics.LastSuccessfulAt, "Restart lost history or claimed live connection");
+    diagnosticClock.Advance(TimeSpan.FromMinutes(6));
+    Require(diagnostics.Get(diagnosticRoot).State == "stale", "Old test still claimed live connection");
+    File.Delete(testXml);
+    var failed = diagnostics.Test(diagnosticRoot);
+    Require(!failed.Ok && diagnostics.Get(diagnosticRoot).State == "failed" && failed.Diagnostics.LastSuccessfulAt == success.Diagnostics.LastSuccessfulAt, "Failure did not preserve last success and invalidate health");
+    Require(new GuidevaultLaunchBoxDiagnosticsStore(diagnosticPath, diagnosticClock).Get(diagnosticRoot).State == "failed", "Failure not persisted");
+    var changedRoot = Path.Combine(root, "different-lb-source");
+    diagnostics.Invalidate(changedRoot);
+    Require(diagnostics.Get(changedRoot).State == "untested" && diagnostics.Get(changedRoot).LastSuccessfulAt is null, "New path inherited old source health");
+    var legacyStatus = new GuidevaultLaunchBoxIntegrationStore(Path.Combine(root, "diagnostic-legacy.json"));
+    legacyStatus.MarkConnectedSinceBoot(connectorActivity: false);
+    Require(legacyStatus.GetConnectionSnapshot().LastConnectedAt is null, "XML test counted as legacy connector activity");
+    legacyStatus.MarkConnectedSinceBoot();
+    Require(legacyStatus.GetConnectionSnapshot().LastConnectedAt.HasValue, "Legacy activity timestamp missing");
+
     var customizePath = Path.Combine(root, "customize.settings.json");
     var firstLoad = new GuidevaultCustomizeSettingsStore(customizePath);
     Require(!firstLoad.GetSettings().HasSavedSettings && !File.Exists(customizePath), "Reading default settings created a saved layout");
@@ -155,3 +634,10 @@ try
 }
 finally { Directory.Delete(root, true); }
 Console.WriteLine("GuideVault identity smoke tests passed.");
+
+sealed class DiagnosticTestClock : TimeProvider
+{
+    private DateTimeOffset _now = new(2026, 12, 16, 12, 0, 0, TimeSpan.Zero);
+    public override DateTimeOffset GetUtcNow() => _now;
+    public void Advance(TimeSpan duration) => _now += duration;
+}

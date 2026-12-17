@@ -1,4 +1,3 @@
-﻿# syntax=docker/dockerfile:1
 
 FROM mcr.microsoft.com/dotnet/sdk:8.0 AS build
 WORKDIR /src
@@ -13,6 +12,16 @@ RUN --mount=type=secret,id=sixlabors_license_b64,required=true \
         -o /app/publish \
         /p:UseAppHost=false && \
     rm -f /tmp/sixlabors.lic
+
+# Each published candidate gets a different URL whenever its UI bytes change,
+# even when the semantic version stays the same. Source index.html stays usable locally.
+RUN set -eu; \
+    webroot=/app/publish/wwwroot; \
+    app_hash=$(sha256sum "$webroot/app.js" | cut -c1-16); \
+    css_hash=$(sha256sum "$webroot/styles.css" | cut -c1-16); \
+    sed -i "s|/app.js?v=[^\"]*|/app.js?v=$app_hash|g; s|/styles.css?v=[^\"]*|/styles.css?v=$css_hash|g" "$webroot/index.html"; \
+    grep -Fq "/app.js?v=$app_hash" "$webroot/index.html"; \
+    grep -Fq "/styles.css?v=$css_hash" "$webroot/index.html"
 
 FROM mcr.microsoft.com/dotnet/aspnet:8.0 AS runtime
 WORKDIR /app

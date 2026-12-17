@@ -124,10 +124,9 @@ const GUIDEVAULT_GRID_CHUNK_SIZE = 96;
 const GUIDEVAULT_GRID_VIRTUAL_THRESHOLD = 5000;
 const GUIDEVAULT_GRID_VIRTUAL_BUFFER_ROWS = 5;
 const GUIDEVAULT_GRID_VIRTUAL_MAX_CARDS = 180;
-const GUIDEVAULT_STARTUP_STATUS_HIDE_MS = 2400;
 const GUIDEVAULT_LIBRARY_SEARCH_DEBOUNCE_MS = 180;
 const GUIDEVAULT_SORT_COLLATOR = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
-const GUIDEVAULT_APP_VERSION = '1.4.2';
+const GUIDEVAULT_APP_VERSION = '1.5.0';
 const GUIDEVAULT_FILENAME_SCHEMA_KEY = 'guidevault.filenameRename.schema.v1';
 const GUIDEVAULT_FILE_ORGANIZATION_TEMPLATE_PRESETS_KEY = 'guidevault.fileOrganization.templatePresets.v2';
 const GUIDEVAULT_FILE_ORGANIZATION_TEMPLATE_PRESETS_LEGACY_KEY = 'guidevault.fileOrganization.templatePresets.v1';
@@ -175,7 +174,6 @@ let guidevaultGroupGridCacheVersion = -1;
 let guidevaultGroupGridCache = new Map();
 let guidevaultHomeShelfCacheKey = '';
 let guidevaultHomeShelfCache = new Map();
-let guidevaultStartupStatusHideTimer = null;
 let guidevaultSecondaryCoverPrimeTimer = 0;
 const guidevaultSecondaryCoverPrimeQueue = new Set();
 let guidevaultPrimaryCoverPrimeTimer = 0;
@@ -1821,7 +1819,12 @@ function readStoredLoginProfile(key = GUIDEVAULT_LOGIN_PROFILE_KEY, requirePassw
   try {
     const raw = localStorage.getItem(key);
     if (!raw) return null;
-    const profile = normalizeLoginProfile(JSON.parse(raw));
+    const stored = JSON.parse(raw);
+    if (stored && typeof stored === 'object' && stored.password) {
+      stored.password = '';
+      try { localStorage.setItem(key, JSON.stringify(stored)); } catch {}
+    }
+    const profile = normalizeLoginProfile(stored);
     if (!(profile.username || profile.email)) return null;
     if (requirePassword && !profile.password) return null;
     return profile;
@@ -4317,25 +4320,56 @@ function launchBoxCoverageMetric(label, value, sub = '') {
 
 function renderLaunchBoxConnectionIndicators() {
   const status = state.launchBox.status || {};
-  const connected = !!status.connectedSinceBoot;
-  const connectedAt = status.connectedSinceBootAt || status.lastConnectedAt || '';
-  const label = connected ? 'Connected' : 'Disconnected';
-  const detail = connected
-    ? `LaunchBox connected to GuideVault during this server boot${connectedAt ? ` at ${new Date(connectedAt).toLocaleString()}` : ''}.`
-    : 'No successful LaunchBox connection since this server boot.';
-  const badgeIds = ['launchBoxConnectionBadge'];
-  badgeIds.forEach(id => {
-    const el = $(id);
-    if (!el) return;
-    el.textContent = label;
-    el.title = detail;
-    el.classList.toggle('connected', connected);
-    el.classList.toggle('disconnected', !connected);
-    el.dataset.state = connected ? 'connected' : 'disconnected';
-  });
+  const diagnostics = status.sourceDiagnostics || {};
+  const format = value => value && Number.isFinite(Date.parse(value)) && new Date(value).getUTCFullYear() > 1
+    ? new Date(value).toLocaleString() : 'Not recorded';
+  let health = 'untested';
+  let label = 'Not tested';
+  let detail = 'Connection status is not available. Use Test Connection to verify the saved source.';
+  if (status.statusUnavailable) {
+    health = 'failed'; label = 'Unavailable';
+    detail = 'GuideVault status request failed. Check the server connection or sign in again.';
+  } else if (status.directSourceConfigured) {
+    health = diagnostics.state || 'untested';
+    // A positive test is evidence at a point in time, not a persistent heartbeat.
+    if (health === 'connected' && Date.now() - Date.parse(diagnostics.lastAttemptAt) >= 5 * 60 * 1000) health = 'stale';
+    label = ({connected:'Connected', failed:'Disconnected', stale:'Retest required', untested:'Not tested'})[health] || 'Not tested';
+    detail = health === 'stale' ? 'Previous XML connection test succeeded; current availability is unverified.' : (diagnostics.message || detail);
+  } else if (status.directSourceConfigured === false) {
+    health = 'untested';
+    label = status.lastConnectorActivityAt ? 'Connector activity' : 'Not configured';
+    detail = status.lastConnectorActivityAt
+      ? 'Legacy connector contacted GuideVault; ongoing connectivity and reader health are unverified.'
+      : 'No direct XML source configured. Save a source path or use the legacy connector.';
+  }
+  const badge = $('launchBoxConnectionBadge');
+  if (badge) {
+    badge.textContent = label; badge.title = detail;
+    badge.classList.toggle('connected', health === 'connected');
+    badge.classList.toggle('disconnected', health === 'failed');
+    badge.classList.toggle('unverified', health !== 'connected' && health !== 'failed');
+    badge.dataset.state = health;
+  }
   const text = $('launchBoxConnectionText');
   if (text) text.textContent = detail;
+  const fields = {
+    launchBoxDiagnosticMode: status.statusUnavailable || status.directSourceConfigured === undefined ? 'Unknown' : status.directSourceConfigured ? 'Direct XML' : 'Legacy connector / no direct source',
+    launchBoxDiagnosticAttempt: format(diagnostics.lastAttemptAt),
+    launchBoxDiagnosticSuccess: format(diagnostics.lastSuccessfulAt),
+    launchBoxDiagnosticImport: format(status.lastSyncedAt),
+    launchBoxDiagnosticActivity: format(status.lastConnectorActivityAt),
+    launchBoxDiagnosticVersion: status.pluginVersion || 'Not reported',
+    launchBoxDiagnosticSample: diagnostics.samplePlatform || 'Not tested',
+    launchBoxDiagnosticCode: health === 'stale' ? 'RETEST_REQUIRED' : diagnostics.code || 'Not available',
+    launchBoxDiagnosticGuidance: (health === 'stale' ? 'Run Test Connection again.' : health === 'connected' && diagnostics.code === 'OK' ? 'One platform XML sampled; Windows reader not tested.' : diagnostics.guidance || '') +
+      (diagnostics.historySaved === false ? ' Diagnostic history could not be saved to the server data directory.' : '')
+  };
+  for (const [id, value] of Object.entries(fields)) { const el = $(id); if (el) el.textContent = value; }
 }
+setInterval(() => {
+  const badge = $('launchBoxConnectionBadge');
+  if (badge && badge.getClientRects().length && state.launchBox.status) renderLaunchBoxConnectionIndicators();
+}, 30000);
 function renderLaunchBoxCoverage() {
   const status = state.launchBox.status || {};
   renderLaunchBoxConnectionIndicators();
@@ -4403,7 +4437,7 @@ async function loadLaunchBoxCoverage(showStatus = false, suppressToast = false) 
     await loadLaunchBoxReview(false, suppressToast);
   } catch (err) {
     console.error('Unable to load LaunchBox coverage', err);
-    state.launchBox.status = { connectedSinceBoot: false };
+    state.launchBox.status = { statusUnavailable: true };
     renderLaunchBoxConnectionIndicators();
     setLaunchBoxCoverageStatus(`Unable to load LaunchBox coverage: ${err?.message || err}`, 'error', suppressToast);
   }
@@ -8773,15 +8807,12 @@ function setStatus(message = '', showLibraryStatus = false) {
 
   const startupStatus = $('libraryStartupStatus');
   if (!startupStatus || !showLibraryStatus) return;
-  window.clearTimeout(guidevaultStartupStatusHideTimer);
-  startupStatus.textContent = text;
-  startupStatus.dataset.tone = /fail|error/i.test(text) ? 'error' : /loaded|ready|up to date/i.test(text) ? 'success' : 'info';
-  startupStatus.classList.toggle('hidden', !text);
-  if (/^Full library loaded\.?$|^Library is up to date\.?$/i.test(text)) {
-    guidevaultStartupStatusHideTimer = window.setTimeout(() => {
-      if (startupStatus.textContent === text) startupStatus.classList.add('hidden');
-    }, GUIDEVAULT_STARTUP_STATUS_HIDE_MS);
-  }
+  // Completion is intentionally silent in the startup banner. Settings can
+  // still report the completed status, and errors/progress stay visible.
+  const complete = /^Full library loaded\.?$|^Library is up to date\.?$/i.test(text);
+  startupStatus.textContent = complete ? '' : text;
+  startupStatus.dataset.tone = /fail|error/i.test(text) ? 'error' : 'info';
+  startupStatus.classList.toggle('hidden', complete || !text);
 }
 
 
@@ -13217,19 +13248,35 @@ function isMetadataFieldLocked(item = state.selected || {}, key = '') {
 }
 
 function metadataPayloadShouldRespectLocks(payload = {}) {
-  const source = String(payload?.metadataSource || '').trim();
-  return !!source && !/manual edit/i.test(source) && payload?.overwriteLockedFields !== true;
+  return payload?.overwriteLockedFields !== true;
 }
 
+// Match the server's write safeguards before applying optimistic values.
+// Importing an empty field is not the same as a user explicitly clearing a list.
 function filterLockedMetadataPayload(item, payload = {}) {
-  if (!metadataPayloadShouldRespectLocks(payload)) return { payload, skipped: [] };
   const filtered = {};
   const skipped = [];
-  const alwaysKeep = new Set(['metadataSource','metadataStatus','metadataLocks','overwriteLockedFields','igdbId','igdbUrl','esrbId','esrbUrl','sourceUrl','savedAt']);
+  const allowClears = payload.allowExplicitClears === true;
+  const respectLocks = metadataPayloadShouldRespectLocks(payload);
+  const controls = new Set(['metadataSource','metadataStatus','overwriteLockedFields','allowExplicitClears','igdbId','igdbUrl','esrbId','esrbUrl','sourceUrl','savedAt']);
+  const lockOnly = Object.keys(payload).every(key => key === 'metadataLocks');
+  const manualYearLocked = respectLocks && String(item?.kind || payload.kind || '').toLowerCase() === 'manual'
+    && ['year','publishYear','gameReleaseYear'].some(key => isMetadataFieldLocked(item, key));
   Object.entries(payload || {}).forEach(([key, value]) => {
-    if (alwaysKeep.has(key)) { filtered[key] = value; return; }
+    if (value == null) return;
+    if (key === 'metadataLocks') { if (lockOnly) filtered[key] = value; return; }
+    if (Array.isArray(value)) {
+      if (value.some(entry => typeof entry !== 'string')) return;
+      value = value.filter(entry => entry.trim());
+      if (!value.length && (!allowClears || key === 'tags')) return;
+    } else if (typeof value === 'string' && !value.trim()) {
+      if (!allowClears || String(item?.kind || payload.kind || '').toLowerCase() !== 'magazine' || !['summary','coverSubject'].includes(key)) return;
+    }
+    if (['pageCount','metadataPageCount'].includes(key) && !(Number(value) > 0)) return;
+    if (controls.has(key)) { filtered[key] = value; return; }
     const keys = metadataLockKeysForPayloadKey(key);
-    const locked = keys.some(lockKey => isMetadataFieldLocked(item, lockKey));
+    const locked = respectLocks && (keys.some(lockKey => isMetadataFieldLocked(item, lockKey))
+      || (manualYearLocked && ['year','publishYear','gameReleaseYear'].includes(key)));
     if (locked) { skipped.push(key); return; }
     filtered[key] = value;
   });
@@ -14094,7 +14141,7 @@ function buildCurrentMetadataPayloadFromForm(extra = {}) {
     category: preferredPlatform,
     preferredPlatform,
     system: preferredPlatform,
-    associatedPlatforms: selectedKind === 'Strategy Guide' ? associatedPlatforms : [],
+    associatedPlatforms: selectedKind === 'Strategy Guide' ? associatedPlatforms : undefined,
     series: $('editSeries')?.value || '',
     issueNumber: selectedKind === 'Magazine' ? ($('editIssue')?.value || '') : '',
     publisher: $('editPublisher')?.value || '',
@@ -14175,13 +14222,7 @@ async function exportSelectedGuidevaultMetadata() {
     }
     setMetadataExportStatus('Writing Guidevault metadata into the source package...', '');
 
-    const metadata = buildCurrentMetadataPayloadFromForm({ metadataSource: 'Guidevault JSON' });
-    const optimistic = mergeSavedMetadataClientSide(state.selected, {}, metadata);
-    optimistic.id = optimistic.id || selectedId;
-    optimistic.Id = optimistic.Id || selectedId;
-    replaceItemInState(optimistic);
-    state.selected = optimistic;
-    rememberClientMetadataOverride(selectedId, metadata);
+    const metadata = filterLockedMetadataPayload(state.selected, buildCurrentMetadataPayloadFromForm({ metadataSource: 'Guidevault JSON' })).payload;
 
     const res = await fetch(`/api/items/${encodeURIComponent(selectedId)}/metadata/native-export`, {
       method: 'POST',
@@ -14194,6 +14235,7 @@ async function exportSelectedGuidevaultMetadata() {
     if (!res.ok) throw new Error(data?.error || data?.message || `Metadata export failed. HTTP ${res.status}`);
 
     if (data?.item) {
+      clearClientMetadataOverride(selectedId);
       replaceItemInState(data.item);
       state.selected = data.item;
       renderDetails(data.item);
@@ -14756,7 +14798,7 @@ async function importOpenLibraryMetadata(mode = 'selected') {
     openLibrarySetStatus('Importing selected Open Library metadata...', 'info');
     const updated = await saveSelectedMetadata(payload, { tab: 'metadata' });
     if (updated) {
-      setStatus('Open Library metadata imported. Cover preview was not imported.');
+      setStatus(`Open Library metadata processed. ${updated.metadataConflictCount || 0} conflicting field(s) retained. Cover preview was not imported.`);
       closeOpenLibraryDialog();
     }
   } catch (err) {
@@ -15227,7 +15269,7 @@ async function importIgdbMetadata(mode = 'selected') {
     igdbSetStatus('Importing selected IGDB game metadata...', 'info');
     const updated = await saveSelectedMetadata(payload, { tab: 'metadata' });
     if (updated) {
-      setStatus('IGDB game metadata imported. Open Library book metadata remains separate. Covers were not imported.');
+      setStatus(`IGDB game metadata processed. ${updated.metadataConflictCount || 0} conflicting field(s) retained. Publication metadata remains separate.`);
       closeIgdbDialog();
     }
   } catch (err) {
@@ -16071,9 +16113,10 @@ async function renameSelectedFileToSuggestedName() {
   const btn = $('renameToSuggestedFileNameBtn');
   const originalText = btn?.textContent || 'Rename file';
   const schema = saveFileRenameSchema(fileRenameCurrentSchema());
-  const metadata = buildCurrentMetadataPayloadFromForm({ metadataSource: 'Manual edit', namingSchema: schema });
+  const formMetadata = buildCurrentMetadataPayloadFromForm({ metadataSource: 'Manual edit', namingSchema: schema });
+  const metadata = filterLockedMetadataPayload(state.selected, formMetadata).payload;
   const currentFileName = metadataExportSourceFileName(state.selected);
-  const suggestedFileName = metadataExportSuggestedFileName(metadata, state.selected, schema);
+  const suggestedFileName = metadataExportSuggestedFileName(formMetadata, state.selected, schema);
   if (!suggestedFileName) return;
   // Send the exact filename shown in the preview so the backend does not re-resolve
   // the schema differently or fall back to a filesystem short-name alias.
@@ -16112,7 +16155,7 @@ Guidevault will rename the source file, update the indexed database entry, and k
     if (data?.item) {
       replaceItemInState(data.item);
       state.selected = data.item;
-      rememberClientMetadataOverride(selectedId, metadata);
+      clearClientMetadataOverride(selectedId);
       renderDetails(data.item);
       activateTab('library-data');
       applyFilters();
@@ -16161,6 +16204,343 @@ function writeClientMetadataOverrides(map) {
   try { localStorage.setItem(GUIDEVAULT_METADATA_OVERRIDES_KEY, JSON.stringify(map || {})); } catch {}
 }
 
+// Exact write aliases. Keep in sync with GuidevaultMetadataCanonicalization.cs.
+const METADATA_WRITE_PLATFORM_ALIASES = new Map([
+  ["nintendo entertainment system", "Nintendo Entertainment System"],
+  ["nes", "Nintendo Entertainment System"],
+  ["nintendo famicom", "Nintendo Famicom"],
+  ["famicom", "Nintendo Famicom"],
+  ["super nintendo entertainment system", "Super Nintendo Entertainment System"],
+  ["snes", "Super Nintendo Entertainment System"],
+  ["super nes", "Super Nintendo Entertainment System"],
+  ["super nintendo", "Super Nintendo Entertainment System"],
+  ["super famicom", "Super Famicom"],
+  ["nintendo super famicom", "Super Famicom"],
+  ["nintendo 64", "Nintendo 64"],
+  ["n64", "Nintendo 64"],
+  ["nintendo game boy", "Nintendo Game Boy"],
+  ["game boy", "Nintendo Game Boy"],
+  ["gameboy", "Nintendo Game Boy"],
+  ["gb", "Nintendo Game Boy"],
+  ["nintendo game boy color", "Nintendo Game Boy Color"],
+  ["game boy color", "Nintendo Game Boy Color"],
+  ["gameboy color", "Nintendo Game Boy Color"],
+  ["gbc", "Nintendo Game Boy Color"],
+  ["nintendo game boy advance", "Nintendo Game Boy Advance"],
+  ["game boy advance", "Nintendo Game Boy Advance"],
+  ["gameboy advance", "Nintendo Game Boy Advance"],
+  ["gba", "Nintendo Game Boy Advance"],
+  ["nintendo ds", "Nintendo DS"],
+  ["nds", "Nintendo DS"],
+  ["nintendo 3ds", "Nintendo 3DS"],
+  ["3ds", "Nintendo 3DS"],
+  ["nintendo gamecube", "Nintendo GameCube"],
+  ["gamecube", "Nintendo GameCube"],
+  ["game cube", "Nintendo GameCube"],
+  ["gcn", "Nintendo GameCube"],
+  ["nintendo wii", "Nintendo Wii"],
+  ["wii", "Nintendo Wii"],
+  ["nintendo wii u", "Nintendo Wii U"],
+  ["wii u", "Nintendo Wii U"],
+  ["wiiu", "Nintendo Wii U"],
+  ["nintendo switch", "Nintendo Switch"],
+  ["sega genesis", "Sega Genesis"],
+  ["genesis", "Sega Genesis"],
+  ["sega mega drive", "Sega Mega Drive"],
+  ["mega drive", "Sega Mega Drive"],
+  ["megadrive", "Sega Mega Drive"],
+  ["sega megadrive", "Sega Mega Drive"],
+  ["sega master system", "Sega Master System"],
+  ["master system", "Sega Master System"],
+  ["sega game gear", "Sega Game Gear"],
+  ["game gear", "Sega Game Gear"],
+  ["sega saturn", "Sega Saturn"],
+  ["saturn", "Sega Saturn"],
+  ["sega dreamcast", "Sega Dreamcast"],
+  ["dreamcast", "Sega Dreamcast"],
+  ["nec pc engine", "NEC PC Engine"],
+  ["pc engine", "NEC PC Engine"],
+  ["nec pc engine cd", "NEC PC Engine CD"],
+  ["pc engine cd", "NEC PC Engine CD"],
+  ["nec turbografx 16", "NEC TurboGrafx 16"],
+  ["turbografx-16", "NEC TurboGrafx 16"],
+  ["turbografx 16", "NEC TurboGrafx 16"],
+  ["turbografx16", "NEC TurboGrafx 16"],
+  ["nec turbografx-16", "NEC TurboGrafx 16"],
+  ["nec turbografx cd", "NEC TurboGrafx CD"],
+  ["turbografx cd", "NEC TurboGrafx CD"],
+  ["sony playstation", "Sony Playstation"],
+  ["playstation", "Sony Playstation"],
+  ["playstation 1", "Sony Playstation"],
+  ["ps1", "Sony Playstation"],
+  ["psx", "Sony Playstation"],
+  ["sony playstation 1", "Sony Playstation"],
+  ["sony playstation 2", "Sony Playstation 2"],
+  ["playstation 2", "Sony Playstation 2"],
+  ["ps2", "Sony Playstation 2"],
+  ["sony playstation 3", "Sony Playstation 3"],
+  ["playstation 3", "Sony Playstation 3"],
+  ["ps3", "Sony Playstation 3"],
+  ["sony playstation 4", "Sony Playstation 4"],
+  ["playstation 4", "Sony Playstation 4"],
+  ["ps4", "Sony Playstation 4"],
+  ["sony playstation 5", "Sony Playstation 5"],
+  ["playstation 5", "Sony Playstation 5"],
+  ["ps5", "Sony Playstation 5"],
+  ["sony psp", "Sony PSP"],
+  ["psp", "Sony PSP"],
+  ["playstation portable", "Sony PSP"],
+  ["sony playstation portable", "Sony PSP"],
+  ["sony playstation vita", "Sony Playstation Vita"],
+  ["ps vita", "Sony Playstation Vita"],
+  ["playstation vita", "Sony Playstation Vita"],
+  ["microsoft xbox", "Microsoft Xbox"],
+  ["xbox", "Microsoft Xbox"],
+  ["microsoft xbox 360", "Microsoft Xbox 360"],
+  ["xbox 360", "Microsoft Xbox 360"],
+  ["microsoft xbox one", "Microsoft Xbox One"],
+  ["xbox one", "Microsoft Xbox One"],
+  ["microsoft xbox series x s", "Microsoft Xbox Series X S"],
+  ["xbox series x/s", "Microsoft Xbox Series X S"],
+  ["xbox series x s", "Microsoft Xbox Series X S"],
+  ["microsoft ms-dos", "Microsoft MS-DOS"],
+  ["dos", "Microsoft MS-DOS"],
+  ["ms-dos", "Microsoft MS-DOS"],
+  ["ms dos", "Microsoft MS-DOS"],
+  ["msdos", "Microsoft MS-DOS"],
+  ["microsoft dos", "Microsoft MS-DOS"],
+  ["microsoft ms dos", "Microsoft MS-DOS"],
+  ["microsoft msdos", "Microsoft MS-DOS"],
+  ["windows", "Windows"],
+  ["microsoft windows", "Windows"],
+  ["windows pc", "Windows"],
+  ["pc (microsoft windows)", "Windows"],
+  ["acorn bbc micro", "Acorn BBC Micro"],
+  ["bbc micro", "Acorn BBC Micro"],
+  ["3do interactive multiplayer", "3DO Interactive Multiplayer"],
+  ["3do", "3DO Interactive Multiplayer"],
+  ["multi-platform", "Multi-Platform"],
+  ["multi platform", "Multi-Platform"],
+  ["multiplatform", "Multi-Platform"],
+]);
+
+const METADATA_WRITE_LANGUAGE_ALIASES = new Map([
+  ["english", "English"],
+  ["en", "English"],
+  ["eng", "English"],
+  ["japanese", "Japanese"],
+  ["ja", "Japanese"],
+  ["jpn", "Japanese"],
+  ["french", "French"],
+  ["fr", "French"],
+  ["fre", "French"],
+  ["fra", "French"],
+  ["german", "German"],
+  ["de", "German"],
+  ["ger", "German"],
+  ["deu", "German"],
+  ["spanish", "Spanish"],
+  ["es", "Spanish"],
+  ["spa", "Spanish"],
+  ["italian", "Italian"],
+  ["it", "Italian"],
+  ["ita", "Italian"],
+  ["portuguese", "Portuguese"],
+  ["pt", "Portuguese"],
+  ["por", "Portuguese"],
+  ["dutch", "Dutch"],
+  ["nl", "Dutch"],
+  ["nld", "Dutch"],
+  ["dut", "Dutch"],
+  ["chinese", "Chinese"],
+  ["zh", "Chinese"],
+  ["zho", "Chinese"],
+  ["chi", "Chinese"],
+  ["korean", "Korean"],
+  ["ko", "Korean"],
+  ["kor", "Korean"],
+  ["russian", "Russian"],
+  ["ru", "Russian"],
+  ["rus", "Russian"],
+  ["swedish", "Swedish"],
+  ["sv", "Swedish"],
+  ["swe", "Swedish"],
+  ["norwegian", "Norwegian"],
+  ["no", "Norwegian"],
+  ["nor", "Norwegian"],
+  ["danish", "Danish"],
+  ["da", "Danish"],
+  ["dan", "Danish"],
+  ["finnish", "Finnish"],
+  ["fi", "Finnish"],
+  ["fin", "Finnish"],
+  ["polish", "Polish"],
+  ["pl", "Polish"],
+  ["pol", "Polish"],
+  ["czech", "Czech"],
+  ["cs", "Czech"],
+  ["ces", "Czech"],
+  ["cze", "Czech"],
+  ["hungarian", "Hungarian"],
+  ["hu", "Hungarian"],
+  ["hun", "Hungarian"],
+  ["greek", "Greek"],
+  ["el", "Greek"],
+  ["ell", "Greek"],
+  ["gre", "Greek"],
+  ["turkish", "Turkish"],
+  ["tr", "Turkish"],
+  ["tur", "Turkish"],
+  ["arabic", "Arabic"],
+  ["ar", "Arabic"],
+  ["ara", "Arabic"],
+  ["hebrew", "Hebrew"],
+  ["he", "Hebrew"],
+  ["heb", "Hebrew"],
+  ["thai", "Thai"],
+  ["th", "Thai"],
+  ["tha", "Thai"],
+  ["indonesian", "Indonesian"],
+  ["id", "Indonesian"],
+  ["ind", "Indonesian"],
+  ["ukrainian", "Ukrainian"],
+  ["uk", "Ukrainian"],
+  ["ukr", "Ukrainian"],
+  ["vietnamese", "Vietnamese"],
+  ["vi", "Vietnamese"],
+  ["vie", "Vietnamese"],
+  ["romanian", "Romanian"],
+  ["ro", "Romanian"],
+  ["ron", "Romanian"],
+  ["rum", "Romanian"],
+  ["hindi", "Hindi"],
+  ["hi", "Hindi"],
+  ["hin", "Hindi"],
+]);
+
+const METADATA_WRITE_REGION_ALIASES = new Map([
+  ["us", "US"],
+  ["usa", "US"],
+  ["u.s.", "US"],
+  ["u.s.a.", "US"],
+  ["united states", "US"],
+  ["united states of america", "US"],
+  ["uk", "UK"],
+  ["u.k.", "UK"],
+  ["united kingdom", "UK"],
+  ["japan", "Japan"],
+  ["jp", "Japan"],
+  ["jpn", "Japan"],
+  ["canada", "Canada"],
+  ["ca", "Canada"],
+  ["can", "Canada"],
+  ["australia", "Australia"],
+  ["au", "Australia"],
+  ["aus", "Australia"],
+  ["new zealand", "New Zealand"],
+  ["nz", "New Zealand"],
+  ["nzl", "New Zealand"],
+  ["france", "France"],
+  ["fr", "France"],
+  ["fra", "France"],
+  ["germany", "Germany"],
+  ["de", "Germany"],
+  ["deu", "Germany"],
+  ["italy", "Italy"],
+  ["it", "Italy"],
+  ["ita", "Italy"],
+  ["spain", "Spain"],
+  ["es", "Spain"],
+  ["esp", "Spain"],
+  ["brazil", "Brazil"],
+  ["br", "Brazil"],
+  ["bra", "Brazil"],
+  ["south korea", "South Korea"],
+  ["kr", "South Korea"],
+  ["kor", "South Korea"],
+  ["china", "China"],
+  ["cn", "China"],
+  ["chn", "China"],
+  ["north america", "North America"],
+  ["europe", "Europe"],
+  ["eu", "EU"],
+  ["asia", "Asia"],
+  ["oceania", "Oceania"],
+  ["south america", "South America"],
+  ["latin america", "Latin America"],
+  ["world", "World"],
+  ["worldwide", "World"],
+  ["world wide", "World"],
+  ["pal", "PAL"],
+  ["ntsc", "NTSC"],
+  ["region free", "Region Free"],
+]);
+
+
+function canonicalMetadataWrite(payload = {}, kindHint = '') {
+  const value = { ...payload };
+  const reviews = [];
+  const alias = (field, raw, aliases, reviewUnknown = false) => {
+    if (typeof raw !== 'string' || !raw.trim()) return raw;
+    raw = raw.trim();
+    const canonical = aliases.get(raw.toLowerCase());
+    if (canonical) return canonical;
+    if (aliases === METADATA_WRITE_LANGUAGE_ALIASES && /^[a-z]{2,3}-[A-Z]{2}$/.test(raw)) return raw;
+    if (reviewUnknown || (aliases === METADATA_WRITE_PLATFORM_ALIASES && /^(pc|nintendo|sega|sony|xbox series)$/i.test(raw)))
+      reviews.push({ field, value: raw, reason: 'Unrecognized or ambiguous value; retained without guessing.' });
+    return raw;
+  };
+  const date = (field, raw, yearOnly = false) => {
+    if (typeof raw !== 'string' || !raw.trim()) return raw;
+    raw = raw.trim();
+    const match = raw.match(yearOnly ? /^([0-9]{4})$/ : /^([0-9]{4})(?:([- /])([0-9]{1,2})(?:\2([0-9]{1,2}))?)?$/);
+    if (match && Number(match[1]) >= 1) {
+      if (!match[3]) return match[1];
+      const year = Number(match[1]), month = Number(match[3]), day = Number(match[4]);
+      if (month >= 1 && month <= 12) {
+        const prefix = match[1] + '-' + String(month).padStart(2, '0');
+        if (!match[4]) return prefix;
+        const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+        const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+        if (day >= 1 && day <= days[month - 1]) return prefix + '-' + String(day).padStart(2, '0');
+      }
+    }
+    reviews.push({ field, value: raw, reason: 'Unrecognized or invalid date/year; retained without guessing.' });
+    return raw;
+  };
+  const platform = (field, raw) => alias(field, raw, METADATA_WRITE_PLATFORM_ALIASES);
+  const kind = String(value.kind || kindHint || '').trim().toLowerCase();
+  const scalarPlatforms = ['primarySystem'];
+  if (['manual', 'hardware manual', 'strategy guide'].includes(kind)) scalarPlatforms.push('system','category','preferredPlatform');
+  for (const field of scalarPlatforms) {
+    if (Object.hasOwn(value, field)) value[field] = platform(field, value[field]);
+  }
+  for (const field of ['associatedPlatforms','coveredPlatforms','featuredPlatforms']) {
+    if (!Array.isArray(value[field])) continue;
+    const seen = new Set();
+    value[field] = value[field].map(raw => platform(field, raw)).filter(raw => {
+      const key = String(raw).toLowerCase();
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  }
+  for (const field of ['languageTag','language']) {
+    if (Object.hasOwn(value, field)) value[field] = alias(field, value[field], METADATA_WRITE_LANGUAGE_ALIASES, true);
+  }
+  if (Object.hasOwn(value, 'region')) value.region = alias('region', value.region, METADATA_WRITE_REGION_ALIASES, true);
+  for (const field of ['publicationDate','coverDate','year','gameReleaseYear']) {
+    if (Object.hasOwn(value, field)) value[field] = date(field, value[field], field === 'year' || field === 'gameReleaseYear');
+  }
+  return { payload: value, reviews };
+}
+
+function metadataCanonicalReviewText(reviews = [], total = reviews.length) {
+  if (!reviews.length) return '';
+  const examples = [...new Set(reviews.slice(0, 3).map(review => review.field + ': ' + String(review.value).slice(0, 60)))];
+  return ' Review ' + total + ' unrecognized, ambiguous or invalid value(s) retained as entered (' + examples.join('; ') + (total > 3 ? '; …' : '') + ').';
+}
+
 function normalizeClientMetadataPayload(payload, kindHint = '') {
   const clone = { ...(payload || {}) };
   if (clone.metadataStatus !== undefined) clone.metadataStatus = normalizeMetadataStatus(clone.metadataStatus);
@@ -16169,14 +16549,7 @@ function normalizeClientMetadataPayload(payload, kindHint = '') {
   });
 
   const effectiveKind = String(clone.kind || kindHint || '').trim().toLowerCase();
-  if (['manual', 'hardware manual', 'strategy guide'].includes(effectiveKind)) {
-    for (const key of ['category', 'system', 'preferredPlatform']) {
-      if (typeof clone[key] === 'string') clone[key] = canonicalDosPlatform(clone[key]);
-    }
-    for (const key of ['associatedPlatforms', 'coveredPlatforms']) {
-      if (Array.isArray(clone[key])) clone[key] = canonicalDosPlatformList(clone[key]);
-    }
-  }
+  Object.assign(clone, canonicalMetadataWrite(clone, effectiveKind).payload);
   if (effectiveKind === 'manual' && clone.gameReleaseYear !== undefined) {
     clone.year = String(clone.gameReleaseYear ?? '').trim();
   }
@@ -16188,7 +16561,8 @@ function rememberClientMetadataOverride(itemOrId, payload) {
   const key = metadataOverrideKey(itemOrId);
   if (!key || !payload) return;
   const map = readClientMetadataOverrides();
-  map[key] = { ...(map[key] || {}), ...normalizeClientMetadataPayload(payload), savedAt: new Date().toISOString() };
+  const { allowExplicitClears, overwriteLockedFields, ...metadata } = normalizeClientMetadataPayload(payload);
+  map[key] = { ...(map[key] || {}), ...metadata, savedAt: new Date().toISOString() };
   writeClientMetadataOverrides(map);
 }
 function clearClientMetadataOverride(itemOrId) {
@@ -16961,9 +17335,7 @@ function metadataManagerNormalizedIdentityPayload(item) {
     payload.manualTitle = cleanedName;
     if (!String(item.gameTitle || '').trim()) payload.gameTitle = cleanedName;
   }
-  if (item.kind === 'Strategy Guide') {
-    payload.gameTitle = cleanedName;
-  }
+  // A guide title is not evidence of a game identity, especially for multi-game guides.
   return payload;
 }
 
@@ -16972,16 +17344,27 @@ function metadataManagerNormalizedPayload(item) {
   const payload = {
     metadataSource: 'Bulk normalize',
     ...metadataManagerNormalizedIdentityPayload(item),
-    languageTag: String(item.languageTag || '').trim() || 'English',
-    region: String(item.region || '').trim() || 'US',
+    ...(String(item.languageTag || '').trim() ? { languageTag: String(item.languageTag).trim() } : {}),
+    ...(String(item.region || '').trim() ? { region: String(item.region).trim() } : {}),
     tags: mergeTokenLists(item.tags || [], [], 'add')
   };
   if (item[topicField] !== undefined) payload[topicField] = mergeTokenLists(item[topicField], [], 'add');
+  for (const field of ['publicationDate','coverDate','primarySystem','system','category']) {
+    if (['system','category'].includes(field) && item.kind === 'Magazine') continue;
+    if (['coverDate','primarySystem'].includes(field) && item.kind !== 'Magazine') continue;
+    if (String(item[field] || '').trim()) payload[field] = item[field];
+  }
+  for (const field of ['associatedPlatforms','coveredPlatforms','featuredPlatforms']) {
+    if (field === 'featuredPlatforms' && item.kind !== 'Magazine') continue;
+    if (['associatedPlatforms','coveredPlatforms'].includes(field) && item.kind !== 'Strategy Guide') continue;
+    if (Array.isArray(item[field]) && item[field].length) payload[field] = item[field];
+  }
+
   if (item.kind === 'Strategy Guide' && hasMultipleAssociatedPlatforms(item)) {
     payload.category = MULTI_PLATFORM_LABEL;
     payload.system = MULTI_PLATFORM_LABEL;
-  } else {
-    if (!String(metadataManagerCategoryValue(item) || '').trim() && item.system) payload.category = item.system;
+  } else if (item.kind !== 'Magazine') {
+    if (!String(payload.category || '').trim() && !String(metadataManagerCategoryValue(item) || '').trim() && item.system) payload.category = item.system;
     if (!String(payload.category || '').trim() && String(item.primarySystem || '').trim()) payload.category = item.primarySystem;
   }
   return payload;
@@ -17106,7 +17489,7 @@ function metadataManagerBatchEntries() {
 
 function metadataManagerBatchPayloadForItem(item, entries) {
   const changes = {};
-  const payload = { metadataSource: 'Bulk metadata manager' };
+  const payload = { metadataSource: 'Manual edit' };
   const topicsMode = $('metadataBatchTopicsMode')?.value || 'add';
   entries.forEach(entry => {
     if (!entry?.field || !metadataManagerFieldsForKind(item.kind).has(entry.field)) return;
@@ -17320,7 +17703,48 @@ function metadataManagerSelectRendered(select = true) {
   renderMetadataManager();
 }
 
+function metadataManagerStagedSource(id, field, source) {
+  const manager = state.metadataManager;
+  manager.dirtySources ||= new Map();
+  const fields = manager.dirtySources.get(id) || new Map();
+  if (source) fields.set(field, source);
+  else fields.delete(field);
+  if (fields.size) manager.dirtySources.set(id, fields);
+  else manager.dirtySources.delete(id);
+  if (manager.conflictPreview || manager.previewInProgress || manager.previewRevisions?.size) {
+    manager.previewGeneration = (manager.previewGeneration || 0) + 1;
+    manager.previewFailed = true;
+    manager.conflictPreview = null;
+    manager.previewRevisions?.clear();
+    if ($('metadataManagerConflictControls')) $('metadataManagerConflictControls').hidden = true;
+    if ($('metadataManagerConflictRefresh')) $('metadataManagerConflictRefresh').hidden = false;
+    if ($('metadataManagerConflicts')) {
+      $('metadataManagerConflicts').hidden = false;
+      $('metadataManagerConflicts').open = true;
+      $('metadataManagerConflictCount').textContent = 'Conflict preview needs refresh';
+      $('metadataManagerConflictRows').hidden = true;
+    }
+    metadataManagerSetStatus('Staged values changed. Refresh the conflict preview before saving.', '');
+  }
+}
+
+function metadataManagerFieldSourceHints(item, changes, stagedSources) {
+  const hints = {};
+  for (const field of Object.keys(changes || {})) {
+    const source = stagedSources?.get(field);
+    if (!source) continue;
+    let keys = [field];
+    if (field === 'name') keys = ['title', ...(item.kind === 'Manual' ? ['manualTitle'] : [])];
+    if (field === 'category') keys = ['category','system'];
+    if (field === 'magazineTitle' && item.kind === 'Magazine') keys = ['magazineTitle','series'];
+    if (field === 'topics') keys = [metadataManagerTopicField(item)];
+    for (const key of keys) hints[key] = source;
+  }
+  return hints;
+}
+
 function metadataManagerMarkDirty(id, field, value) {
+  if (state.metadataManager.savingDirty || state.metadataManager.applyingLookup) return;
   if (!id || !field || METADATA_MANAGER_READONLY_COLUMNS.has(field)) return;
   const item = (state.items || []).find(i => metadataManagerItemId(i) === id);
   if (!item) return;
@@ -17328,12 +17752,14 @@ function metadataManagerMarkDirty(id, field, value) {
   state.metadataManager.dirty = state.metadataManager.dirty || {};
   const current = String(metadataManagerFieldValue(item, field) ?? '');
   if (String(value ?? '') === current) {
+    metadataManagerStagedSource(id, field, null);
     if (state.metadataManager.dirty[id]) {
       delete state.metadataManager.dirty[id][field];
       if (!Object.keys(state.metadataManager.dirty[id]).length) delete state.metadataManager.dirty[id];
     }
   } else {
     state.metadataManager.dirty[id] = { ...(state.metadataManager.dirty[id] || {}), [field]: value };
+    metadataManagerStagedSource(id, field, 'Manual edit');
   }
   const row = document.querySelector(`.metadata-manager-input[data-id="${CSS.escape(id)}"]`)?.closest('tr');
   if (row) row.classList.toggle('metadata-row-dirty', !!state.metadataManager.dirty[id]);
@@ -17476,9 +17902,213 @@ async function metadataManagerRefreshServerMetadataCache(ids) {
   try { return await res.json(); } catch { return { cacheUpdated: 0 }; }
 }
 
+function metadataManagerConflictSummary(count, conflicts, label = 'Conflicts retained') {
+  const details = $('metadataManagerConflicts');
+  if (details) {
+    details.hidden = !count;
+    details.open = false;
+    $('metadataManagerConflictControls').hidden = true;
+    $('metadataManagerConflictRefresh').hidden = true;
+    $('metadataManagerConflictRows').hidden = false;
+    $('metadataManagerConflictCount').textContent = `${label}: ${count} field(s)`;
+    const display = value => Array.isArray(value) ? value.join(', ') : String(value ?? '(empty)');
+    $('metadataManagerConflictRows').textContent = (conflicts || []).map(row =>
+      `${(state.items || []).find(item => metadataManagerItemId(item) === row.id)?.title || row.id} • ${row.field}: ${display(row.currentValue)} [${row.currentSource}] → ${display(row.incomingValue)} [${row.incomingSource}]. ${row.reason}`
+    ).join('\n') + (count > (conflicts || []).length ? '\nAdditional conflicts not shown.' : '');
+  }
+  return count ? ` Protected ${count} existing or restricted field value(s). See conflict details.` : '';
+}
+
+function metadataManagerAcceptedRows(chunk, data) {
+  if (!Array.isArray(data?.applied) || data.applied.length !== chunk.length)
+    throw new Error('Missing server-approved values; reload metadata before retrying.');
+  const accepted = new Map(data.applied.map(row => [row.id, row.payload]));
+  if (accepted.size !== chunk.length || chunk.some(row => !accepted.has(row.id) || !accepted.get(row.id) ||
+      typeof accepted.get(row.id) !== 'object' || Array.isArray(accepted.get(row.id))))
+    throw new Error('Invalid server-approved values; reload metadata before retrying.');
+  return chunk.map(row => ({ id: row.id, payload: accepted.get(row.id) }));
+}
+
+// The review works with tokens issued by the server, not client-side field names.
+// A token may cover several coupled fields, and a protected field never has one.
+function metadataManagerGroupConflicts(conflicts) {
+  const groups = new Map();
+  for (const row of conflicts || []) {
+    const key = row.approvalToken || JSON.stringify([row.id, row.field]);
+    if (!groups.has(key)) groups.set(key, { id: row.id, token: row.approvalToken || '', rows: [] });
+    groups.get(key).rows.push(row);
+  }
+  return [...groups.values()];
+}
+
+function metadataManagerSelectedApprovals(preview) {
+  const byId = new Map();
+  if (!preview || preview.mode === 'keep') return byId;
+  for (const group of preview.groups || []) {
+    if (!group.token || (preview.mode !== 'replace' && !preview.selected.has(group.token))) continue;
+    if (!byId.has(group.id)) byId.set(group.id, new Set());
+    byId.get(group.id).add(group.token);
+  }
+  return new Map([...byId].map(([id, tokens]) => [id, [...tokens]]));
+}
+
+// A deliberate CSV/JSON import can propose replacing existing values. Do not
+// silently approve conflicts from other staged workflows, even in the same grid.
+function metadataManagerDefaultImportReview(conflicts, forceKeep = false) {
+  const groups = metadataManagerGroupConflicts(conflicts);
+  const eligible = groups.filter(group => group.token);
+  const selected = new Set(forceKeep ? [] : eligible.filter(group =>
+    group.rows.every(row => row.incomingSource === 'CSV import' || row.incomingSource === 'JSON import')
+  ).map(group => group.token));
+  const mode = selected.size === 0 ? 'keep' : selected.size === eligible.length ? 'replace' : 'review';
+  return { groups, mode, selected, page: 0 };
+}
+
+function metadataManagerRenderConflictReview() {
+  const preview = state.metadataManager.conflictPreview;
+  const controls = $('metadataManagerConflictControls');
+  if (!preview || !controls) return;
+  controls.hidden = false;
+  $('metadataManagerConflictRefresh').hidden = false;
+  $('metadataManagerConflictRows').hidden = true;
+  const details = $('metadataManagerConflicts');
+  details.hidden = false;
+  $('metadataManagerConflictMode').value = preview.mode;
+  const eligible = preview.groups.filter(group => group.token);
+  const approved = eligible.filter(group => preview.mode === 'replace' || (preview.mode === 'review' && preview.selected.has(group.token)))
+    .reduce((sum, group) => sum + group.rows.length, 0);
+  const total = preview.groups.reduce((sum, group) => sum + group.rows.length, 0);
+  const protectedCount = preview.groups.filter(group => !group.token).reduce((sum, group) => sum + group.rows.length, 0);
+  $('metadataManagerConflictCount').textContent = `${total} conflicting field(s) — ${approved} selected for replacement`;
+  $('metadataManagerConflictSelectionStatus').textContent =
+    `${approved} will use incoming values; ${total - approved} will be retained${protectedCount ? ` (${protectedCount} protected by safeguards)` : ''}.`;
+  const host = $('metadataManagerConflictReviewRows');
+  host.replaceChildren();
+  const titles = new Map((state.items || []).map(item => [metadataManagerItemId(item), item.title || item.Title]));
+  const pageSize = 30;
+  const pages = Math.max(1, Math.ceil(preview.groups.length / pageSize));
+  preview.page = Math.min(Math.max(0, preview.page || 0), pages - 1);
+  const display = value => Array.isArray(value) ? value.join(', ') : String(value ?? '(empty)');
+  for (const group of preview.groups.slice(preview.page * pageSize, (preview.page + 1) * pageSize)) {
+    const card = document.createElement('div');
+    card.className = 'metadata-conflict-review-row';
+    const label = document.createElement('label');
+    const check = document.createElement('input');
+    check.type = 'checkbox';
+    check.checked = !!group.token && (preview.mode === 'replace' || (preview.mode === 'review' && preview.selected.has(group.token)));
+    check.disabled = !group.token || preview.mode !== 'review';
+    check.addEventListener('change', () => {
+      if (state.metadataManager.savingDirty) { check.checked = preview.selected.has(group.token); return; }
+      if (check.checked) preview.selected.add(group.token); else preview.selected.delete(group.token);
+      metadataManagerRenderConflictReview();
+    });
+    const heading = document.createElement('strong');
+    heading.textContent = titles.get(group.id) || group.id;
+    label.append(check, heading, document.createTextNode(group.token ? ' — Use incoming' : ' — Protected'));
+    card.append(label);
+    for (const row of group.rows) {
+      const field = document.createElement('div');
+      field.className = 'metadata-conflict-review-field';
+      const name = document.createElement('strong');
+      name.textContent = row.field;
+      const values = document.createElement('div');
+      values.className = 'metadata-conflict-review-values';
+      for (const [caption, value, source] of [['Existing', row.currentValue, row.currentSource], ['Incoming', row.incomingValue, row.incomingSource]]) {
+        const side = document.createElement('div');
+        const title = document.createElement('small');
+        title.textContent = `${caption} · ${source}`;
+        const text = document.createElement('div');
+        text.textContent = display(value);
+        side.append(title, text);
+        values.append(side);
+      }
+      const reason = document.createElement('small');
+      reason.textContent = row.reason;
+      field.append(name, values, reason);
+      card.append(field);
+    }
+    host.append(card);
+  }
+  $('metadataManagerConflictPage').textContent = `Page ${preview.page + 1} of ${pages}`;
+  $('metadataManagerConflictPrevious').disabled = preview.page === 0;
+  $('metadataManagerConflictNext').disabled = preview.page + 1 >= pages;
+}
+
+async function metadataManagerPreviewRows(rows) {
+  const revisions = new Map();
+  const conflicts = [];
+  for (let offset = 0; offset < rows.length; offset += 250) {
+    const chunk = rows.slice(offset, offset + 250);
+    const res = await fetch('/api/items/metadata/bulk/preview', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ updates: chunk })
+    });
+    if (!res.ok) throw new Error(`Conflict preview failed (HTTP ${res.status}); reload and import again.`);
+    const data = await res.json();
+    if (!Array.isArray(data.rows) || data.rows.length !== chunk.length ||
+        chunk.some(row => !data.rows.some(r => r.id === row.id && typeof r.revision === 'string')) ||
+        !Array.isArray(data.conflicts) || data.conflicts.length !== data.conflictCount)
+      throw new Error('Incomplete conflict preview response.');
+    for (const row of data.rows) revisions.set(row.id, row.revision);
+    conflicts.push(...data.conflicts);
+    if (rows.length > 250) metadataManagerSetStatus(`Previewing metadata conflicts: ${Math.min(offset + 250, rows.length)} of ${rows.length} records...`);
+    await metadataManagerYieldToBrowser();
+  }
+  return { revisions, conflicts };
+}
+
+function metadataManagerPreviewRow(entry, item) {
+  const payload = normalizeClientMetadataPayload(filterLockedMetadataPayload(item, entry.payload || {}).payload, item?.kind || item?.Kind || '');
+  const fieldSources = Object.fromEntries(Object.entries(entry.fieldSources || {}).filter(([key]) => Object.hasOwn(payload, key)));
+  return { id: entry.id, payload, fieldSources };
+}
+
+async function metadataManagerPreviewDirtyImports({ refresh = false } = {}) {
+  const manager = state.metadataManager;
+  if (manager.previewInProgress || manager.savingDirty) throw new Error('Another metadata operation is in progress.');
+  manager.previewInProgress = true;
+  manager.previewFailed = true;
+  manager.conflictPreview = null;
+  manager.previewRevisions?.clear();
+  $('metadataManagerConflictControls').hidden = true;
+  $('metadataManagerConflictRefresh').hidden = true;
+  const generation = manager.previewGeneration || 0;
+  try {
+    const index = metadataManagerBuildStateItemIndex();
+    const rows = Object.entries(manager.dirty || {}).flatMap(([id, changes]) => {
+      const item = index.get(id)?.item;
+      if (!item) return [];
+      return [metadataManagerPreviewRow({ id, payload: { ...metadataManagerRowPayload(item, changes), allowExplicitClears: true },
+        fieldSources: metadataManagerFieldSourceHints(item, changes, manager.dirtySources?.get(id)) }, item)];
+    });
+    const { revisions, conflicts } = await metadataManagerPreviewRows(rows);
+    if ((manager.previewGeneration || 0) !== generation) throw new Error('Staged values changed during preview. Refresh the preview.');
+    manager.previewRevisions = revisions;
+    manager.previewFailed = false;
+    if (!conflicts.length) return metadataManagerConflictSummary(0, []);
+    // A fresh import defaults to incoming valid unlocked values. A refreshed
+    // (possibly stale) preview deliberately resets to keep existing so it does
+    // not silently approve newly discovered conflicts.
+    manager.conflictPreview = metadataManagerDefaultImportReview(conflicts, refresh);
+    metadataManagerRenderConflictReview();
+    $('metadataManagerConflicts').open = refresh;
+    return ` ${conflicts.length} conflict(s) found. Expand conflict details to review or change the selection.`;
+  } finally {
+    manager.previewInProgress = false;
+    if (manager.previewFailed) {
+      $('metadataManagerConflicts').hidden = false;
+      $('metadataManagerConflictCount').textContent = 'Conflict preview needs refresh';
+      $('metadataManagerConflictRows').hidden = true;
+      $('metadataManagerConflictRefresh').hidden = false;
+      $('metadataManagerConflicts').open = true;
+    }
+  }
+}
+
 async function metadataManagerPersistBulk(entries) {
   const rows = [];
   let skippedLockedFields = 0;
+  let reviewCount = 0;
+  const reviewExamples = [];
   const stateIndex = metadataManagerBuildStateItemIndex();
 
   (entries || []).forEach(entry => {
@@ -17486,14 +18116,19 @@ async function metadataManagerPersistBulk(entries) {
     if (!id) return;
     const item = entry.item || stateIndex.get(id)?.item || null;
     const lockFiltered = filterLockedMetadataPayload(item, entry.payload || {});
+    const reviews = canonicalMetadataWrite(lockFiltered.payload, item?.kind || item?.Kind || '').reviews;
+    reviewCount += reviews.length;
+    if (reviewExamples.length < 3) reviewExamples.push(...reviews.slice(0, 3 - reviewExamples.length));
     const safePayload = normalizeClientMetadataPayload(lockFiltered.payload, item?.kind || item?.Kind || '');
     const hasChanges = Object.keys(safePayload || {}).length > 0;
     skippedLockedFields += lockFiltered.skipped?.length || 0;
     if (!hasChanges) return;
-    rows.push({ id, payload: safePayload });
+    const fieldSources = Object.fromEntries(Object.entries(entry.fieldSources || {}).filter(([key]) => Object.hasOwn(safePayload, key)));
+    rows.push({ id, payload: safePayload, fieldSources, revision: entry.revision, conflictApprovals: entry.conflictApprovals });
   });
 
-  if (!rows.length) return { saved: 0, skippedLockedFields, cacheUpdated: 0, missingIds: [] };
+  const reviewText = reviewCount ? metadataCanonicalReviewText(reviewExamples, reviewCount) : '';
+  if (!rows.length) return { saved: 0, skippedLockedFields, cacheUpdated: 0, missingIds: [], reviewText };
 
   const chunkSize = 250;
   let saved = 0;
@@ -17501,7 +18136,11 @@ async function metadataManagerPersistBulk(entries) {
   let missingCount = 0;
   const missingIds = [];
   const savedRows = [];
+  let conflictCount = 0;
+  let approvedConflictCount = 0;
+  const conflicts = [];
 
+  try {
   for (let i = 0; i < rows.length; i += chunkSize) {
     const chunk = rows.slice(i, i + chunkSize);
     if (rows.length > chunkSize) {
@@ -17514,7 +18153,7 @@ async function metadataManagerPersistBulk(entries) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         updateCache: false,
-        updates: chunk.map(row => ({ id: row.id, payload: row.payload }))
+        updates: chunk.map(row => ({ id: row.id, payload: row.payload, fieldSources: row.fieldSources, revision: row.revision, conflictApprovals: row.conflictApprovals }))
       })
     });
 
@@ -17531,6 +18170,10 @@ async function metadataManagerPersistBulk(entries) {
     if (!Number.isInteger(data?.saved) || data.saved !== chunk.length) {
       throw new Error('Unexpected bulk save acknowledgement; reload metadata before retrying.');
     }
+    const approved = metadataManagerAcceptedRows(chunk, data);
+    conflictCount += Number(data.conflictCount || 0);
+    approvedConflictCount += Number(data.approvedConflictCount || 0);
+    conflicts.push(...(data.conflicts || []).slice(0, Math.max(0, 25 - conflicts.length)));
     saved += data.saved;
     cacheUpdated += Number(data?.cacheUpdated || 0) || 0;
     missingCount += Number(data?.missingCount || 0) || 0;
@@ -17547,8 +18190,18 @@ async function metadataManagerPersistBulk(entries) {
     // Invalidate the old IndexedDB snapshot after each acknowledged chunk,
     // including when a later chunk fails. Do not clear unrelated browser data.
     await deleteCompleteLibraryCache(completeLibraryCacheIdentity());
-    savedRows.push(...chunk);
+    savedRows.push(...approved);
     await metadataManagerYieldToBrowser();
+  }
+  } catch (err) {
+    // Earlier chunks may already be committed. Reflect only acknowledged values
+    // and refresh their cache even if a later preview expired.
+    if (savedRows.length) {
+      await metadataManagerApplySavedRowsLocal(savedRows);
+      try { await metadataManagerRefreshServerMetadataCache(savedRows.map(row => row.id)); } catch (refreshError) { console.warn(refreshError); }
+      metadataManagerConflictSummary(conflictCount, conflicts);
+    }
+    throw err;
   }
 
   metadataManagerSetStatus(`Applying saved metadata locally (${savedRows.length} row(s))...`);
@@ -17571,11 +18224,18 @@ async function metadataManagerPersistBulk(entries) {
     skippedLockedFields,
     missingCount,
     missingIds,
-    cacheRefreshFailed
+    cacheRefreshFailed,
+    reviewText: reviewText + (approvedConflictCount ? ` Replaced ${approvedConflictCount} approved conflicting field(s).` : '') + metadataManagerConflictSummary(conflictCount, conflicts),
+    conflictCount, approvedConflictCount
   };
 }
 
 async function metadataManagerSaveDirtyRows() {
+  if (state.metadataManager.savingDirty || state.metadataManager.previewInProgress || state.metadataManager.applyingLookup) return;
+  if (state.metadataManager.previewFailed) {
+    metadataManagerSetStatus('Refresh the conflict preview before saving.', 'error');
+    return;
+  }
   const dirty = { ...(state.metadataManager.dirty || {}) };
   const ids = Object.keys(dirty);
   if (!ids.length) {
@@ -17585,25 +18245,43 @@ async function metadataManagerSaveDirtyRows() {
 
   metadataManagerSetStatus(`Saving ${ids.length} edited row(s) in bulk batches...`);
   const entries = [];
+  const approvals = metadataManagerSelectedApprovals(state.metadataManager.conflictPreview);
   const stateIndex = metadataManagerBuildStateItemIndex();
   for (const id of ids) {
     const item = stateIndex.get(id)?.item;
     if (!item) continue;
-    entries.push({ id, item, payload: metadataManagerRowPayload(item, dirty[id]) });
+    entries.push({ id, item, payload: { ...metadataManagerRowPayload(item, dirty[id]), allowExplicitClears: true },
+      fieldSources: metadataManagerFieldSourceHints(item, dirty[id], state.metadataManager.dirtySources?.get(id)),
+      revision: state.metadataManager.previewRevisions?.get(id), conflictApprovals: approvals.get(id) });
   }
 
+  state.metadataManager.savingDirty = true;
   try {
     const result = await metadataManagerPersistBulk(entries);
     state.metadataManager.dirty = {};
+    state.metadataManager.dirtySources?.clear();
+    state.metadataManager.previewRevisions?.clear();
+    state.metadataManager.conflictPreview = null;
+    state.metadataManager.previewFailed = false;
     if (ids.length > METADATA_MANAGER_DEFAULT_RENDER_LIMIT) metadataManagerResetRenderLimit();
     const skippedText = result.skippedLockedFields ? ` ${result.skippedLockedFields} locked field value(s) were skipped.` : '';
     const missingText = result.missingIds?.length ? ` ${result.missingIds.length} row(s) were saved but not currently loaded in the cache.` : '';
     const cacheText = result.cacheRefreshFailed ? ` Saved metadata, but cache refresh failed: ${result.cacheRefreshFailed}` : '';
-    metadataManagerSetStatus(`Saved ${result.saved} edited row(s) in bulk batches.${skippedText}${missingText}${cacheText}`, result.cacheRefreshFailed ? 'error' : 'success');
+    metadataManagerSetStatus(`Processed ${result.saved} record(s).${skippedText}${missingText}${cacheText}${result.reviewText || ''}`, result.cacheRefreshFailed ? 'error' : 'success');
   } catch (err) {
+    if (state.metadataManager.conflictPreview || state.metadataManager.previewRevisions?.size) {
+      state.metadataManager.previewFailed = true;
+      state.metadataManager.conflictPreview = null;
+      $('metadataManagerConflictControls').hidden = true;
+      $('metadataManagerConflictRefresh').hidden = false;
+      $('metadataManagerConflicts').hidden = false;
+      $('metadataManagerConflictCount').textContent = 'Conflict preview needs refresh';
+      $('metadataManagerConflicts').open = true;
+    }
     metadataManagerSetStatus(`Bulk save failed: ${err?.message || err}`, 'error');
     throw err;
   } finally {
+    state.metadataManager.savingDirty = false;
     renderMetadataManager();
   }
 }
@@ -17631,10 +18309,11 @@ async function metadataManagerApplyBatch() {
   }));
   const result = await metadataManagerPersistBulk(entries);
   state.metadataManager.dirty = {};
+  state.metadataManager.dirtySources?.clear();
   if (items.length > METADATA_MANAGER_DEFAULT_RENDER_LIMIT) metadataManagerResetRenderLimit();
   const skippedText = result.skippedLockedFields ? ` ${result.skippedLockedFields} locked field value(s) were skipped.` : '';
   const cacheText = result.cacheRefreshFailed ? ` Cache refresh failed: ${result.cacheRefreshFailed}` : '';
-  metadataManagerSetStatus(`Applied batch metadata to ${result.saved} row(s).${skippedText}${cacheText}`, result.cacheRefreshFailed ? 'error' : 'success');
+  metadataManagerSetStatus(`Applied batch metadata to ${result.saved} row(s).${skippedText}${cacheText}${result.reviewText || ''}`, result.cacheRefreshFailed ? 'error' : 'success');
   renderMetadataManager();
 }
 
@@ -17732,7 +18411,7 @@ function metadataBatchSelectedFieldMap() {
 }
 
 function metadataBatchMode() {
-  return $('metadataBatchSourceImportMode')?.value || 'overwrite';
+  return $('metadataBatchSourceImportMode')?.value || 'empty';
 }
 
 function metadataBatchIsWeakValue(value, key = '') {
@@ -17778,7 +18457,7 @@ function metadataBatchShouldApplyField(item, source, field, incomingValue, mode)
   if (metadataBatchIsWeakValue(incomingValue, field)) return false;
   if (mode === 'overwrite') return true;
   const current = metadataBatchCurrentFieldValue(item, source, field);
-  if (mode === 'empty') return metadataBatchIsWeakValue(current, field);
+  if (mode === 'empty') return Array.isArray(current) ? !current.some(value => String(value ?? '').trim()) : !String(current ?? '').trim();
   return metadataBatchIsWeakValue(current, field);
 }
 
@@ -18077,6 +18756,7 @@ function metadataBatchApplyFieldToPayload(payload, source, field, value, result)
 
 function metadataBatchBuildPayload(item, batchResult, fieldMap, mode) {
   const payload = {};
+  const fieldSources = {};
   const sourcesUsed = [];
   const changedLabels = [];
   const activeSources = new Set(metadataBatchSelectedSources());
@@ -18092,7 +18772,9 @@ function metadataBatchBuildPayload(item, batchResult, fieldMap, mode) {
         : metadataBatchIgdbFieldValue(sourceResult.result, field);
       if (!metadataBatchShouldApplyField(item, source, field, value, mode)) return;
       if (isMetadataFieldLocked(item, metadataBatchLockKeyForSourceField(source, field))) return;
+      const prior = { ...payload };
       metadataBatchApplyFieldToPayload(payload, source, field, value, sourceResult.result);
+      for (const key of Object.keys(payload)) if (payload[key] !== prior[key]) fieldSources[key] = sourceLabels[source];
       const definition = (METADATA_BATCH_SOURCE_FIELDS[source] || []).find(f => f.key === field);
       changedLabels.push(definition?.label || field);
       addSource(sourceLabels[source] || source);
@@ -18115,7 +18797,7 @@ function metadataBatchBuildPayload(item, batchResult, fieldMap, mode) {
       payload.preferredPlatform = MULTI_PLATFORM_LABEL;
     }
   }
-  return { payload, changedLabels };
+  return { payload, changedLabels, fieldSources };
 }
 
 
@@ -18351,6 +19033,11 @@ async function metadataManagerRunBatchSourceLookup() {
 }
 
 async function metadataManagerApplyBatchSourceResults() {
+  if (state.metadataManager.applyingLookup) return;
+  if (Object.keys(state.metadataManager.dirty || {}).length || state.metadataManager.previewInProgress || state.metadataManager.savingDirty) {
+    metadataManagerSetStatus('Save or resolve staged metadata edits before applying lookup results.', 'error');
+    return;
+  }
   if (state.metadataSourceBatch?.running) { metadataManagerSetStatus('Wait for the active batch lookup to finish before applying results.', 'error'); return; }
   const results = state.metadataSourceBatch?.results || [];
   if (!results.length) { metadataManagerSetStatus('Run a batch lookup first.', 'error'); return; }
@@ -18371,19 +19058,36 @@ async function metadataManagerApplyBatchSourceResults() {
       skipped += 1;
       continue;
     }
-    entries.push({ row, item, built, id: row.id, payload: built.payload });
+    entries.push({ row, item, built, id: row.id, payload: built.payload, fieldSources: built.fieldSources });
   }
 
+  state.metadataManager.applyingLookup = true;
   try {
+    // The existing explicit lookup mode already defines which values may replace
+    // existing metadata. Obtain the exact eligible approvals from a fresh preview.
+    const preview = await metadataManagerPreviewRows(entries.map(entry => metadataManagerPreviewRow(entry, entry.item)));
+    const groups = metadataManagerGroupConflicts(preview.conflicts);
+    const eligible = groups.filter(group => group.token).reduce((sum, group) => sum + group.rows.length, 0);
+    const approve = mode !== 'empty' && eligible > 0;
+    if (approve && !window.confirm(`Replace ${eligible} existing unlocked metadata field(s) using the checked lookup results? Locked and restricted fields remain protected.`)) {
+      metadataManagerSetStatus('Lookup changes cancelled; no values saved.', '');
+      return;
+    }
+    const approvals = metadataManagerSelectedApprovals({ groups, mode: approve ? 'replace' : 'keep', selected: new Set() });
+    for (const entry of entries) {
+      entry.revision = preview.revisions.get(entry.id);
+      entry.conflictApprovals = approvals.get(entry.id);
+    }
     const result = await metadataManagerPersistBulk(entries);
     entries.forEach(entry => {
       const updatedItem = (state.items || []).find(i => metadataManagerItemId(i) === entry.id) || { ...entry.item, ...entry.built.payload };
       entry.row.item = updatedItem;
-      entry.row.applyStatus = `Applied ${entry.built.changedLabels.length} field(s)`;
+      entry.row.applyStatus = result.conflictCount ? "Processed; see conflict details" : "Processed";
       entry.row.checked = false;
     });
     state.metadataManager.dirty = {};
-    metadataManagerSetStatus(`Applied batch metadata to ${result.saved} row(s). Skipped ${skipped}. Failed ${failed}.`, failed ? 'error' : 'success');
+    state.metadataManager.dirtySources?.clear();
+    metadataManagerSetStatus(`Applied batch metadata to ${result.saved} row(s). Skipped ${skipped}. Failed ${failed}.${result.reviewText || ''}`, failed ? 'error' : 'success');
   } catch (err) {
     failed = entries.length;
     entries.forEach(entry => {
@@ -18391,6 +19095,8 @@ async function metadataManagerApplyBatchSourceResults() {
       entry.row.checked = true;
     });
     metadataManagerSetStatus(`Batch metadata apply failed: ${err?.message || err}`, 'error');
+  } finally {
+    state.metadataManager.applyingLookup = false;
   }
 
   renderMetadataManager();
@@ -18428,7 +19134,7 @@ function metadataManagerStageManualTitleCleanup() {
     pending.push([id, after]);
   }
   manager.dirty = manager.dirty || {};
-  for (const [id, name] of pending) manager.dirty[id] = {name};
+  for (const [id, name] of pending) { manager.dirty[id] = {name}; metadataManagerStagedSource(id, "name", "Bulk normalize"); }
   renderMetadataManager();
   metadataManagerSetStatus(`Staged ${pending.length} manual title(s); ${locked} locked, ${skipped} unchanged or ineligible. Review the edited rows, then click Save Edited Rows. No data written yet.`, pending.length ? 'success' : '');
 }
@@ -18449,7 +19155,7 @@ async function metadataManagerNormalizeSelected() {
     return { id: metadataManagerItemId(item), item, payload };
   });
   const result = await metadataManagerPersistBulk(entries);
-  metadataManagerSetStatus(`Normalized ${result.saved} selected row(s). Updated ${titleUpdates} title/name value(s), filled missing language as English, kept region as US, and cleaned duplicate topic/tag values.`, 'success');
+  metadataManagerSetStatus(`Normalized ${result.saved} selected row(s). Reviewed ${titleUpdates} proposed title/name value(s), standardized equivalent known metadata aliases and dates, and retained uncertain or conflicting values.${result.reviewText || ''}`, 'success');
   renderMetadataManager();
 }
 
@@ -18690,7 +19396,7 @@ function metadataManagerChooseImport(format) {
 }
 
 async function metadataManagerImportFile(file, format = 'json') {
-  if (!file) return;
+  if (!file || state.metadataManager.savingDirty || state.metadataManager.previewInProgress || state.metadataManager.applyingLookup) return;
   const input = $('metadataManagerImportFile');
   if (input?.disabled) return;
   if (input) input.disabled = true;
@@ -18721,7 +19427,9 @@ async function metadataManagerImportFile(file, format = 'json') {
             let field = format === 'csv' ? rawField : (rawField === 'primarySystem' && item.kind === 'Magazine' ? 'primarySystem' : (Object.hasOwn(importAliases, rawField) ? importAliases[rawField] : rawField));
             if (item.kind === 'Magazine' && field === 'barcodeUpcIssn' && /^(?:ISSN\s*\d{4}-?\d{3}[0-9X]|\d{4}-\d{3}[0-9X])$/i.test(String(rawValue ?? '').trim())) { if (String(entry.issn ?? '').trim()) return; field = 'issn'; }
             if (!validFields.has(field) || METADATA_MANAGER_READONLY_COLUMNS.has(field)) return;
-            if (format === 'csv' && (!metadataManagerFieldsForKind(item.kind).has(field) || !String(rawValue ?? '').trim())) return;
+            if (!metadataManagerFieldsForKind(item.kind).has(field) || !String(rawValue ?? '').trim()) return;
+            if (state.metadataManager.dirtySources?.get(id)?.get(field) === 'Manual edit') return;
+            if (Array.isArray(rawValue) && !rawValue.some(value => String(value ?? '').trim())) return;
             let value = rawValue;
             if (field === 'metadataStatus') value = normalizeMetadataStatus(rawValue);
             else if (field === 'manualType' && item.kind === 'Manual') value = gameManualTypeLabel(rawValue);
@@ -18742,13 +19450,16 @@ async function metadataManagerImportFile(file, format = 'json') {
     // Parse/validate the entire file before changing the grid's staged edits.
     for (const [id, changes] of pending) {
       state.metadataManager.dirty[id] = { ...(state.metadataManager.dirty[id] || {}), ...changes };
+      for (const field of Object.keys(changes)) metadataManagerStagedSource(id, field, format === "csv" ? "CSV import" : "JSON import");
       changedFields += Object.keys(changes).length;
     }
     const staged = pending.size;
     const unmatched = entries.length - matched;
     if (staged > METADATA_MANAGER_DEFAULT_RENDER_LIMIT) metadataManagerResetRenderLimit();
     renderMetadataManager();
-    metadataManagerSetStatus(`Imported ${staged} row(s) with ${changedFields} field change(s). Matched ${matched} of ${entries.length} import record(s)${unmatched ? `; ${unmatched} unmatched or incompatible` : ''}.${format === 'csv' ? ' Blank CSV cells were left unchanged.' : ''} Review and click Save Edited Rows.`, matched ? 'success' : 'error');
+    state.metadataManager.previewFailed = true;
+    const conflictText = await metadataManagerPreviewDirtyImports();
+    metadataManagerSetStatus(`Imported ${staged} row(s) with ${changedFields} field change(s). Matched ${matched} of ${entries.length} import record(s)${unmatched ? `; ${unmatched} unmatched or incompatible` : ''}. Blank fields were left unchanged.${conflictText} Click Save Edited Rows to apply.`, matched ? 'success' : 'error');
   } catch (err) {
     metadataManagerSetStatus(`Import failed: ${err?.message || err}`, 'error');
   } finally {
@@ -19401,7 +20112,7 @@ function gvMagazineScanDialog(items, fromDetail = false, inlineHost = null) {
       const allowClear=field==='coverSubject'||field==='summary'||['featuredGames','mentionedGames','featuredPlatforms'].includes(field);
       if ((!value&&!allowClear) || value===String(metadataManagerFieldValue(current,field)??'').trim() || Object.hasOwn(state.metadataManager.dirty[id]||{},field) || String(metadataManagerFieldValue(current,field)??'')!==String(metadataManagerFieldValue(row.item,field)??'')) { skipped++; continue; }
       if(fromDetail) directChanges[field]=value;
-      else state.metadataManager.dirty[id]={...(state.metadataManager.dirty[id]||{}),[field]:value};
+      else { state.metadataManager.dirty[id]={...(state.metadataManager.dirty[id]||{}),[field]:value}; metadataManagerStagedSource(id, field, "Magazine content scanner"); }
       ids.add(id); count++;
     }
     if(!fromDetail) {
@@ -19413,6 +20124,7 @@ function gvMagazineScanDialog(items, fromDetail = false, inlineHost = null) {
     const id=session.itemId, item=index.get(id).item;
     const raw=metadataManagerRowPayload(item,directChanges);
     raw.metadataSource='Magazine content scanner';
+    raw.allowExplicitClears=true;
     for(const f of ['featuredGames','mentionedGames','featuredPlatforms'])if(Object.hasOwn(directChanges,f))raw[f]=itemArray(directChanges[f]);
     const filtered=filterLockedMetadataPayload(item,raw);
     const payload=normalizeClientMetadataPayload(filtered.payload,'Magazine');
@@ -19845,7 +20557,7 @@ function mergeSavedMetadataClientSide(baseItem, serverItem, payload) {
   const assign = (key, value) => {
     if (value !== undefined) merged[key] = value;
   };
-  Object.entries(payload || {}).forEach(([key, value]) => assign(key, value));
+  Object.entries(payload || {}).forEach(([key, value]) => { if (!['allowExplicitClears','overwriteLockedFields'].includes(key)) assign(key, value); });
   if (payload?.category !== undefined) merged.category = payload.category;
   if (payload?.system !== undefined) merged.system = payload.system;
   if (payload?.languageTag !== undefined) merged.languageTag = payload.languageTag;
@@ -20874,8 +21586,81 @@ async function removeDetailLaunchBoxLink(button) {
   }
 }
 
+let metadataProvenanceRequest = 0;
+function metadataProvenanceText(value) {
+  if (value == null) return '—';
+  if (Array.isArray(value)) return value.length ? value.join(', ') : '(empty list)';
+  return String(value) || '(empty)';
+}
+
+async function loadMetadataProvenance(panel) {
+  const id = panel.dataset.itemId || '';
+  const target = $('metadataProvenanceContent');
+  const request = ++metadataProvenanceRequest;
+  if (!target || !id || !panel.open || !currentUserIsAdmin()) return;
+  target.textContent = 'Loading field sources…';
+  try {
+    const response = await fetch('/api/items/' + encodeURIComponent(id) + '/metadata/provenance', { cache: 'no-store' });
+    if (!response.ok) throw new Error('HTTP ' + response.status);
+    const data = await response.json();
+    if (request !== metadataProvenanceRequest || !panel.open || panel.dataset.itemId !== id || !currentUserIsAdmin()) return;
+    const fields = Array.isArray(data.fields) ? data.fields : [];
+    if (!fields.length) { target.textContent = 'No publication metadata to display.'; return; }
+    target.replaceChildren();
+    const tracked = fields.filter(row => row.provenance).length;
+    const caption = document.createElement('p');
+    caption.className = 'sub';
+    caption.textContent = tracked + ' tracked field(s); ' + (fields.length - tracked) + ' without current provenance. Reported sources are not verified origins.';
+    target.append(caption);
+    const table = document.createElement('table');
+    const header = table.createTHead().insertRow();
+    for (const label of ['Field', 'Current value', 'Source', 'Changed (UTC)', 'Previous value']) {
+      const cell = document.createElement('th'); cell.scope = 'col'; cell.textContent = label; header.append(cell);
+    }
+    const body = table.createTBody();
+    for (const row of fields) {
+      const p = row.provenance;
+      const name = row.field === 'publisher' ? 'Manual / publication publisher' : String(row.field || '').replace(/([A-Z])/g, ' $1').replace(/^./, c => c.toUpperCase());
+      const source = p ? p.source + (p.sourceKind === 'Reported' ? ' (reported)' : '') + (p.basis === 'Stored override' ? ' — override only' : '') : row.status;
+      const date = p?.changedAt ? String(p.changedAt).slice(0, 19).replace('T', ' ') : '—';
+      const previous = p ? (p.previousValueKnown ? metadataProvenanceText(p.previousValue) : 'Unknown') : '—';
+      const tr = body.insertRow();
+      for (const value of [name, metadataProvenanceText(row.value), source, date, previous]) tr.insertCell().textContent = value == null ? '—' : String(value);
+    }
+    target.append(table);
+  } catch (error) {
+    if (request === metadataProvenanceRequest && panel.dataset.itemId === id)
+      target.textContent = 'Unable to load field sources: ' + (error.message || error);
+  }
+}
+
+function renderMetadataProvenance(item) {
+  const panel = $('metadataProvenancePanel');
+  if (!panel) return;
+  const id = currentUserIsAdmin() ? String(item?.id || item?.Id || '') : '';
+  panel.classList.toggle('hidden', !id);
+  if (panel.dataset.itemId !== id) {
+    ++metadataProvenanceRequest;
+    panel.open = false;
+    panel.dataset.itemId = id;
+    $('metadataProvenanceContent')?.replaceChildren();
+  }
+  panel.ontoggle = () => { if (panel.open) loadMetadataProvenance(panel); else ++metadataProvenanceRequest; };
+  if (id && panel.open) loadMetadataProvenance(panel);
+}
+
 function renderDetails(item) {
   item = applyClientMetadataOverride(item);
+  renderMetadataProvenance(item);
+  const validationStatus = $('metadataCanonicalReview');
+  if (validationStatus) {
+    const reviewFields = ['kind','languageTag','region','publicationDate','coverDate','year','gameReleaseYear','system','category','primarySystem','associatedPlatforms','coveredPlatforms','featuredPlatforms'];
+    const input = Object.fromEntries(reviewFields.filter(key => item?.[key] !== undefined).map(key => [key, item[key]]));
+    const reviews = canonicalMetadataWrite(input, item?.kind || '').reviews;
+    validationStatus.textContent = metadataCanonicalReviewText(reviews).trim();
+    validationStatus.classList.toggle('hidden', reviews.length === 0);
+  }
+
   if (!item || !$('detailCover')) return;
   document.body.classList.toggle('strategy-detail-mode', item.kind === 'Strategy Guide');
   document.body.classList.toggle('magazine-detail-mode', item.kind === 'Magazine');
@@ -21121,7 +21906,7 @@ async function saveSelectedMetadata(extra = {}, options = {}) {
       metadataStatus: normalizeMetadataStatus($('editMetadataStatus')?.value || state.selected?.metadataStatus || 'Unreviewed'),
       category: preferredPlatform,
       system: preferredPlatform,
-      associatedPlatforms: selectedKind === 'Strategy Guide' ? associatedPlatforms : [],
+      associatedPlatforms: selectedKind === 'Strategy Guide' ? associatedPlatforms : undefined,
       platformMatchTitle: selectedKind === 'Strategy Guide' ? ($('editPlatformMatchTitle')?.value || '') : '',
       series: $('editSeries').value,
       issueNumber: selectedKind === 'Magazine' ? $('editIssue').value : '',
@@ -21147,9 +21932,32 @@ async function saveSelectedMetadata(extra = {}, options = {}) {
     // Keep an exact client-side snapshot of what the user submitted. The server
     // response can still contain derived scan metadata, but it should never be
     // allowed to immediately overwrite the just-entered form values.
-    const lockFiltered = filterLockedMetadataPayload(state.selected, payload);
-    const submitted = normalizeClientMetadataPayload(lockFiltered.payload);
+    const writePayload = extra.metadataSource && extra.metadataSource !== 'Manual edit'
+      ? extra
+      : options.tab === 'notes' && Object.hasOwn(extra, 'notes')
+        ? { notes: extra.notes, metadataSource: 'Manual edit' }
+        : { ...payload, metadataSource: 'Manual edit', allowExplicitClears: true };
+    const lockFiltered = filterLockedMetadataPayload(state.selected, writePayload);
+    const submitted = normalizeClientMetadataPayload(lockFiltered.payload, state.selected?.kind || '');
     if (lockFiltered.skipped.length) setStatus(`Skipped ${lockFiltered.skipped.length} locked metadata field(s).`);
+    if (writePayload.metadataSource !== 'Manual edit') {
+      const res = await fetch(`/api/items/${encodeURIComponent(selectedId)}/metadata`, {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(submitted)
+      });
+      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || `HTTP ${res.status}`);
+      const saved = await res.json();
+      if (!saved.id || !Object.hasOwn(saved, 'title')) throw new Error('Reload metadata to verify the saved fields.');
+      clearClientMetadataOverride(selectedId);
+      replaceItemInState(saved);
+      if (metadataManagerItemId(state.selected) === selectedId) {
+        state.selected = saved;
+        renderDetails(saved);
+        activateTab(options.tab || 'metadata');
+      }
+      const count = Number(res.headers.get('X-GuideVault-Metadata-Conflicts') || 0);
+      if (count) setStatus(`${count} conflicting field(s) retained. Edit those fields manually to replace them.`);
+      return { ...saved, metadataConflictCount: count };
+    }
     const optimistic = mergeSavedMetadataClientSide(state.selected, {}, submitted);
     if (selectedId) {
       optimistic.id = optimistic.id || selectedId;
@@ -21195,8 +22003,11 @@ async function saveSelectedMetadata(extra = {}, options = {}) {
         let serverUpdated = null;
         try { serverUpdated = await res.json(); } catch { serverUpdated = {}; }
 
+        if (gvPendingDetailMetadataWrites.get(selectedId) !== pendingDetailWrite) return;
         const latestBase = state.items.find(i => String(i.id || i.Id || '') === String(selectedId)) || optimistic;
-        const updated = mergeSavedMetadataClientSide(latestBase, serverUpdated || {}, submitted);
+        const fullServerItem = serverUpdated?.id && Object.hasOwn(serverUpdated, 'title');
+        if (fullServerItem) clearClientMetadataOverride(selectedId);
+        const updated = fullServerItem ? serverUpdated : mergeSavedMetadataClientSide(latestBase, serverUpdated || {}, submitted);
         updated.id = updated.id || selectedId;
         updated.Id = updated.Id || selectedId;
 
@@ -28716,6 +29527,27 @@ if ($('metadataManagerClearSelection')) $('metadataManagerClearSelection').addEv
 if ($('metadataManagerApplyBatch')) $('metadataManagerApplyBatch').addEventListener('click', async () => { try { await metadataManagerApplyBatch(); } catch (err) { console.error(err); metadataManagerSetStatus(`Batch apply failed: ${err?.message || err}`, 'error'); } });
 if ($('metadataManagerCleanManualTitles')) $('metadataManagerCleanManualTitles').addEventListener('click', metadataManagerStageManualTitleCleanup);
 if ($('metadataManagerNormalizeSelected')) $('metadataManagerNormalizeSelected').addEventListener('click', async () => { try { await metadataManagerNormalizeSelected(); } catch (err) { console.error(err); metadataManagerSetStatus(`Normalize failed: ${err?.message || err}`, 'error'); } });
+if ($('metadataManagerConflictMode')) $('metadataManagerConflictMode').addEventListener('change', e => {
+  const preview = state.metadataManager.conflictPreview;
+  if (!preview || state.metadataManager.savingDirty) return;
+  preview.mode = e.currentTarget.value;
+  metadataManagerRenderConflictReview();
+});
+for (const [id, direction] of [['metadataManagerConflictPrevious', -1], ['metadataManagerConflictNext', 1]]) {
+  if ($(id)) $(id).addEventListener('click', () => {
+    const preview = state.metadataManager.conflictPreview;
+    if (!preview) return;
+    preview.page += direction;
+    metadataManagerRenderConflictReview();
+  });
+}
+if ($('metadataManagerConflictRefresh')) $('metadataManagerConflictRefresh').addEventListener('click', async () => {
+  if (state.metadataManager.previewInProgress || state.metadataManager.savingDirty) return;
+  try {
+    const message = await metadataManagerPreviewDirtyImports({ refresh: true });
+    metadataManagerSetStatus(`Preview refreshed.${message} Save Edited Rows when ready.`, 'success');
+  } catch (err) { metadataManagerSetStatus(err.message, 'error'); }
+});
 if ($('metadataManagerSaveDirty')) $('metadataManagerSaveDirty').addEventListener('click', async () => { try { await metadataManagerSaveDirtyRows(); } catch (err) { console.error(err); metadataManagerSetStatus(`Save failed: ${err?.message || err}`, 'error'); } });
 if ($('metadataManagerExportCsv')) $('metadataManagerExportCsv').addEventListener('click', metadataManagerExportCsv);
 if ($('metadataManagerImportJson')) $('metadataManagerImportJson').addEventListener('click', () => metadataManagerChooseImport('json'));
@@ -28859,7 +29691,7 @@ initializeGuidevaultAuthAndApp();
 async function launchBoxControlledApi(url, options = {}) {
   const response = await fetch(url, { cache: 'no-store', ...options });
   const json = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(json.error || `HTTP ${response.status}`);
+  if (!response.ok) { const error = new Error(json.error || `HTTP ${response.status}`); error.details = json; throw error; }
   return json;
 }
 function launchBoxControlledMessage(id, text, ok = false) {
@@ -28874,12 +29706,18 @@ function launchBoxControlledMessage(id, text, ok = false) {
 function renderLaunchBoxCatalogPlaceholder() {
   const host = $('launchBoxCatalogPreview');
   if (!host) return;
-  host.innerHTML = `<div class="launchbox-catalog-placeholder"><strong>No platform preview yet.</strong><span>Test the connection, choose a platform XML, then preview the import to review counts, additions, removals, and warnings here.</span></div>`;
+  host.innerHTML = `<div class="launchbox-catalog-placeholder"><strong>No platform preview yet.</strong><span>Choose a platform XML and select Preview Platform Import.</span></div>`;
 }
 function invalidateLaunchBoxXmlPreview() {
   launchBoxXmlPreview = null;
   if ($('launchBoxImportCatalog')) $('launchBoxImportCatalog').disabled = true;
   renderLaunchBoxCatalogPlaceholder();
+  launchBoxControlledMessage('launchBoxImportStatus', '');
+}
+function setLaunchBoxImportStatus(message, tone = '') {
+  launchBoxControlledMessage('launchBoxImportStatus', message, tone === 'success');
+  const el = $('launchBoxImportStatus');
+  if (el) el.dataset.tone = tone;
 }
 async function loadLaunchBoxSource() {
   try {
@@ -28897,29 +29735,52 @@ async function saveLaunchBoxSource() {
       body: JSON.stringify({ rootPath: $('launchBoxSourceRoot')?.value.trim() || '' })
     });
     launchBoxControlledMessage('launchBoxSourceStatus', `Source saved: ${data.rootPath || '(unset)'}. Test connection to inspect the XML files.`, true);
-    await testLaunchBoxSource(false);
+    if (data.rootPath) await testLaunchBoxSource(false);
+    else {
+      const select = $('launchBoxCatalogPlatform');
+      if (select) select.innerHTML = '<option value="">Test connection to list platforms</option>';
+      await loadLaunchBoxCoverage(false, true);
+    }
   } catch (err) { launchBoxControlledMessage('launchBoxSourceStatus', err.message); }
 }
 async function testLaunchBoxSource(showStatus = true) {
   invalidateLaunchBoxXmlPreview();
+  const button = $('launchBoxTestSource');
+  if (button) button.disabled = true;
+  const select = $('launchBoxCatalogPlatform');
+  if (select) select.innerHTML = '<option value="">Testing connection…</option>';
+  let unverifiedRequest = false;
+  setConnectorTestStatus('launchBoxSourceStatus', 'LaunchBox', 'Testing saved XML source…', 'info');
   try {
     const result = await launchBoxControlledApi('/api/integrations/launchbox/source/test');
-    const select = $('launchBoxCatalogPlatform');
+    if (!result.ok) throw new Error('No readable platform XML was verified.');
     if (select) select.innerHTML = '<option value="">Select platform XML</option>' +
       (result.platforms || []).map(p => `<option value="${escapeForAttribute(p)}">${escapeHtml(p)}</option>`).join('');
-    if (showStatus) setConnectorTestStatus('launchBoxSourceStatus', 'LaunchBox', `Read-only connection verified: ${(result.platforms || []).length} platform XML files.`, 'success');
-    // GUIDEVAULT_LAUNCHBOX_DIRECT_SOURCE_BADGE_REFRESH_V1
-    // The status badge is based on /status, not /source/test, so refresh it after a successful test.
-    await loadLaunchBoxCoverage(false, true);
+    // The header already renders the verified result; do not repeat it in the source card.
+    if (showStatus) setConnectorTestStatus('launchBoxSourceStatus', 'LaunchBox', '', 'success');
+    else launchBoxControlledMessage('launchBoxSourceStatus', '');
   } catch (err) {
-    if (showStatus) setConnectorTestStatus('launchBoxSourceStatus', 'LaunchBox', `Connection failed: ${err?.message || err}`, 'error');
-    else launchBoxControlledMessage('launchBoxSourceStatus', err.message);
+    unverifiedRequest = !err?.details?.diagnostics;
+    if (select) select.innerHTML = '<option value="">Select platform XML</option>' +
+      (err?.details?.platforms || []).map(p => `<option value="${escapeForAttribute(p)}">${escapeHtml(p)}</option>`).join('');
+    const message = `Connection failed: ${err?.message || err}${err?.details?.guidance ? ' ' + err.details.guidance : ''}`;
+    if (showStatus) setConnectorTestStatus('launchBoxSourceStatus', 'LaunchBox', message, 'error');
+    else launchBoxControlledMessage('launchBoxSourceStatus', message);
+  } finally {
+    // Refresh after BOTH outcomes so the badge never retains an earlier successful test.
+    await loadLaunchBoxCoverage(false, true);
+    if (unverifiedRequest) {
+      state.launchBox.status = { ...state.launchBox.status, statusUnavailable: true };
+      renderLaunchBoxConnectionIndicators();
+    }
+    if (button) button.disabled = false;
   }
 }
 async function previewLaunchBoxCatalog() {
   invalidateLaunchBoxXmlPreview();
   const platform = $('launchBoxCatalogPlatform')?.value || '';
-  if (!platform) return launchBoxControlledMessage('launchBoxSourceStatus', 'Select one platform first.');
+  if (!platform) return setLaunchBoxImportStatus('Select one platform first.', 'error');
+  setLaunchBoxImportStatus('Preparing platform preview…', 'info');
   try {
     const result = await launchBoxControlledApi('/api/integrations/launchbox/catalog/preview', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ platform })
@@ -28934,10 +29795,10 @@ async function previewLaunchBoxCatalog() {
       (result.possibleChangedIds ? ` · <strong>${Number(result.possibleChangedIds)} possible changed IDs</strong>` : '') +
       `</div>${result.warning && result.warning !== 'No document associations will be created. Check counts and changes before importing.' ? `<p class="sub">${escapeHtml(result.warning)}</p>` : ''}`;
     if ($('launchBoxImportCatalog')) $('launchBoxImportCatalog').disabled = !!result.possibleChangedIds;
-    launchBoxControlledMessage('launchBoxSourceStatus', result.possibleChangedIds
+    setLaunchBoxImportStatus(result.possibleChangedIds
       ? 'Possible game-ID changes detected. Import is blocked until investigated.'
-      : 'Preview ready. Importing updates only this platform and does not run the matcher.', !result.possibleChangedIds);
-  } catch (err) { launchBoxControlledMessage('launchBoxSourceStatus', err.message); }
+      : 'Preview ready. Importing updates only this platform and does not run the matcher.', result.possibleChangedIds ? 'error' : 'success');
+  } catch (err) { setLaunchBoxImportStatus(err.message, 'error'); }
 }
 async function importLaunchBoxCatalog() {
   const preview = launchBoxXmlPreview;
@@ -28949,10 +29810,10 @@ async function importLaunchBoxCatalog() {
       body: JSON.stringify({ platform: preview.platform, expectedSha256: preview.sha256 })
     });
     invalidateLaunchBoxXmlPreview();
-    launchBoxControlledMessage('launchBoxSourceStatus', `Imported ${result.imported} ${result.platform} games; no matching job started.`, true);
+    setLaunchBoxImportStatus(`Imported ${result.imported} ${result.platform} games; no matching job started.`, 'success');
     await loadLaunchBoxCoverage(false);
     populateLaunchBoxScanPlatforms();
-  } catch (err) { launchBoxControlledMessage('launchBoxSourceStatus', err.message); }
+  } catch (err) { setLaunchBoxImportStatus(err.message, 'error'); }
 }
 // GUIDEVAULT_MANUAL_RECOVERY_V18 — counts represent unlinked manual publications,
 // never the number of LaunchBox games missing documents.
