@@ -9136,6 +9136,7 @@ async function saveLibraries(successMessage = 'Libraries saved.', options = {}) 
       updateLibraryTask(localTaskId, options.completeMessage || successMessage, 100, 'completed', taskTitle);
     }
     await pollTasks(true);
+    if (state.settingsActiveTab === 'media') loadScanDiagnostics();
     installGlobalDetailDelegate();
   } catch (err) {
     const msg = `Unable to save libraries: ${err?.message || err}`;
@@ -9241,7 +9242,7 @@ function useSelectedFolderBrowserPath() {
   closeFolderBrowser();
 }
 
-const scanDiagnosticsView = { reports: [], selected: 0, requestId: 0 };
+const scanDiagnosticsView = { reports: [], inventory: null, task: null, selected: 0, requestId: 0, error: null, starting: false };
 const scanInformationCategories = new Set(['Ignored file', 'Excluded item']);
 function scanDiagnosticWarningCount(report) {
   return Object.entries(report?.counts || {}).reduce((n, [category, count]) =>
@@ -9250,6 +9251,43 @@ function scanDiagnosticWarningCount(report) {
 function scanDiagnosticDuration(ms) {
   const seconds = Math.round(Number(ms || 0) / 1000);
   return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+}
+function isScanDiagnosticTask(task) {
+  return ['library-scan', 'library-cleanup', 'library-removal', 'library-enrichment'].includes(task?.kind);
+}
+function isActiveScanDiagnosticTask(task) {
+  return isScanDiagnosticTask(task) && ['running', 'queued'].includes(task.status);
+}
+function renderScanDashboardActivity() {
+  const task = scanDiagnosticsView.task;
+  const running = isActiveScanDiagnosticTask(task) || scanDiagnosticsView.starting;
+  const failed = task?.status === 'failed';
+  const latest = scanDiagnosticsView.reports[0];
+  const badge = $('scanDashboardBadge');
+  badge.textContent = running ? 'Scanning' : failed ? 'Scan failed' : scanDiagnosticsView.error ? 'Unavailable' : latest ? 'Scan complete' : 'Awaiting first scan';
+  badge.dataset.tone = running ? 'active' : failed || scanDiagnosticsView.error ? 'error' : latest ? 'success' : 'neutral';
+  $('scanDashboardStatus').textContent = scanDiagnosticsView.error
+    ? `Unable to refresh: ${scanDiagnosticsView.error}. Previously loaded figures may be stale.`
+    : failed ? (task.message || 'Scan failed.') : running ? 'The current index remains available while scanning.'
+    : 'Live index overview and most recent completed scan.';
+  $('scanDiagnosticsStart').disabled = running;
+  if ($('settingsRescanLibrary')) $('settingsRescanLibrary').disabled = running;
+  $('scanDashboardProgress').classList.toggle('hidden', !running);
+  if (running) {
+    const percent = Math.max(0, Math.min(100, Number(task?.progressPercent) || 0));
+    $('scanDashboardProgressText').textContent = task?.message || 'Requesting library scan…';
+    $('scanDashboardProgressPercent').textContent = `${percent}%`;
+    $('scanDashboardProgressBar').value = percent;
+  }
+}
+function updateScanDashboardTask(tasks) {
+  if (!$('scanDashboardStatus')) return;
+  const previous = scanDiagnosticsView.task;
+  const next = (tasks || []).find(isActiveScanDiagnosticTask) || (tasks || []).find(isScanDiagnosticTask) || null;
+  scanDiagnosticsView.task = next;
+  renderScanDashboardActivity();
+  if (next && ['completed', 'failed'].includes(next.status)
+      && (previous?.id !== next.id || previous?.status !== next.status)) loadScanDiagnostics();
 }
 async function loadScanDiagnostics() {
   if (!$('scanDashboardStatus')) return;
@@ -9264,41 +9302,88 @@ async function loadScanDiagnostics() {
     const previous = scanDiagnosticsView.reports[scanDiagnosticsView.selected]?.stats?.completedAt;
     const wasLatest = scanDiagnosticsView.selected === 0;
     scanDiagnosticsView.reports = Array.isArray(data.reports) ? data.reports : [];
+    scanDiagnosticsView.inventory = data.inventory || null;
+    scanDiagnosticsView.task = data.task || null;
+    scanDiagnosticsView.error = null;
     scanDiagnosticsView.selected = wasLatest ? 0 : Math.max(0, scanDiagnosticsView.reports.findIndex(r => r.stats.completedAt === previous));
     renderScanDiagnostics();
+    if (isActiveScanDiagnosticTask(data.task) && !state.taskPollTimer) pollTasks(false);
   } catch (err) {
     if (requestId === scanDiagnosticsView.requestId) {
-      // Do not represent an unavailable report as a zero-issue scan.
-      scanDiagnosticsView.reports = [];
-      scanDiagnosticsView.selected = 0;
+      scanDiagnosticsView.error = err.message;
       renderScanDiagnostics();
-      $('scanDashboardStatus').textContent = `Unable to load scan diagnostics: ${err.message}`;
     }
   } finally {
     if (requestId === scanDiagnosticsView.requestId) button.disabled = false;
   }
 }
+function scanInventorySize(bytes) {
+  if (!Number.isFinite(bytes)) return '—';
+  const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB'];
+  let n = Math.max(0, bytes), i = 0;
+  while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
+  return `${n.toLocaleString(undefined, { maximumFractionDigits: i ? 1 : 0 })} ${units[i]}`;
+}
 function renderScanDiagnostics() {
   const reports = scanDiagnosticsView.reports;
   const latest = reports[0];
   const stats = latest?.stats;
+  const inventory = scanDiagnosticsView.inventory;
+  const formatMetric = value => typeof value === 'number' ? value.toLocaleString() : value ?? '—';
+  const inventoryValues = [
+    inventory?.indexAvailable ? inventory.indexedItems : null,
+    inventory?.libraryCount, inventory?.sourceFolderCount,
+    inventory?.indexAvailable ? scanInventorySize(inventory.indexedBytes) : null
+  ];
+  $('scanInventoryMetrics').querySelectorAll('strong').forEach((el, i) => { el.textContent = formatMetric(inventoryValues[i]); });
+  const kinds = $('scanInventoryKinds');
+  kinds.replaceChildren();
+  if (inventory?.indexAvailable) {
+    const labels = { Manual: 'Game manuals', 'Hardware Manual': 'Hardware manuals', 'Strategy Guide': 'Strategy guides', Magazine: 'Magazines' };
+    (inventory.kinds || []).forEach(k => {
+      const chip = document.createElement('span');
+      const count = document.createElement('strong');
+      chip.textContent = (labels[k.kind] || k.kind) + ': ';
+      count.textContent = formatMetric(k.count);
+      chip.appendChild(count); kinds.appendChild(chip);
+    });
+  }
   const metrics = $('scanDashboardMetrics').querySelectorAll('strong');
   const values = latest ? [
-    latest.indexedItems, latest.indexedNew + latest.indexedChanged, stats.reused,
+    latest.indexedNew + latest.indexedChanged, stats.reused,
     stats.skippedUnreadable, scanDiagnosticWarningCount(latest), scanDiagnosticDuration(stats.elapsedMs)
-  ] : ['—', '—', '—', '—', '—', '—'];
-  metrics.forEach((el, i) => { el.textContent = typeof values[i] === 'number' ? values[i].toLocaleString() : values[i]; });
-  $('scanDashboardStatus').textContent = latest
-    ? `Last completed ${stats.activity} · ${new Date(stats.completedAt).toLocaleString()}`
-    : 'No diagnostic report yet. Run a library rescan to collect results.';
+  ] : ['—', '—', '—', '—', '—'];
+  metrics.forEach((el, i) => {
+    el.textContent = formatMetric(values[i]);
+    if (i === 2 || i === 3) el.dataset.tone = typeof values[i] === 'number' && values[i] > 0 ? (i === 2 ? 'error' : 'warning') : '';
+  });
+  $('scanDashboardDate').textContent = latest ? `${new Date(stats.completedAt).toLocaleString()} · ${stats.activity}` : 'No recorded scan';
   $('scanDashboardScope').textContent = latest
-    ? `${stats.totalCandidates.toLocaleString()} supported files found · ${latest.indexedNew.toLocaleString()} new · ${latest.indexedChanged.toLocaleString()} reindexed · ${stats.metadataEnriched.toLocaleString()} metadata imports · ${stats.metadataDeferred.toLocaleString()} deferred. Fast scans do not validate every archive or cover.`
-    : '';
+    ? `${formatMetric(latest.indexedItems)} indexed at completion · ${formatMetric(stats.totalCandidates)} supported files found · ${formatMetric(stats.metadataEnriched)} metadata imports · ${formatMetric(stats.metadataDeferred)} deferred. Fast scans do not validate every archive or cover.`
+    : 'Run a rescan to collect diagnostic findings, file changes and scan timing. The overview above uses the existing index.';
   const history = $('scanDiagnosticsHistory');
-  history.replaceChildren(...reports.map((r, i) => new Option(`${new Date(r.stats.completedAt).toLocaleString()} · ${r.stats.activity}${i === 0 ? ' (latest)' : ''}`, String(i))));
-  history.value = String(scanDiagnosticsView.selected);
+  history.replaceChildren(...(reports.length ? reports.map((r, i) => new Option(`${new Date(r.stats.completedAt).toLocaleString()} · ${r.stats.activity}${i === 0 ? ' (latest)' : ''}`, String(i))) : [new Option('No completed scans', '')]));
+  history.value = reports.length ? String(scanDiagnosticsView.selected) : '';
   history.disabled = !reports.length;
   renderScanDiagnosticRows();
+  renderScanDashboardActivity();
+}
+async function startScanFromDashboard() {
+  if (scanDiagnosticsView.starting || isActiveScanDiagnosticTask(scanDiagnosticsView.task)) return;
+  scanDiagnosticsView.starting = true;
+  scanDiagnosticsView.error = null;
+  renderScanDashboardActivity();
+  let requestError = null;
+  try { requestError = await rescanLibrary(); }
+  catch (err) { requestError = err.message; }
+  finally {
+    scanDiagnosticsView.starting = false;
+    await loadScanDiagnostics();
+    if (requestError) {
+      scanDiagnosticsView.error = requestError;
+      renderScanDashboardActivity();
+    }
+  }
 }
 function filteredScanDiagnosticRows() {
   const report = scanDiagnosticsView.reports[scanDiagnosticsView.selected];
@@ -9311,29 +9396,52 @@ function renderScanDiagnosticRows() {
   const report = scanDiagnosticsView.reports[scanDiagnosticsView.selected];
   const filter = $('scanDiagnosticsFilter');
   const selected = filter.value;
-  const counts = Object.entries(report?.counts || {}).sort(([a], [b]) => a.localeCompare(b));
+  const priority = name => name === 'Read failure' ? 0 : scanInformationCategories.has(name) ? 2 : 1;
+  const counts = Object.entries(report?.counts || {}).sort(([a], [b]) => priority(a) - priority(b) || a.localeCompare(b));
   filter.replaceChildren(new Option('All categories', ''), ...counts.map(([name, count]) => new Option(`${name} (${count.toLocaleString()})`, name)));
   filter.value = counts.some(([name]) => name === selected) ? selected : '';
   const total = counts.reduce((n, [, count]) => n + count, 0);
-  const rows = filteredScanDiagnosticRows();
+  const rows = filteredScanDiagnosticRows().sort((a, b) => priority(a.category) - priority(b.category) || a.category.localeCompare(b.category) || a.path.localeCompare(b.path));
   const retained = report?.details?.length || 0;
-  $('scanDiagnosticsCount').textContent = report ? `${total.toLocaleString()} recorded findings` : 'No report';
+  $('scanDiagnosticsCount').textContent = report ? `${total.toLocaleString()} findings` : 'No report';
+  const summary = $('scanDiagnosticsBreakdown');
+  summary.replaceChildren();
+  if (report) {
+    const failures = Number(report.counts?.['Read failure'] || 0);
+    const warnings = scanDiagnosticWarningCount(report);
+    const info = total - failures - warnings;
+    [['Failures', failures, 'error'], ['Warnings', warnings, 'warning'], ['Informational', info, 'info']].forEach(([label, value, tone]) => {
+      const chip = document.createElement('span');
+      chip.className = 'scan-finding-pill';
+      chip.dataset.tone = value ? tone : 'neutral';
+      chip.textContent = `${value.toLocaleString()} ${label.toLowerCase()}`;
+      summary.appendChild(chip);
+    });
+  }
   $('scanDiagnosticsNotice').textContent = report
-    ? `${rows.length.toLocaleString()} matching retained rows. ${retained.toLocaleString()} of ${total.toLocaleString()} findings retained (up to 150 per category). Ignored files and excluded items are informational, not failures.`
+    ? `Showing ${rows.length.toLocaleString()} of ${retained.toLocaleString()} retained findings${retained < total ? ` (${total.toLocaleString()} total; up to 150 per category)` : ''}.`
     : 'Diagnostic results appear after the first completed scan.';
   const body = $('scanDiagnosticsRows');
   body.replaceChildren();
   if (!rows.length) {
-    const cell = body.insertRow().insertCell(); cell.colSpan = 3; cell.textContent = report ? 'No matching findings.' : 'No scan report.';
+    const cell = body.insertRow().insertCell(); cell.colSpan = 3; cell.textContent = report ? 'No matching findings.' : 'Run a library rescan to collect diagnostic results.';
   } else {
     const fragment = document.createDocumentFragment();
     rows.forEach(d => {
       const tr = document.createElement('tr');
-      [d.category, d.path, d.message].forEach(v => { const td = tr.insertCell(); td.textContent = v; });
+      const category = document.createElement('span');
+      category.className = 'scan-finding-pill';
+      category.dataset.tone = priority(d.category) === 0 ? 'error' : priority(d.category) === 1 ? 'warning' : 'info';
+      category.textContent = d.category;
+      tr.insertCell().appendChild(category);
+      const pathCell = tr.insertCell(); pathCell.className = 'scan-result-path'; pathCell.textContent = d.path; pathCell.title = d.path;
+      tr.insertCell().textContent = d.message;
       fragment.appendChild(tr);
     });
     body.appendChild(fragment);
   }
+  filter.disabled = !report;
+  $('scanDiagnosticsSearch').disabled = !report;
   $('scanDiagnosticsExport').disabled = !rows.length;
 }
 function exportScanDiagnosticCsv() {
@@ -9364,7 +9472,7 @@ async function rescanLibrary() {
     const msg = data?.error || 'Scan failed. Check the terminal output.';
     updateLibraryTask(localTaskId, msg, 100, 'failed', 'Library scan');
     setStatus(msg);
-    return;
+    return msg;
   }
   const taskId = data?.taskId || data?.TaskId || '';
   if (taskId) {
@@ -9381,6 +9489,7 @@ async function rescanLibrary() {
     updateLibraryTask(localTaskId, 'Library scan queued.', 5, 'running', 'Library scan');
   }
   await pollTasks(true);
+  return null;
 }
 
 async function cleanupLibrary() {
@@ -26722,7 +26831,7 @@ async function pollTasks(forceReloadLibrary = false) {
       return (kind === 'library-scan' || kind === 'library-removal' || kind === 'library-cleanup' || kind === 'library-enrichment') && status === 'completed';
     });
     renderTaskMonitor();
-    if (state.settingsActiveTab === 'media' && (justCompletedLibraryActivity || (previousActive && !active))) loadScanDiagnostics();
+    if (state.settingsActiveTab === 'media') updateScanDashboardTask(state.tasks);
     if (justCompletedLibraryActivity) {
       const refreshTaskId = upsertLibraryTask({
         title: 'Library refresh',
@@ -29928,13 +30037,14 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape') metadataMana
 window.addEventListener('scroll', metadataManagerHandlePreviewPointerEnd, true);
 if ($('metadataCoverPicker')) $('metadataCoverPicker').addEventListener('click', handleMetadataCoverPickerClick);
 if ($('scanDiagnosticsRefresh')) $('scanDiagnosticsRefresh').addEventListener('click', loadScanDiagnostics);
+if ($('scanDiagnosticsStart')) $('scanDiagnosticsStart').addEventListener('click', startScanFromDashboard);
 if ($('scanDiagnosticsHistory')) $('scanDiagnosticsHistory').addEventListener('change', e => {
   scanDiagnosticsView.selected = Number(e.target.value || 0); renderScanDiagnosticRows();
 });
 if ($('scanDiagnosticsFilter')) $('scanDiagnosticsFilter').addEventListener('change', renderScanDiagnosticRows);
 if ($('scanDiagnosticsSearch')) $('scanDiagnosticsSearch').addEventListener('input', renderScanDiagnosticRows);
 if ($('scanDiagnosticsExport')) $('scanDiagnosticsExport').addEventListener('click', exportScanDiagnosticCsv);
-if ($('settingsRescanLibrary')) $('settingsRescanLibrary').addEventListener('click', async e => { e.preventDefault(); await rescanLibrary(); });
+if ($('settingsRescanLibrary')) $('settingsRescanLibrary').addEventListener('click', async e => { e.preventDefault(); await startScanFromDashboard(); });
 if ($('settingsCleanupLibrary')) $('settingsCleanupLibrary').addEventListener('click', async e => { e.preventDefault(); await cleanupLibrary(); });
 if ($('settingsEnrichMetadata')) $('settingsEnrichMetadata').addEventListener('click', async e => { e.preventDefault(); await enrichLibraryMetadata(); });
 if ($('settingsAddLibrary')) $('settingsAddLibrary').addEventListener('click', e => { e.preventDefault(); openLibraryEditor(null); });

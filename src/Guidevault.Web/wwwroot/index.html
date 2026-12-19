@@ -6,7 +6,7 @@
   <title>Guidevault</title>
   <link rel="icon" type="image/x-icon" href="/assets/favicon.ico?v=0.9.228" />
   <link rel="shortcut icon" type="image/x-icon" href="/assets/favicon.ico?v=0.9.228" />
-  <link rel="stylesheet" href="/styles.css?v=1.5.1-scan-diagnostics" />
+  <link rel="stylesheet" href="/styles.css?v=1.5.1-scan-diagnostics-2" />
 <style id="gv-magazine-scan-workspace-v1">
 #detailMagazineScanHost .gv-scan-workspace{display:grid;gap:12px;min-width:0;padding:0}
 #detailMagazineScanHost .gv-scan-card{border:1px solid var(--border,rgba(139,157,205,.25));border-radius:12px;padding:16px;background:var(--panel,rgba(128,145,190,.055));min-width:0}
@@ -2051,25 +2051,41 @@ body.colorscape-active #detailMagazineScanHost .gv-verify-evidence{background:rg
               </div>
             </div>
             <article class="settings-card scan-dashboard">
-              <div class="settings-card-heading-row">
-                <div><h2>Scan Diagnostics</h2><p id="scanDashboardStatus" class="sub" aria-live="polite">Loading scan results…</p></div>
-                <button id="scanDiagnosticsRefresh" class="ghost" type="button">Refresh</button>
+              <div class="settings-card-heading-row scan-dashboard-heading">
+                <div><h2>Scan Diagnostics</h2><p id="scanDashboardStatus" class="sub" aria-live="polite">Loading library index…</p></div>
+                <div class="scan-dashboard-actions settings-actions inline-actions">
+                  <span id="scanDashboardBadge" class="scan-state-pill" data-tone="neutral">Loading</span>
+                  <button id="scanDiagnosticsRefresh" class="ghost" type="button">Refresh</button>
+                  <button id="scanDiagnosticsStart" class="primary" type="button">&#x27F3; Rescan library</button>
+                </div>
               </div>
+              <div class="scan-inventory-grid" id="scanInventoryMetrics">
+                <div><span>Indexed documents</span><strong>—</strong></div>
+                <div><span>Configured libraries</span><strong>—</strong></div>
+                <div><span>Source folders</span><strong>—</strong></div>
+                <div><span>Indexed file size</span><strong>—</strong></div>
+              </div>
+              <div id="scanInventoryKinds" class="scan-inventory-kinds"></div>
+              <div id="scanDashboardProgress" class="scan-progress hidden" aria-live="polite">
+                <div><span id="scanDashboardProgressText"></span><strong id="scanDashboardProgressPercent"></strong></div>
+                <progress id="scanDashboardProgressBar" max="100" value="0"></progress>
+              </div>
+              <div class="scan-last-heading"><h3>Last completed scan</h3><span id="scanDashboardDate" class="sub"></span></div>
               <div class="scan-dashboard-grid" id="scanDashboardMetrics">
-                <div><span>Indexed items</span><strong>—</strong></div>
                 <div><span>New / reindexed</span><strong>—</strong></div>
                 <div><span>Reused index</span><strong>—</strong></div>
-                <div><span>Read failures</span><strong>—</strong></div>
-                <div><span>Warnings</span><strong>—</strong></div>
+                <div data-metric="failure"><span>Read failures</span><strong>—</strong></div>
+                <div data-metric="warning"><span>Warnings</span><strong>—</strong></div>
                 <div><span>Scan duration</span><strong>—</strong></div>
               </div>
-              <p id="scanDashboardScope" class="sub"></p>
+              <p id="scanDashboardScope" class="sub scan-dashboard-scope"></p>
             </article>
             <details id="scanDiagnosticsDetails" class="settings-card scan-diagnostics-details">
-              <summary><span>Diagnostic Results</span><span id="scanDiagnosticsCount" class="sub"></span></summary>
+              <summary><span class="scan-results-heading"><span aria-hidden="true" class="scan-results-chevron">›</span>Diagnostic Results</span><span id="scanDiagnosticsCount" class="scan-results-count sub"></span></summary>
               <div class="scan-diagnostics-body">
+                <div id="scanDiagnosticsBreakdown" class="scan-finding-breakdown"></div>
                 <div class="scan-diagnostics-controls">
-                  <label>Scan history<select id="scanDiagnosticsHistory"></select></label>
+                  <label>Scan history<select id="scanDiagnosticsHistory"><option>No completed scans</option></select></label>
                   <label>Category<select id="scanDiagnosticsFilter"><option value="">All categories</option></select></label>
                   <label>Search<input id="scanDiagnosticsSearch" type="search" placeholder="File or message" /></label>
                   <button id="scanDiagnosticsExport" class="ghost" type="button" disabled>Export CSV</button>
@@ -3993,7 +4009,7 @@ body.colorscape-active #detailMagazineScanHost .gv-verify-evidence{background:rg
   </dialog>
 
 
-  <script src="/app.js?v=1.5.1-scan-diagnostics"></script>
+  <script src="/app.js?v=1.5.1-scan-diagnostics-2"></script>
 </body>
 </html>
 

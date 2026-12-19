@@ -2453,7 +2453,11 @@ app.MapGet("/api/library/scan-diagnostics", (HttpRequest request) =>
 {
     if (CurrentGuidevaultUser(request)?.IsAdmin != true) return (IResult)Results.StatusCode(403);
     request.HttpContext.Response.Headers["Cache-Control"] = "no-store";
-    return Results.Ok(new { reports = cache.ScanDiagnostics.Reports });
+    // Read the existing in-memory index; never start a filesystem scan to render settings.
+    var inventory = cache.GetScanInventory();
+    var task = taskMonitor.RecentTasks().FirstOrDefault(t =>
+        t.Kind is "library-scan" or "library-cleanup" or "library-removal" or "library-enrichment");
+    return Results.Ok(new { inventory, task, reports = cache.ScanDiagnostics.Reports });
 });
 
 app.MapPost("/api/library/rescan", () =>
@@ -16873,6 +16877,21 @@ public sealed class LibraryCache
     public IReadOnlyList<LibraryDefinition> Libraries => _libraries;
     public IReadOnlyList<string> LibraryPaths => _libraries.SelectMany(l => l.Folders).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
     public int CachedItemCount => _items?.Count ?? 0;
+    public object GetScanInventory()
+    {
+        var snapshot = Volatile.Read(ref _items);
+        var libraries = _libraries;
+        return new
+        {
+            indexAvailable = snapshot is not null,
+            indexedItems = snapshot?.Count ?? 0,
+            libraryCount = libraries.Count,
+            sourceFolderCount = libraries.SelectMany(l => l.Folders).Distinct(StringComparer.OrdinalIgnoreCase).Count(),
+            indexedBytes = snapshot?.Sum(item => Math.Max(0L, item.SizeBytes)) ?? 0L,
+            kinds = snapshot?.GroupBy(item => string.IsNullOrWhiteSpace(item.Kind) ? "Other" : item.Kind, StringComparer.OrdinalIgnoreCase)
+                .Select(group => new { kind = group.Key, count = group.Count() }).OrderByDescending(group => group.count).ToArray()
+        };
+    }
     public LibraryScanStats LastScanStats => _lastScanStats;
     public GuidevaultScanDiagnosticsStore ScanDiagnostics { get; }
 
