@@ -9,6 +9,56 @@ LibraryItem Manual(string id, string name, string region = "North America") => J
 { Id = id, Title = name, GameTitle = name, ManualTitle = name, Kind = "Manual", System = platform, Region = region,
     PrimarySystem = platform, PlatformFocus = "", GameReleaseYear = "", Year = "", AssociatedPlatforms = Array.Empty<string>(), CoveredPlatforms = Array.Empty<string>() }))!;
 void Require(bool condition, string message) { if (!condition) throw new Exception(message); }
+// Reader cache: byte identity, bounded LRU, concurrent requests, version/invalidation safety.
+var pageCache = new GuidevaultReaderPageCache(maxEntries: 2, maxBytes: 8, maxPageBytes: 4);
+var pagePath = Path.Combine(Path.GetTempPath(), "guidevault-reader-cache-test.cbz");
+var originalPage = new byte[] { 1, 2, 3, 4 };
+var pageReads = 0;
+Task<(byte[] Bytes, string ContentType)?> ReadOriginalPage()
+{
+    pageReads++;
+    return Task.FromResult<(byte[] Bytes, string ContentType)?>((originalPage, "image/webp"));
+}
+var firstRead = await pageCache.GetAsync(pagePath, "v1", 0, ReadOriginalPage);
+var repeatRead = await pageCache.GetAsync(pagePath, "v1", 0, ReadOriginalPage);
+Require(pageReads == 1 && firstRead.HasValue && repeatRead.HasValue && repeatRead.Value.Bytes.SequenceEqual(originalPage)
+    && repeatRead.Value.ContentType == "image/webp", "Reader cache altered bytes or repeated extraction");
+await pageCache.GetAsync(pagePath, "v1", 1, ReadOriginalPage);
+await pageCache.GetAsync(pagePath, "v1", 2, ReadOriginalPage);
+await pageCache.GetAsync(pagePath, "v1", 0, ReadOriginalPage);
+Require(pageReads == 4, "Reader page cache LRU bound was not enforced");
+await pageCache.GetAsync(pagePath, "v2", 0, ReadOriginalPage);
+Require(pageReads == 5, "Changed archive incorrectly reused cached page");
+pageCache.ClearPath(pagePath);
+await pageCache.GetAsync(pagePath, "v2", 0, ReadOriginalPage);
+Require(pageReads == 6, "Path invalidation did not evict page");
+var pendingPage = new TaskCompletionSource<(byte[] Bytes, string ContentType)?>(TaskCreationOptions.RunContinuationsAsynchronously);
+var pendingRead = pageCache.GetAsync(pagePath, "v3", 0, () => pendingPage.Task);
+var joinedRead = pageCache.GetAsync(pagePath, "v3", 0, () => throw new Exception("duplicate extraction"));
+Require(ReferenceEquals(pendingRead, joinedRead), "Concurrent page reads not coalesced");
+pageCache.Clear();
+pendingPage.SetResult((originalPage, "image/webp"));
+await pendingRead;
+await pageCache.GetAsync(pagePath, "v3", 0, ReadOriginalPage);
+Require(pageReads == 7, "In-flight invalidated read repopulated cache");
+int oversizedReads = 0;
+Task<(byte[] Bytes, string ContentType)?> OversizedPage()
+{
+    oversizedReads++;
+    return Task.FromResult<(byte[] Bytes, string ContentType)?>((new byte[5], "image/png"));
+}
+await pageCache.GetAsync(pagePath, "v3", 1, OversizedPage);
+await pageCache.GetAsync(pagePath, "v3", 1, OversizedPage);
+Require(oversizedReads == 2, "Oversized pages must bypass cache");
+int unavailableReads = 0;
+Task<(byte[] Bytes, string ContentType)?> UnavailablePage()
+{
+    unavailableReads++;
+    return Task.FromResult<(byte[] Bytes, string ContentType)?>(null);
+}
+await pageCache.GetAsync(pagePath, "v3", 2, UnavailablePage);
+await pageCache.GetAsync(pagePath, "v3", 2, UnavailablePage);
+Require(unavailableReads == 2, "Missing pages must not be negatively cached");
 // Scan diagnostics: bounded samples, exact counts and restart-safe history.
 var scanDiagnosticsTemp = Path.Combine(Path.GetTempPath(), "gv-scan-diagnostics-" + Guid.NewGuid().ToString("N"));
 try

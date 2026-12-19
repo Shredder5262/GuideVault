@@ -109,6 +109,7 @@ let guidevaultReadingProfilesSaveInFlight = null;
 let guidevaultReadingProfilesRemoteSyncInFlight = null;
 const GUIDEVAULT_READER_TEXTURE_IMAGE_CACHE_LIMIT = 8;
 const guidevaultReaderTextureImageCache = new Map();
+const readerNeighborPrefetch = { timer: 0, controller: null, warmed: new Set() };
 let guidevaultReaderTextureSourceCache = new WeakMap();
 let guidevaultReaderWebGlPageCurlSupported = null;
 
@@ -22416,6 +22417,7 @@ function cleanupReaderResources(options = {}) {
     '.reader-fixed-turn-sheet, .reader-fixed-cover-slide-overlay, .reader-fixed-final-landing-overlay, ' +
     '.reader-page-turn-blank-underlay, .reader-cover-boundary-scene'
   ).forEach(el => el.remove());
+  cancelReaderNeighborPrefetch(true);
   guidevaultReaderTextureImageCache.clear();
   guidevaultReaderTextureSourceCache = new WeakMap();
   if (!keepState) {
@@ -22681,6 +22683,7 @@ function setReaderImageSource(imgId, url = '') {
   }
   img.decoding = 'async';
   img.loading = 'eager';
+  try { img.fetchPriority = 'high'; } catch {}
   img.src = next;
 }
 
@@ -22726,6 +22729,68 @@ function setReaderRightPageBlank(isBlank) {
 }
 
 
+// Warm only the next two original page URLs, one request at a time. This uses
+// the browser HTTP cache, not a second unbounded collection of decoded images.
+function cancelReaderNeighborPrefetch(clear = false) {
+  window.clearTimeout(readerNeighborPrefetch.timer);
+  readerNeighborPrefetch.timer = 0;
+  readerNeighborPrefetch.controller?.abort();
+  readerNeighborPrefetch.controller = null;
+  if (clear) readerNeighborPrefetch.warmed.clear();
+}
+function readerNeighborUrls(pages, spread) {
+  if (!spread || !Array.isArray(pages)) return [];
+  const end = Math.max(spread.index ?? 0, spread.leftIndex ?? 0, spread.rightIndex ?? 0);
+  return [...new Set(pages.slice(end + 1, end + 3).map(p => p?.imageUrl).filter(Boolean))];
+}
+function scheduleReaderNeighborPrefetch(spread) {
+  cancelReaderNeighborPrefetch();
+  if (!state.reader.item || navigator.connection?.saveData || ['slow-2g', '2g'].includes(navigator.connection?.effectiveType)) return;
+  const targets = readerNeighborUrls(state.reader.pages, spread).filter(url => !readerNeighborPrefetch.warmed.has(url));
+  if (!targets.length || typeof AbortController !== 'function') return;
+  const controller = new AbortController();
+  readerNeighborPrefetch.controller = controller;
+  const current = () => readerNeighborPrefetch.controller === controller && !controller.signal.aborted && !!state.reader.item;
+  const deadline = performance.now() + 3000;
+  const visibleReady = () => {
+    const ids = spread.isSingle || spread.isAdaptiveSpread ? ['pageRightImage'] : ['pageLeftImage', 'pageRightImage'];
+    return ids.every(id => {
+      const img = $(id);
+      return img && img.complete && img.naturalWidth > 0;
+    });
+  };
+  const warm = async () => {
+    if (!current()) return;
+    // Never compete with a pending visible image or active animation.
+    if (state.reader.animating || !visibleReady() || document.hidden) {
+      if (performance.now() < deadline) readerNeighborPrefetch.timer = window.setTimeout(warm, 100);
+      return;
+    }
+    for (const url of targets) {
+      if (!current() || state.reader.animating || document.hidden) break;
+      let parsed;
+      try { parsed = new URL(url, document.baseURI); } catch { continue; }
+      if (parsed.origin !== window.location.origin) continue;
+      try {
+        const response = await fetch(parsed.href, { cache: 'default', credentials: 'same-origin', priority: 'low', signal: controller.signal });
+        if (!response.ok || !response.headers.get('content-type')?.startsWith('image/')) {
+          await response.body?.cancel();
+          continue;
+        }
+        // Consume without retaining the image buffer in JavaScript.
+        if (response.body?.getReader) {
+          const stream = response.body.getReader();
+          try { while (!(await stream.read()).done) {} } finally { stream.releaseLock(); }
+        } else await response.arrayBuffer();
+        if (!current()) break;
+        readerNeighborPrefetch.warmed.add(url);
+        while (readerNeighborPrefetch.warmed.size > 32) readerNeighborPrefetch.warmed.delete(readerNeighborPrefetch.warmed.values().next().value);
+      } catch { if (!current()) break; }
+    }
+  };
+  readerNeighborPrefetch.timer = window.setTimeout(warm, 120);
+}
+
 function renderSpread(index, options = {}) {
   const spread = spreadForIndex(index);
   if (!spread) return;
@@ -22752,6 +22817,7 @@ function renderSpread(index, options = {}) {
     scheduleReaderPageEdgeShadingBounds();
     if (state.reader.magnifierActive) { updateReaderMagnifierContent(); requestAnimationFrame(updateReaderMagnifierFromLastPointer); }
     scheduleHomeAssistantStatusPublish();
+    scheduleReaderNeighborPrefetch(spread);
     return;
   }
 
@@ -22765,6 +22831,7 @@ function renderSpread(index, options = {}) {
     scheduleReaderPageEdgeShadingBounds();
     if (state.reader.magnifierActive) { updateReaderMagnifierContent(); requestAnimationFrame(updateReaderMagnifierFromLastPointer); }
     scheduleHomeAssistantStatusPublish();
+    scheduleReaderNeighborPrefetch(spread);
     return;
   }
 
@@ -22777,6 +22844,7 @@ function renderSpread(index, options = {}) {
   scheduleReaderPageEdgeShadingBounds();
   if (state.reader.magnifierActive) { updateReaderMagnifierContent(); requestAnimationFrame(updateReaderMagnifierFromLastPointer); }
   scheduleHomeAssistantStatusPublish();
+  scheduleReaderNeighborPrefetch(spread);
 }
 
 function refreshReaderBookSize() {

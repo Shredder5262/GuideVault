@@ -4316,7 +4316,7 @@ app.MapGet("/api/items/{id}/cover-thumb", async (string id, int? w, HttpResponse
 
 app.MapGet("/api/items/{id}/pages", async (string id) =>
 {
-    var item = (await cache.GetItemsAsync()).FirstOrDefault(i => i.Id == id);
+    var item = cache.TryGetCachedItem(id) ?? (await cache.GetItemsAsync()).FirstOrDefault(i => i.Id == id);
     if (item is null) return Results.NotFound();
     RecordSystemEvent("Reader", "Book opened", $"Opened {item.Title} in the reader.", "api", item.Id, item.Title);
 
@@ -4352,7 +4352,7 @@ app.MapGet("/api/items/{id}/pages", async (string id) =>
 
 app.MapGet("/api/items/{id}/page/{page:int}", async (string id, int page, HttpResponse response) =>
 {
-    var item = (await cache.GetItemsAsync()).FirstOrDefault(i => i.Id == id);
+    var item = cache.TryGetCachedItem(id) ?? (await cache.GetItemsAsync()).FirstOrDefault(i => i.Id == id);
     if (item is null) return Results.NotFound();
     if (item.Format == "PDF") return Results.BadRequest(new { error = "PDF pages are handled through the browser PDF viewer in this prototype." });
 
@@ -4360,10 +4360,14 @@ app.MapGet("/api/items/{id}/page/{page:int}", async (string id, int page, HttpRe
     response.Headers.CacheControl = "public, max-age=604800, immutable";
     response.Headers.ETag = $"\"{item.Id}-{sourceVersion}-page-{page}\"";
 
-    var image = await ArchiveReader.GetImagePageAsync(item.Path, page);
-    return image is null
-        ? Results.NotFound()
-        : Results.File(image.Value.Bytes, image.Value.ContentType, lastModified: item.Modified, entityTag: new Microsoft.Net.Http.Headers.EntityTagHeaderValue($"\"{item.Id}-{sourceVersion}-page-{page}\""), enableRangeProcessing: true);
+    var image = await ArchiveReader.GetReaderImagePageAsync(item.Path, sourceVersion, page);
+    if (image is null)
+    {
+        response.Headers.CacheControl = "no-store";
+        response.Headers.Remove("ETag");
+        return Results.NotFound();
+    }
+    return Results.File(image.Value.Bytes, image.Value.ContentType, lastModified: item.Modified, entityTag: new Microsoft.Net.Http.Headers.EntityTagHeaderValue($"\"{item.Id}-{sourceVersion}-page-{page}\""), enableRangeProcessing: true);
 });
 
 app.MapGet("/api/items/{id}/page/{page:int}/thumb", async (string id, int page, int? w, HttpResponse response) =>
@@ -19809,6 +19813,7 @@ public static class ArchiveReader
     private static readonly ConcurrentQueue<string> EntryCacheOrder = new();
     private const int MaxEntryCacheItems = 256;
     private static readonly ConcurrentDictionary<string, Lazy<Task<(byte[] Bytes, string ContentType)?>>> CoverCache = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly GuidevaultReaderPageCache ReaderPageCache = new();
     private static readonly SemaphoreSlim CoverReadGate = new(3, 3);
     private static readonly SemaphoreSlim CoverThumbnailGate = new(2, 2);
     private static string CoverCacheDirectory = Path.Combine(AppContext.BaseDirectory, "data", "cache", "covers");
@@ -19829,6 +19834,7 @@ public static class ArchiveReader
         EntryCache.Clear();
         while (EntryCacheOrder.TryDequeue(out _)) { }
         CoverCache.Clear();
+        ReaderPageCache.Clear();
     }
 
     public static void ClearMemoryCaches()
@@ -19836,6 +19842,7 @@ public static class ArchiveReader
         EntryCache.Clear();
         while (EntryCacheOrder.TryDequeue(out _)) { }
         CoverCache.Clear();
+        ReaderPageCache.Clear();
     }
 
     public static string GetArchiveVersionStamp(string archivePath)
@@ -19869,6 +19876,7 @@ public static class ArchiveReader
 
     private static void ClearEntryCacheForPath(string archivePath)
     {
+        ReaderPageCache.ClearPath(archivePath);
         var prefix = ArchivePathCachePrefix(archivePath);
         foreach (var key in EntryCache.Keys)
         {
@@ -19923,6 +19931,7 @@ public static class ArchiveReader
         {
             imageEntryCacheCount = EntryCache.Count,
             inFlightCoverReads = CoverCache.Count,
+            readerPageCache = ReaderPageCache.Diagnostics(),
             diskCoverCachePath = CoverCacheDirectory,
             diskCoverCacheFiles = diskFiles,
             diskCoverCacheBytes = diskBytes,
@@ -21385,6 +21394,12 @@ public static class ArchiveReader
         if (Path.GetExtension(archivePath).Equals(".pdf", StringComparison.OrdinalIgnoreCase)) return Task.FromResult(0);
         return Task.FromResult(GetImageEntries(archivePath).Length);
     }
+
+    // Cache only interactive reader requests, not bulk validation, conversion or metadata jobs.
+    public static Task<(byte[] Bytes, string ContentType)?> GetReaderImagePageAsync(string archivePath, string sourceVersion, int pageIndex)
+        => ReaderPageCache.GetAsync(archivePath, sourceVersion, pageIndex,
+            () => GetImagePageAsync(archivePath, pageIndex),
+            () => string.Equals(sourceVersion, GetArchiveVersionStamp(archivePath), StringComparison.Ordinal));
 
     public static async Task<(byte[] Bytes, string ContentType)?> GetImagePageAsync(string archivePath, int pageIndex)
     {
