@@ -18644,15 +18644,12 @@ body.colorscape-active.detail-page-mode .detail-reviews-header{
 }
 .integrations-credential-grid{grid-template-columns:repeat(2,minmax(220px,1fr));}
 .integrations-actions{margin-top:14px!important;}
-.media-support-card,
 .media-library-card{
   position:relative;
   background:linear-gradient(145deg,rgba(13,30,52,.88),rgba(7,17,31,.96));
   border-color:rgba(126,184,255,.18);
   box-shadow:0 18px 46px rgba(0,0,0,.22), inset 0 1px 0 rgba(255,255,255,.05);
 }
-.media-support-card{margin-bottom:18px;}
-.media-support-card label{display:grid;gap:7px;color:#dfeaff;font-weight:850;}
 .media-library-panel{margin-top:0;}
 .media-library-card{padding:18px!important;}
 .media-library-heading{align-items:flex-start;}
@@ -23617,3 +23614,22 @@ body.colorscape-active.detail-page-mode #detailMagazineScanHost input[type=check
 .compact-system-card .compact-system-facts strong { overflow-wrap:anywhere; min-width:0; }
 
 .usage-invitation-task-card .task-card-action:disabled { opacity:.5; cursor:default; text-decoration:none!important; }
+
+/* Server > Media: scan summary, collapsed results, then existing libraries. */
+.scan-dashboard, .scan-diagnostics-details { margin-bottom:16px; min-width:0; }
+.scan-dashboard-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(135px,1fr)); gap:10px; margin:16px 0 12px; }
+.scan-dashboard-grid > div { display:flex; flex-direction:column; gap:8px; min-width:0; padding:14px; border:1px solid rgba(126,184,255,.19); border-radius:12px; background:rgba(126,184,255,.06); }
+.scan-dashboard-grid span { font-size:12px; font-weight:600; }
+.scan-dashboard-grid strong { font-size:clamp(22px,2.4vw,32px); font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+.scan-diagnostics-details > summary { cursor:pointer; display:list-item; font-size:16px; font-weight:700; padding:4px 0; }
+.scan-diagnostics-details > summary .sub { float:right; font-size:12px; font-weight:400; }
+.scan-diagnostics-body { padding-top:16px; }
+.scan-diagnostics-controls { display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:12px; align-items:end; margin-bottom:12px; }
+.scan-diagnostics-controls label { display:grid; gap:5px; min-width:0; }
+.scan-diagnostics-controls input,.scan-diagnostics-controls select { width:100%; min-width:0; }
+.scan-diagnostics-table-wrap { overflow:auto; max-height:430px; border:1px solid rgba(126,184,255,.17); border-radius:10px; }
+.scan-diagnostics-table-wrap table { width:100%; table-layout:fixed; }
+.scan-diagnostics-table-wrap th { position:sticky; top:0; z-index:1; background:var(--panel,#122236); }
+.scan-diagnostics-table-wrap th:first-child { width:23%; }
+.scan-diagnostics-table-wrap th:nth-child(2) { width:42%; }
+.scan-diagnostics-table-wrap td { overflow-wrap:anywhere; vertical-align:top; }

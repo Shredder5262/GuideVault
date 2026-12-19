@@ -2449,6 +2449,13 @@ app.MapPost("/api/reader/backgrounds/upload", async (HttpRequest request) => awa
 app.MapDelete("/api/reader/backgrounds/user/{fileName}", (string fileName) => DeleteUserReaderBackground(fileName));
 
 
+app.MapGet("/api/library/scan-diagnostics", (HttpRequest request) =>
+{
+    if (CurrentGuidevaultUser(request)?.IsAdmin != true) return (IResult)Results.StatusCode(403);
+    request.HttpContext.Response.Headers["Cache-Control"] = "no-store";
+    return Results.Ok(new { reports = cache.ScanDiagnostics.Reports });
+});
+
 app.MapPost("/api/library/rescan", () =>
 {
     var task = taskMonitor.Start("library-scan", "Library scan", "Library scan queued.");
@@ -16857,6 +16864,7 @@ public sealed class LibraryCache
         _metadataStore = metadataStore;
         _identityStore = identityStore;
         _cachePath = cachePath;
+        ScanDiagnostics = new GuidevaultScanDiagnosticsStore(cachePath + ".scan-diagnostics.json");
         _taskMonitor = taskMonitor;
         _items = LoadPersistedCache();
         RebuildItemIndex();
@@ -16866,6 +16874,7 @@ public sealed class LibraryCache
     public IReadOnlyList<string> LibraryPaths => _libraries.SelectMany(l => l.Folders).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
     public int CachedItemCount => _items?.Count ?? 0;
     public LibraryScanStats LastScanStats => _lastScanStats;
+    public GuidevaultScanDiagnosticsStore ScanDiagnostics { get; }
 
     public LibraryItem? TryGetCachedItem(string id)
     {
@@ -17316,6 +17325,7 @@ public sealed class LibraryCache
         var scanTimer = Stopwatch.StartNew();
         var scanStartedAt = DateTimeOffset.UtcNow;
         var targetedItemRefresh = !string.IsNullOrWhiteSpace(targetPath);
+        var diagnostics = new GuidevaultScanDiagnosticsCollector();
         var guidevaultJsonMetadataActivity = activity.Equals("metadata", StringComparison.OrdinalIgnoreCase)
             || activity.Equals("item-refresh", StringComparison.OrdinalIgnoreCase);
         var legacyComicInfoActivity = activity.Equals("comicinfo", StringComparison.OrdinalIgnoreCase)
@@ -17368,6 +17378,7 @@ public sealed class LibraryCache
                 discoveredRoots++;
                 if (!Directory.Exists(root.Folder))
                 {
+                    diagnostics.Add("Missing folder", root.Folder, "Library folder is missing or unavailable.");
                     if (!string.IsNullOrWhiteSpace(taskId))
                         _taskMonitor.Update(taskId, $"Skipping missing library folder: {root.Folder}", Math.Min(4, discoveredRoots));
                     continue;
@@ -17389,6 +17400,7 @@ public sealed class LibraryCache
                         candidates.Add((root.Library, root.Folder, file));
                     else if (ArchiveReader.IsMetadataCompanion(file))
                         companionPaths.Add(file);
+                    else diagnostics.Add("Ignored file", file, "Not a supported document or metadata companion.");
                 }
 
                 if (!string.IsNullOrWhiteSpace(taskId))
@@ -17403,6 +17415,11 @@ public sealed class LibraryCache
         // typed libraries beat Mixed libraries when roots are equally specific.
         candidates = candidates
             .GroupBy(c => NormalizeFilePathKey(c.File), StringComparer.OrdinalIgnoreCase)
+            .Select(g =>
+            {
+                if (g.Count() > 1) diagnostics.Add("Overlapping libraries", g.First().File, "Same path discovered in multiple configured library roots; indexed once.");
+                return g;
+            })
             .Select(g => g
                 .OrderByDescending(c => Path.GetFullPath(c.Root).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).Length)
                 .ThenByDescending(c => LibraryTypeSpecificity(c.Library.Type))
@@ -17422,11 +17439,17 @@ public sealed class LibraryCache
             }
 
             var companion = await ArchiveReader.ReadMetadataCompanionAsync(path);
-            if (companion is not { } export || ambiguousMetadataTargets.Contains(export.DocumentPath)) continue;
+            if (companion is not { } export)
+            {
+                diagnostics.Add("Metadata companion", path, "Companion could not be interpreted.");
+                continue;
+            }
+            if (ambiguousMetadataTargets.Contains(export.DocumentPath)) continue;
             if (!looseMetadata.TryAdd(export.DocumentPath, (export.Update, export.Version)))
             {
                 looseMetadata.Remove(export.DocumentPath);
                 ambiguousMetadataTargets.Add(export.DocumentPath);
+                diagnostics.Add("Metadata companion", export.DocumentPath, "Multiple loose metadata companions; not applied.");
             }
         }
 
@@ -17470,6 +17493,8 @@ public sealed class LibraryCache
         var parsed = 0;
         var reused = 0;
         var skippedUnreadable = 0;
+        var indexedNew = 0;
+        var indexedChanged = 0;
         var metadataDeferred = 0;
         var metadataEnriched = 0;
         var total = Math.Max(1, candidates.Count);
@@ -17489,7 +17514,11 @@ public sealed class LibraryCache
             try
             {
                 var info = new FileInfo(candidate.File);
-                if (!info.Exists) return;
+                if (!info.Exists)
+                {
+                    diagnostics.Add("Missing file", candidate.File, "File disappeared or is unavailable.");
+                    return;
+                }
 
                 LibraryItem? cached = null;
                 var id = _identityStore.GetItemId(candidate.File);
@@ -17504,7 +17533,7 @@ public sealed class LibraryCache
                     }
                 }
                 id ??= StableId(candidate.File);
-                if (_metadataStore.IsRemoved(id)) return;
+                if (_metadataStore.IsRemoved(id)) { diagnostics.Add("Excluded item", candidate.File, "Previously removed from the library index."); return; }
 
                 var ext = info.Extension.ToLowerInvariant();
                 var format = ext.TrimStart('.').ToUpperInvariant();
@@ -17558,6 +17587,7 @@ public sealed class LibraryCache
                     catch (TimeoutException)
                     {
                         Interlocked.Increment(ref metadataDeferred);
+                        diagnostics.Add("Metadata deferred", candidate.File, "Native metadata read timed out.");
                     }
                 }
                 if (guidevaultMetadata is not null) Interlocked.Increment(ref metadataEnriched);
@@ -17616,6 +17646,7 @@ public sealed class LibraryCache
                     {
                         ArchiveReader.ClearCoverCacheForPath(candidate.File);
                         Interlocked.Increment(ref skippedUnreadable);
+                        diagnostics.Add("Read failure", candidate.File, validation.Message);
                         return;
                     }
 
@@ -17701,11 +17732,14 @@ public sealed class LibraryCache
                     });
                 }
                 bag.Add(_metadataStore.ApplyOverride(item));
+                if (cached is null) Interlocked.Increment(ref indexedNew);
+                else Interlocked.Increment(ref indexedChanged);
             }
-            catch
+            catch (Exception ex)
             {
                 // Keep one unreadable/corrupt file from blanking the whole library.
                 Interlocked.Increment(ref skippedUnreadable);
+                diagnostics.Add("Read failure", candidate.File, ex.Message);
             }
             finally
             {
@@ -17769,6 +17803,9 @@ public sealed class LibraryCache
                     : $"Fast metadata enrichment checked {candidates.Count} file(s), enriched {metadataEnriched}, reused {reused}."
                 : $"Fast index checked {candidates.Count} file(s), reused {reused}, indexed {parsed}, imported metadata for {metadataEnriched}, deferred {metadataDeferred} archive metadata import(s)."
         );
+
+        if (!targetedItemRefresh)
+            ScanDiagnostics.Save(diagnostics.CreateReport(_lastScanStats, result.Count, indexedNew, indexedChanged));
 
         return result;
     }

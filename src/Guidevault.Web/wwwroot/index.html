@@ -6,7 +6,7 @@
   <title>Guidevault</title>
   <link rel="icon" type="image/x-icon" href="/assets/favicon.ico?v=0.9.228" />
   <link rel="shortcut icon" type="image/x-icon" href="/assets/favicon.ico?v=0.9.228" />
-  <link rel="stylesheet" href="/styles.css?v=1.5.1" />
+  <link rel="stylesheet" href="/styles.css?v=1.5.1-scan-diagnostics" />
 <style id="gv-magazine-scan-workspace-v1">
 #detailMagazineScanHost .gv-scan-workspace{display:grid;gap:12px;min-width:0;padding:0}
 #detailMagazineScanHost .gv-scan-card{border:1px solid var(--border,rgba(139,157,205,.25));border-radius:12px;padding:16px;background:var(--panel,rgba(128,145,190,.055));min-width:0}
@@ -1464,7 +1464,7 @@ body.colorscape-active #detailMagazineScanHost .gv-verify-evidence{background:rg
               <div>
                 <div class="settings-page-kicker">SERVER</div>
                 <h1>General</h1>
-                <p class="sub">Configure Guidevault's network identity, listener values, and backups from one place.</p>
+                <p class="sub">Configure Guidevault's network identity, listener values, support folders, and backups.</p>
               </div>
               <button id="serverResetDefaults" class="ghost" type="button">Reset to Default</button>
             </div>
@@ -1537,6 +1537,15 @@ body.colorscape-active #detailMagazineScanHost .gv-verify-evidence{background:rg
                       <button id="serverRestoreBackup" class="danger" type="button" disabled>Restore Previewed Backup</button>
                     </section>
                   </div>
+                </div>
+              </section>
+              <section class="server-general-section support-folders-section">
+                <div class="server-general-section-head">
+                  <span class="server-section-icon">&#x1F516;</span>
+                  <div><h2>Support Folders</h2><p class="sub">Server-side paths used by Guidevault features that store local data outside your source archives.</p></div>
+                </div>
+                <div class="server-settings-grid server-maintenance-grid backup-only-grid">
+                  <label for="mediaBookmarksDirectory">Bookmarks Directory<input id="mediaBookmarksDirectory" type="text" placeholder="data/bookmarks" /><span class="field-help">Stores bookmark exports and future shared bookmark data.</span></label>
                 </div>
               </section>
               <div class="settings-actions inline-actions server-general-actions">
@@ -2038,20 +2047,39 @@ body.colorscape-active #detailMagazineScanHost .gv-verify-evidence{background:rg
               <div>
                 <div class="settings-page-kicker">SERVER</div>
                 <h1>Media</h1>
-                <p class="sub">Manage media support folders, library paths, and scan-in-place sources from one consolidated area.</p>
+                <p class="sub">Monitor library scans and manage scan-in-place media sources.</p>
               </div>
             </div>
-            <article class="settings-card server-settings-card media-support-card">
-              <div class="server-general-section-head">
-                <span class="server-section-icon">&#x1F516;</span>
-                <div><h2>Support Folders</h2><p class="sub">Server-side paths used by Guidevault features that store local data outside your source archives.</p></div>
+            <article class="settings-card scan-dashboard">
+              <div class="settings-card-heading-row">
+                <div><h2>Scan Diagnostics</h2><p id="scanDashboardStatus" class="sub" aria-live="polite">Loading scan results…</p></div>
+                <button id="scanDiagnosticsRefresh" class="ghost" type="button">Refresh</button>
               </div>
-              <label for="mediaBookmarksDirectory">Bookmarks Directory<input id="mediaBookmarksDirectory" type="text" placeholder="data/bookmarks" /><span class="field-help">Stores bookmark exports and future shared bookmark data.</span></label>
-              <div class="settings-actions inline-actions">
-                <button id="mediaSaveSettings" class="primary" type="button">Save Media Settings</button>
+              <div class="scan-dashboard-grid" id="scanDashboardMetrics">
+                <div><span>Indexed items</span><strong>—</strong></div>
+                <div><span>New / reindexed</span><strong>—</strong></div>
+                <div><span>Reused index</span><strong>—</strong></div>
+                <div><span>Read failures</span><strong>—</strong></div>
+                <div><span>Warnings</span><strong>—</strong></div>
+                <div><span>Scan duration</span><strong>—</strong></div>
               </div>
-              <p id="mediaSettingsStatus" class="sub account-status" aria-live="polite"></p>
+              <p id="scanDashboardScope" class="sub"></p>
             </article>
+            <details id="scanDiagnosticsDetails" class="settings-card scan-diagnostics-details">
+              <summary><span>Diagnostic Results</span><span id="scanDiagnosticsCount" class="sub"></span></summary>
+              <div class="scan-diagnostics-body">
+                <div class="scan-diagnostics-controls">
+                  <label>Scan history<select id="scanDiagnosticsHistory"></select></label>
+                  <label>Category<select id="scanDiagnosticsFilter"><option value="">All categories</option></select></label>
+                  <label>Search<input id="scanDiagnosticsSearch" type="search" placeholder="File or message" /></label>
+                  <button id="scanDiagnosticsExport" class="ghost" type="button" disabled>Export CSV</button>
+                </div>
+                <p id="scanDiagnosticsNotice" class="sub" aria-live="polite"></p>
+                <div class="scan-diagnostics-table-wrap">
+                  <table class="libraries-table"><thead><tr><th>Category</th><th>Path</th><th>Result</th></tr></thead><tbody id="scanDiagnosticsRows"></tbody></table>
+                </div>
+              </div>
+            </details>
           </section>
 
           <section id="settingsEmailPanel" class="settings-section-panel hidden email-settings-panel">
@@ -3965,7 +3993,7 @@ body.colorscape-active #detailMagazineScanHost .gv-verify-evidence{background:rg
   </dialog>
 
 
-  <script src="/app.js?v=1.5.1"></script>
+  <script src="/app.js?v=1.5.1-scan-diagnostics"></script>
 </body>
 </html>
 

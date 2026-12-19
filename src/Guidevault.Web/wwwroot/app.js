@@ -5234,10 +5234,6 @@ function setIntegrationsSettingsStatus(message = '', tone = '') {
   }
   if (message) showGuidevaultMessageToast(message, tone || 'info', { title: 'Integrations' });
 }
-function setMediaSettingsStatus(message = '', tone = '') {
-  const el = $('mediaSettingsStatus');
-  if (el) { el.textContent = message || ''; el.dataset.tone = tone || ''; }
-}
 function setEmailSettingsStatus(message = '', tone = '') {
   const el = $('emailSettingsStatus');
   if (el) { el.textContent = message || ''; el.dataset.tone = tone || ''; }
@@ -5349,20 +5345,17 @@ async function saveServerSettings(source = 'general') {
     if (state.dossiers?.selected && !$('dossierDetailView')?.classList.contains('hidden')) renderGameDossierPage(state.dossiers.selected);
     if (state.serverSettings.homeAssistantEnabled && state.serverSettings.homeAssistantCommandEnabled) startHomeAssistantCommandPolling();
     else stopHomeAssistantCommandPolling();
-    const msg = source === 'media' ? 'Media settings saved.'
-      : source === 'home-assistant' ? 'Home Assistant settings saved.'
+    const msg = source === 'home-assistant' ? 'Home Assistant settings saved.'
       : source === 'integrations' ? 'Integrations saved.'
       : source === 'events' ? 'Logging level saved.'
       : 'General server settings saved. Restart Guidevault if you changed listener values.';
-    if (source === 'media') setMediaSettingsStatus(msg, 'success');
-    else if (source === 'integrations' || source === 'home-assistant') setIntegrationsSettingsStatus(msg, 'success');
+    if (source === 'integrations' || source === 'home-assistant') setIntegrationsSettingsStatus(msg, 'success');
     else if (source === 'events') setEventsLoggingStatus(msg, 'success');
     else setServerSettingsStatus(msg, 'success');
   } catch (err) {
     console.error('Unable to save server settings', err);
     const msg = `Unable to save settings: ${err?.message || err}`;
-    if (source === 'media') setMediaSettingsStatus(msg, 'error');
-    else if (source === 'integrations' || source === 'home-assistant') setIntegrationsSettingsStatus(msg, 'error');
+    if (source === 'integrations' || source === 'home-assistant') setIntegrationsSettingsStatus(msg, 'error');
     else if (source === 'events') setEventsLoggingStatus(msg, 'error');
     else setServerSettingsStatus(msg, 'error');
   }
@@ -9246,6 +9239,116 @@ function useSelectedFolderBrowserPath() {
     input.focus();
   }
   closeFolderBrowser();
+}
+
+const scanDiagnosticsView = { reports: [], selected: 0, requestId: 0 };
+const scanInformationCategories = new Set(['Ignored file', 'Excluded item']);
+function scanDiagnosticWarningCount(report) {
+  return Object.entries(report?.counts || {}).reduce((n, [category, count]) =>
+    n + (scanInformationCategories.has(category) || category === 'Read failure' ? 0 : Number(count)), 0);
+}
+function scanDiagnosticDuration(ms) {
+  const seconds = Math.round(Number(ms || 0) / 1000);
+  return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+}
+async function loadScanDiagnostics() {
+  if (!$('scanDashboardStatus')) return;
+  const requestId = ++scanDiagnosticsView.requestId;
+  const button = $('scanDiagnosticsRefresh');
+  button.disabled = true;
+  try {
+    const res = await fetch('/api/library/scan-diagnostics', { cache: 'no-store' });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    if (requestId !== scanDiagnosticsView.requestId) return;
+    const previous = scanDiagnosticsView.reports[scanDiagnosticsView.selected]?.stats?.completedAt;
+    const wasLatest = scanDiagnosticsView.selected === 0;
+    scanDiagnosticsView.reports = Array.isArray(data.reports) ? data.reports : [];
+    scanDiagnosticsView.selected = wasLatest ? 0 : Math.max(0, scanDiagnosticsView.reports.findIndex(r => r.stats.completedAt === previous));
+    renderScanDiagnostics();
+  } catch (err) {
+    if (requestId === scanDiagnosticsView.requestId) {
+      // Do not represent an unavailable report as a zero-issue scan.
+      scanDiagnosticsView.reports = [];
+      scanDiagnosticsView.selected = 0;
+      renderScanDiagnostics();
+      $('scanDashboardStatus').textContent = `Unable to load scan diagnostics: ${err.message}`;
+    }
+  } finally {
+    if (requestId === scanDiagnosticsView.requestId) button.disabled = false;
+  }
+}
+function renderScanDiagnostics() {
+  const reports = scanDiagnosticsView.reports;
+  const latest = reports[0];
+  const stats = latest?.stats;
+  const metrics = $('scanDashboardMetrics').querySelectorAll('strong');
+  const values = latest ? [
+    latest.indexedItems, latest.indexedNew + latest.indexedChanged, stats.reused,
+    stats.skippedUnreadable, scanDiagnosticWarningCount(latest), scanDiagnosticDuration(stats.elapsedMs)
+  ] : ['—', '—', '—', '—', '—', '—'];
+  metrics.forEach((el, i) => { el.textContent = typeof values[i] === 'number' ? values[i].toLocaleString() : values[i]; });
+  $('scanDashboardStatus').textContent = latest
+    ? `Last completed ${stats.activity} · ${new Date(stats.completedAt).toLocaleString()}`
+    : 'No diagnostic report yet. Run a library rescan to collect results.';
+  $('scanDashboardScope').textContent = latest
+    ? `${stats.totalCandidates.toLocaleString()} supported files found · ${latest.indexedNew.toLocaleString()} new · ${latest.indexedChanged.toLocaleString()} reindexed · ${stats.metadataEnriched.toLocaleString()} metadata imports · ${stats.metadataDeferred.toLocaleString()} deferred. Fast scans do not validate every archive or cover.`
+    : '';
+  const history = $('scanDiagnosticsHistory');
+  history.replaceChildren(...reports.map((r, i) => new Option(`${new Date(r.stats.completedAt).toLocaleString()} · ${r.stats.activity}${i === 0 ? ' (latest)' : ''}`, String(i))));
+  history.value = String(scanDiagnosticsView.selected);
+  history.disabled = !reports.length;
+  renderScanDiagnosticRows();
+}
+function filteredScanDiagnosticRows() {
+  const report = scanDiagnosticsView.reports[scanDiagnosticsView.selected];
+  const category = $('scanDiagnosticsFilter').value;
+  const query = $('scanDiagnosticsSearch').value.trim().toLowerCase();
+  return (report?.details || []).filter(d => (!category || d.category === category)
+    && (!query || [d.category, d.path, d.message].some(v => String(v || '').toLowerCase().includes(query))));
+}
+function renderScanDiagnosticRows() {
+  const report = scanDiagnosticsView.reports[scanDiagnosticsView.selected];
+  const filter = $('scanDiagnosticsFilter');
+  const selected = filter.value;
+  const counts = Object.entries(report?.counts || {}).sort(([a], [b]) => a.localeCompare(b));
+  filter.replaceChildren(new Option('All categories', ''), ...counts.map(([name, count]) => new Option(`${name} (${count.toLocaleString()})`, name)));
+  filter.value = counts.some(([name]) => name === selected) ? selected : '';
+  const total = counts.reduce((n, [, count]) => n + count, 0);
+  const rows = filteredScanDiagnosticRows();
+  const retained = report?.details?.length || 0;
+  $('scanDiagnosticsCount').textContent = report ? `${total.toLocaleString()} recorded findings` : 'No report';
+  $('scanDiagnosticsNotice').textContent = report
+    ? `${rows.length.toLocaleString()} matching retained rows. ${retained.toLocaleString()} of ${total.toLocaleString()} findings retained (up to 150 per category). Ignored files and excluded items are informational, not failures.`
+    : 'Diagnostic results appear after the first completed scan.';
+  const body = $('scanDiagnosticsRows');
+  body.replaceChildren();
+  if (!rows.length) {
+    const cell = body.insertRow().insertCell(); cell.colSpan = 3; cell.textContent = report ? 'No matching findings.' : 'No scan report.';
+  } else {
+    const fragment = document.createDocumentFragment();
+    rows.forEach(d => {
+      const tr = document.createElement('tr');
+      [d.category, d.path, d.message].forEach(v => { const td = tr.insertCell(); td.textContent = v; });
+      fragment.appendChild(tr);
+    });
+    body.appendChild(fragment);
+  }
+  $('scanDiagnosticsExport').disabled = !rows.length;
+}
+function exportScanDiagnosticCsv() {
+  const rows = filteredScanDiagnosticRows();
+  if (!rows.length) return;
+  const csvCell = value => {
+    let str = String(value ?? '');
+    if (/^[\s]*[=+@-]|^[\t\r\n]/.test(str)) str = "'" + str;
+    return '"' + str.replace(/"/g, '""') + '"';
+  };
+  const csv = [['Category', 'Path', 'Result'], ...rows.map(d => [d.category, d.path, d.message])]
+    .map(row => row.map(csvCell).join(',')).join('\r\n');
+  const url = URL.createObjectURL(new Blob(['\uFEFF', csv], { type: 'text/csv;charset=utf-8' }));
+  const link = document.createElement('a'); link.href = url; link.download = 'guidevault-scan-diagnostics.csv';
+  document.body.appendChild(link); link.click(); link.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 async function rescanLibrary() {
@@ -26619,6 +26722,7 @@ async function pollTasks(forceReloadLibrary = false) {
       return (kind === 'library-scan' || kind === 'library-removal' || kind === 'library-cleanup' || kind === 'library-enrichment') && status === 'completed';
     });
     renderTaskMonitor();
+    if (state.settingsActiveTab === 'media' && (justCompletedLibraryActivity || (previousActive && !active))) loadScanDiagnostics();
     if (justCompletedLibraryActivity) {
       const refreshTaskId = upsertLibraryTask({
         title: 'Library refresh',
@@ -27229,7 +27333,7 @@ function activateSettingsTab(tab = 'account') {
   if (serverFilesTabs.has(active)) renderServerFilesWorkspace();
   if (active === 'integrations') { loadServerSettings(false); loadLaunchBoxCoverage(false); loadLaunchBoxSource(); }
   if (active === 'launchbox-match-review') { loadLaunchBoxCoverage(false); populateLaunchBoxScanPlatforms(); }
-  if (active === 'media') loadServerSettings(false);
+  if (active === 'media') loadScanDiagnostics();
   if (active === 'email') { if (!state.serverSettings) loadServerSettings(false); loadEmailSettings(false); loadEmailHistory(false); requestAnimationFrame(syncEmailTemplatePreview); }
   if (active === 'users') openUsersSettingsPanel();
   if (active === 'tasks') loadTaskSettings(false);
@@ -29631,7 +29735,6 @@ if (serverBackupList) serverBackupList.addEventListener('click', e => {
   previewSelectedServerBackup();
 });
 
-if ($('mediaSaveSettings')) $('mediaSaveSettings').addEventListener('click', e => { e.preventDefault(); saveServerSettings('media'); });
 if ($('emailSaveSettings')) $('emailSaveSettings').addEventListener('click', e => { e.preventDefault(); saveEmailSettings(); });
 if ($('emailTestButton')) $('emailTestButton').addEventListener('click', e => { e.preventDefault(); testEmailSettings(); });
 if ($('emailProvider')) $('emailProvider').addEventListener('change', () => { syncEmailProviderUi(); syncEmailTemplatePreview(); });
@@ -29824,6 +29927,13 @@ document.addEventListener('pointercancel', metadataManagerHandlePreviewPointerEn
 document.addEventListener('keydown', e => { if (e.key === 'Escape') metadataManagerHandlePreviewPointerEnd(); });
 window.addEventListener('scroll', metadataManagerHandlePreviewPointerEnd, true);
 if ($('metadataCoverPicker')) $('metadataCoverPicker').addEventListener('click', handleMetadataCoverPickerClick);
+if ($('scanDiagnosticsRefresh')) $('scanDiagnosticsRefresh').addEventListener('click', loadScanDiagnostics);
+if ($('scanDiagnosticsHistory')) $('scanDiagnosticsHistory').addEventListener('change', e => {
+  scanDiagnosticsView.selected = Number(e.target.value || 0); renderScanDiagnosticRows();
+});
+if ($('scanDiagnosticsFilter')) $('scanDiagnosticsFilter').addEventListener('change', renderScanDiagnosticRows);
+if ($('scanDiagnosticsSearch')) $('scanDiagnosticsSearch').addEventListener('input', renderScanDiagnosticRows);
+if ($('scanDiagnosticsExport')) $('scanDiagnosticsExport').addEventListener('click', exportScanDiagnosticCsv);
 if ($('settingsRescanLibrary')) $('settingsRescanLibrary').addEventListener('click', async e => { e.preventDefault(); await rescanLibrary(); });
 if ($('settingsCleanupLibrary')) $('settingsCleanupLibrary').addEventListener('click', async e => { e.preventDefault(); await cleanupLibrary(); });
 if ($('settingsEnrichMetadata')) $('settingsEnrichMetadata').addEventListener('click', async e => { e.preventDefault(); await enrichLibraryMetadata(); });

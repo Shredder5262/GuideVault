@@ -9,6 +9,27 @@ LibraryItem Manual(string id, string name, string region = "North America") => J
 { Id = id, Title = name, GameTitle = name, ManualTitle = name, Kind = "Manual", System = platform, Region = region,
     PrimarySystem = platform, PlatformFocus = "", GameReleaseYear = "", Year = "", AssociatedPlatforms = Array.Empty<string>(), CoveredPlatforms = Array.Empty<string>() }))!;
 void Require(bool condition, string message) { if (!condition) throw new Exception(message); }
+// Scan diagnostics: bounded samples, exact counts and restart-safe history.
+var scanDiagnosticsTemp = Path.Combine(Path.GetTempPath(), "gv-scan-diagnostics-" + Guid.NewGuid().ToString("N"));
+try
+{
+    var collector = new GuidevaultScanDiagnosticsCollector();
+    Parallel.For(0, 500, i => collector.Add("Ignored file", $"ignored-{i}", "Unsupported"));
+    collector.Add("Read failure", "bad.cbz", "Unreadable");
+    var report = collector.CreateReport(LibraryScanStats.Empty, 12, 3, 4);
+    Require(report.Counts["Ignored file"] == 500, "Scan diagnostic count truncated");
+    Require(report.Details.Count(d => d.Category == "Ignored file") == 150, "Diagnostic samples must be bounded");
+    Require(report.Details.Any(d => d.Category == "Read failure"), "Ignored files crowded out read failures");
+    var historyPath = Path.Combine(scanDiagnosticsTemp, "history.json");
+    var historyStore = new GuidevaultScanDiagnosticsStore(historyPath);
+    for (var i = 0; i < 12; i++) historyStore.Save(report with { IndexedItems = i });
+    var reloaded = new GuidevaultScanDiagnosticsStore(historyPath);
+    Require(reloaded.Reports.Count == 10 && reloaded.Reports[0].IndexedItems == 11 && reloaded.Reports[9].IndexedItems == 2, "Scan history ordering, retention or persistence failed");
+}
+finally
+{
+    if (Directory.Exists(scanDiagnosticsTemp)) Directory.Delete(scanDiagnosticsTemp, true);
+}
 // Stable update selection: tags, drafts and prereleases cannot trigger a reminder.
 using (var releases = JsonDocument.Parse("""
 [
