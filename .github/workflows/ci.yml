@@ -1,0 +1,205 @@
+name: GuideVault CI
+
+on:
+  pull_request:
+    branches:
+      - main
+
+  push:
+    branches:
+      - main
+
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: guidevault-ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+
+  policy:
+    name: Repository privacy and credentials
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+
+      - name: Check out source
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Validate repository privacy policy
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          violations=$(git ls-files -ci --exclude-standard)
+
+          if [[ -n "$violations" ]]; then
+            echo "::error::Tracked files violate repository ignore policies."
+            printf '%s\n' "$violations"
+            exit 1
+          fi
+
+          echo "Repository privacy policy passed."
+
+      - name: Scan repository for exposed credentials
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          docker run --rm \
+            --user "$(id -u):$(id -g)" \
+            --env HOME=/tmp \
+            --volume "$GITHUB_WORKSPACE:/repo:ro" \
+            --workdir /repo \
+            ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f \
+            git --log-opts="--all" --redact=100 --no-banner .
+
+  regression:
+    name: Release build and regression
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    env:
+      DOTNET_NOLOGO: 'true'
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_SKIP_FIRST_TIME_EXPERIENCE: '1'
+      PYTHONUNBUFFERED: '1'
+
+    steps:
+
+      - name: Check out source
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Install .NET 8
+        uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Install Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          package-manager-cache: false
+
+      - name: Install Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Display execution environment
+        shell: pwsh
+        run: |
+          Write-Host "GuideVault CI environment"
+          Write-Host "PowerShell $($PSVersionTable.PSVersion)"
+          Write-Host "Operating system $([System.Environment]::OSVersion)"
+
+          dotnet --version
+          dotnet --list-runtimes
+          node --version
+          python3 --version
+          git --version
+
+      - name: Validate regression infrastructure
+        shell: pwsh
+        run: |
+          ./scripts/Invoke-GuideVaultTests.ps1 `
+            -ValidateOnly `
+            -ReportDirectory artifacts/test-results/discovery
+
+          exit $LASTEXITCODE
+
+      - name: Build and execute all regression suites
+        shell: pwsh
+        run: |
+          ./scripts/Invoke-GuideVaultTests.ps1 `
+            -Configuration Release `
+            -ReportDirectory artifacts/test-results/ci
+
+          exit $LASTEXITCODE
+
+      - name: Generate regression summary
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          $ReportPath = "artifacts/test-results/ci/summary.json"
+
+          $ManifestPath = "tests/regression-manifest.json"
+
+          "## GuideVault regression validation" >> $env:GITHUB_STEP_SUMMARY
+          "" >> $env:GITHUB_STEP_SUMMARY
+          "Commit: $env:GITHUB_SHA" >> $env:GITHUB_STEP_SUMMARY
+          "" >> $env:GITHUB_STEP_SUMMARY
+
+          if (!(Test-Path $ReportPath)) {
+              "Regression execution did not produce a report." >> $env:GITHUB_STEP_SUMMARY
+              throw "Regression summary missing."
+          }
+
+          $Report = Get-Content $ReportPath -Raw |
+              ConvertFrom-Json
+
+          $Manifest = Get-Content $ManifestPath -Raw |
+              ConvertFrom-Json
+
+          $Expected = @($Manifest.suites).Count
+
+          "| Metric | Result |" >> $env:GITHUB_STEP_SUMMARY
+          "|---|---:|" >> $env:GITHUB_STEP_SUMMARY
+          "| Registered | $($Report.Registered) |" >> $env:GITHUB_STEP_SUMMARY
+          "| Discovered | $($Report.Discovered) |" >> $env:GITHUB_STEP_SUMMARY
+          "| Selected | $($Report.Selected) |" >> $env:GITHUB_STEP_SUMMARY
+          "| Executed | $($Report.Executed) |" >> $env:GITHUB_STEP_SUMMARY
+          "| Passed | $($Report.Passed) |" >> $env:GITHUB_STEP_SUMMARY
+          "| Failed | $($Report.Failed) |" >> $env:GITHUB_STEP_SUMMARY
+          "| Not executed | $($Report.NotExecuted) |" >> $env:GITHUB_STEP_SUMMARY
+          "| Duration | $($Report.DurationSeconds) seconds |" >> $env:GITHUB_STEP_SUMMARY
+
+          "" >> $env:GITHUB_STEP_SUMMARY
+          "### Individual regression suites" >> $env:GITHUB_STEP_SUMMARY
+          "" >> $env:GITHUB_STEP_SUMMARY
+
+          "| Suite | Runtime | Status | Seconds |" >> $env:GITHUB_STEP_SUMMARY
+          "|---|---|---|---:|" >> $env:GITHUB_STEP_SUMMARY
+
+          foreach ($Result in $Report.Results) {
+              "| $($Result.Suite) | $($Result.Runtime) | $($Result.Status) | $($Result.Seconds) |" >> $env:GITHUB_STEP_SUMMARY
+          }
+
+          if (
+              $Report.Mode -ne "Execute" -or
+              $Report.Configuration -ne "Release" -or
+              $Report.DiscoveryPassed -ne $true -or
+              $Report.ExitCode -ne 0 -or
+              $Expected -lt 13 -or
+              $Report.Registered -ne $Expected -or
+              $Report.Discovered -ne $Expected -or
+              $Report.Selected -ne $Expected -or
+              $Report.Executed -ne $Expected -or
+              $Report.Passed -ne $Expected -or
+              $Report.Failed -ne 0 -or
+              $Report.NotExecuted -ne 0
+          ) {
+              throw "Regression coverage incomplete or unsuccessful."
+          }
+
+          Write-Host "All required regression suites passed."
+
+      - name: Upload regression reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: guidevault-regression-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            artifacts/test-results/discovery/summary.json
+            artifacts/test-results/ci/summary.json
+            artifacts/test-results/ci/results.csv
+          retention-days: 14
+          if-no-files-found: error

@@ -173,3 +173,82 @@ GitHub issue #28 tracks continuous integration, regression coverage,
 upgrade compatibility and release validation.
 
 GitHub issue #29 tracks security auditing and dependency scanning.
+
+
+## Continuous Integration
+
+GuideVault uses a dedicated GitHub Actions validation workflow.
+
+    .github/workflows/ci.yml
+
+### Automatic Execution
+
+The workflow runs when:
+
+- A pull request targets main.
+- Changes are pushed to main.
+- An authorized user manually dispatches the workflow.
+
+Superseded workflow executions are cancelled within the same
+event and branch or pull request.
+
+### Repository Validation
+
+The repository validation job executes:
+
+- Repository privacy policy validation.
+- Credential scanning.
+
+Validation uses read-only repository permissions.
+
+### Regression Validation
+
+The regression job provisions:
+
+- Ubuntu.
+- PowerShell 7.
+- .NET 8.
+- Node.js 22.
+- Python 3.12.
+
+The workflow validates regression discovery, restores dependencies,
+builds the application and executes all registered regression suites.
+
+The workflow fails if any mandatory suite is missing, unregistered,
+unsuccessful or unexpectedly skipped.
+
+The initial regression inventory contains 13 suites.
+
+Changing the minimum baseline requires an intentional workflow review.
+
+### Test Reports
+
+Each completed regression execution generates a GitHub Actions summary.
+
+Downloadable artifacts include available structured reports:
+
+- Discovery summary.
+- Regression summary.
+- Regression results CSV.
+
+Artifacts are retained for 14 days.
+
+Raw application logs are excluded from downloadable artifacts.
+
+### Manual Execution
+
+Once the workflow is present on the default branch:
+
+    gh workflow run ci.yml --ref main
+
+### Publication Boundaries
+
+The CI workflow does not publish Docker images.
+
+Docker image publication remains managed separately by:
+
+    .github/workflows/docker-publish.yml
+
+Publication enforcement is tracked under issue #28.
+
+Successful CI execution alone does not publish or deploy GuideVault.
