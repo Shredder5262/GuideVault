@@ -84,6 +84,12 @@
       "runtime": "python",
       "path": "tests/GuideVault.IdentitySmoke/launchbox_ingress_http_smoke.py",
       "description": "Disposable LaunchBox HTTP authentication and compatibility tests"
+    },
+    {
+      "name": "synthetic-library",
+      "runtime": "python",
+      "path": "tests/SyntheticLibrary/synthetic_library_smoke.py",
+      "description": "Validate deterministic PDF, CBZ, metadata and LaunchBox fixtures"
     }
   ]
 }
