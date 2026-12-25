@@ -1,0 +1,108 @@
+{
+  "schemaVersion": 1,
+  "applicationProject": "src/Guidevault.Web/Guidevault.Web.csproj",
+  "testRoot": "tests/GuideVault.IdentitySmoke",
+  "requiredFiles": [
+    "tests/GuideVault.IdentitySmoke/Program.cs",
+    "tests/GuideVault.IdentitySmoke/metadata_canonical_fixtures.json",
+    "tests/Upgrade/baseline.json"
+  ],
+  "suites": [
+    {
+      "name": "identity",
+      "runtime": "dotnet",
+      "path": "tests/GuideVault.IdentitySmoke/GuideVault.IdentitySmoke.csproj",
+      "description": "Core identity, matching and application regression tests"
+    },
+    {
+      "name": "compact-system-settings",
+      "runtime": "node",
+      "path": "tests/GuideVault.IdentitySmoke/compact_system_settings_smoke.cjs",
+      "description": "Compact system settings interface"
+    },
+    {
+      "name": "metadata-canonical",
+      "runtime": "node",
+      "path": "tests/GuideVault.IdentitySmoke/metadata_canonical_smoke.cjs",
+      "description": "Canonical metadata normalization and validation"
+    },
+    {
+      "name": "metadata-conflict-choices",
+      "runtime": "node",
+      "path": "tests/GuideVault.IdentitySmoke/metadata_conflict_choices_smoke.cjs",
+      "description": "Selective metadata conflict approval"
+    },
+    {
+      "name": "metadata-conflicts",
+      "runtime": "node",
+      "path": "tests/GuideVault.IdentitySmoke/metadata_conflicts_smoke.cjs",
+      "description": "Metadata conflict detection and resolution"
+    },
+    {
+      "name": "metadata-provenance",
+      "runtime": "node",
+      "path": "tests/GuideVault.IdentitySmoke/metadata_provenance_smoke.cjs",
+      "description": "Metadata source and provenance tracking"
+    },
+    {
+      "name": "metadata-safeguards",
+      "runtime": "node",
+      "path": "tests/GuideVault.IdentitySmoke/metadata_safeguards_smoke.cjs",
+      "description": "Protected metadata and field-level safeguards"
+    },
+    {
+      "name": "reader-performance",
+      "runtime": "node",
+      "path": "tests/GuideVault.IdentitySmoke/reader_performance_smoke.cjs",
+      "description": "Reader scheduling, caching and performance"
+    },
+    {
+      "name": "scan-diagnostics",
+      "runtime": "node",
+      "path": "tests/GuideVault.IdentitySmoke/scan_diagnostics_smoke.cjs",
+      "description": "Library scan diagnostics"
+    },
+    {
+      "name": "stable-update",
+      "runtime": "node",
+      "path": "tests/GuideVault.IdentitySmoke/stable_update_smoke.cjs",
+      "description": "Stable release update detection"
+    },
+    {
+      "name": "release-ui",
+      "runtime": "node",
+      "path": "tests/GuideVault.IdentitySmoke/release_ui_smoke.cjs",
+      "description": "Release interface validation"
+    },
+    {
+      "name": "usage-telemetry",
+      "runtime": "node",
+      "path": "tests/GuideVault.IdentitySmoke/usage_telemetry_smoke.cjs",
+      "description": "Usage telemetry behavior"
+    },
+    {
+      "name": "launchbox-http",
+      "runtime": "python",
+      "path": "tests/GuideVault.IdentitySmoke/launchbox_ingress_http_smoke.py",
+      "description": "Disposable LaunchBox HTTP authentication and compatibility tests"
+    },
+    {
+      "name": "synthetic-library",
+      "runtime": "python",
+      "path": "tests/SyntheticLibrary/synthetic_library_smoke.py",
+      "description": "Validate deterministic PDF, CBZ, metadata and LaunchBox fixtures"
+    },
+    {
+      "name": "application-regression",
+      "runtime": "python",
+      "path": "tests/Application/application_regression_smoke.py",
+      "description": "Exercise the disposable GuideVault server with the synthetic library"
+    },
+    {
+      "name": "upgrade-compatibility",
+      "runtime": "python",
+      "path": "tests/Upgrade/upgrade_compatibility_smoke.py",
+      "description": "Upgrade a pinned release, verify persistent state and restore its backup"
+    }
+  ]
+}

@@ -1,0 +1,305 @@
+name: GuideVault CI
+
+on:
+  pull_request:
+    branches:
+      - main
+
+  push:
+    branches:
+      - main
+
+  workflow_call:
+    secrets:
+      SIXLABORS_LICENSE_B64:
+        required: true
+
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: guidevault-ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+
+  policy:
+    name: Repository privacy and credentials
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+
+      - name: Check out source
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Validate repository privacy policy
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          violations=$(git ls-files -ci --exclude-standard)
+
+          if [[ -n "$violations" ]]; then
+            echo "::error::Tracked files violate repository ignore policies."
+            printf '%s\n' "$violations"
+            exit 1
+          fi
+
+          echo "Repository privacy policy passed."
+
+      - name: Scan repository for exposed credentials
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          docker run --rm \
+            --user "$(id -u):$(id -g)" \
+            --env HOME=/tmp \
+            --volume "$GITHUB_WORKSPACE:/repo:ro" \
+            --workdir /repo \
+            ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f \
+            git --log-opts="--all" --redact=100 --no-banner .
+
+  regression:
+    name: Release build and regression
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    env:
+      DOTNET_NOLOGO: 'true'
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_SKIP_FIRST_TIME_EXPERIENCE: '1'
+      PYTHONUNBUFFERED: '1'
+
+    steps:
+
+      - name: Check out source
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Install .NET 8
+        uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Install Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          package-manager-cache: false
+
+      - name: Install Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Display execution environment
+        shell: pwsh
+        run: |
+          Write-Host "GuideVault CI environment"
+          Write-Host "PowerShell $($PSVersionTable.PSVersion)"
+          Write-Host "Operating system $([System.Environment]::OSVersion)"
+
+          dotnet --version
+          dotnet --list-runtimes
+          node --version
+          python3 --version
+          git --version
+
+      - name: Validate regression infrastructure
+        shell: pwsh
+        run: |
+          ./scripts/Invoke-GuideVaultTests.ps1 `
+            -ValidateOnly `
+            -ReportDirectory artifacts/test-results/discovery
+
+          exit $LASTEXITCODE
+
+      - name: Build and execute all regression suites
+        shell: pwsh
+        env:
+          SIXLABORS_LICENSE_B64: ${{ secrets.SIXLABORS_LICENSE_B64 }}
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          $LicensePath = Join-Path `
+            $env:RUNNER_TEMP `
+            "guidevault-sixlabors.lic"
+
+          $RegressionExitCode = 2
+
+          try {
+              if ([string]::IsNullOrWhiteSpace($env:SIXLABORS_LICENSE_B64)) {
+                  throw "SIXLABORS_LICENSE_B64 is unavailable. Check repository secrets and workflow permissions."
+              }
+
+              try {
+                  $LicenseBytes = [Convert]::FromBase64String(
+                      $env:SIXLABORS_LICENSE_B64.Trim()
+                  )
+              }
+              catch {
+                  throw "The Six Labors license secret is not valid Base64."
+              }
+
+              if ($LicenseBytes.Length -eq 0) {
+                  throw "Decoded Six Labors license is empty."
+              }
+
+              [System.IO.File]::WriteAllBytes(
+                  $LicensePath,
+                  $LicenseBytes
+              )
+
+              if ($IsLinux) {
+                  chmod 600 $LicensePath
+
+                  if ($LASTEXITCODE -ne 0) {
+                      throw "Unable to restrict license file permissions."
+                  }
+              }
+
+              $env:SixLaborsLicenseFile = $LicensePath
+
+              Remove-Item Env:SIXLABORS_LICENSE_B64 `
+                  -ErrorAction SilentlyContinue
+
+              $LicenseBytes = $null
+
+              Write-Host "Six Labors license provisioned."
+
+              ./scripts/Invoke-GuideVaultTests.ps1 `
+                -Configuration Release `
+                -ReportDirectory artifacts/test-results/ci
+
+              $RegressionExitCode = $LASTEXITCODE
+          }
+          finally {
+              if (Test-Path $LicensePath) {
+                  Remove-Item $LicensePath -Force
+              }
+
+              Remove-Item Env:SixLaborsLicenseFile `
+                  -ErrorAction SilentlyContinue
+
+              Remove-Item Env:SIXLABORS_LICENSE_B64 `
+                  -ErrorAction SilentlyContinue
+
+              Write-Host "Temporary license cleanup completed."
+          }
+
+          exit $RegressionExitCode
+
+      - name: Generate regression summary
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          $ReportPath = "artifacts/test-results/ci/summary.json"
+
+          $ManifestPath = "tests/regression-manifest.json"
+
+          "## GuideVault regression validation" >> $env:GITHUB_STEP_SUMMARY
+          "" >> $env:GITHUB_STEP_SUMMARY
+          "Commit: $env:GITHUB_SHA" >> $env:GITHUB_STEP_SUMMARY
+          "" >> $env:GITHUB_STEP_SUMMARY
+
+          if (!(Test-Path $ReportPath)) {
+              "Regression execution did not produce a report." >> $env:GITHUB_STEP_SUMMARY
+              throw "Regression summary missing."
+          }
+
+          $Report = Get-Content $ReportPath -Raw |
+              ConvertFrom-Json
+
+          $Manifest = Get-Content $ManifestPath -Raw |
+              ConvertFrom-Json
+
+          $Expected = @($Manifest.suites).Count
+
+          "| Metric | Result |" >> $env:GITHUB_STEP_SUMMARY
+          "|---|---:|" >> $env:GITHUB_STEP_SUMMARY
+          "| Registered | $($Report.Registered) |" >> $env:GITHUB_STEP_SUMMARY
+          "| Discovered | $($Report.Discovered) |" >> $env:GITHUB_STEP_SUMMARY
+          "| Selected | $($Report.Selected) |" >> $env:GITHUB_STEP_SUMMARY
+          "| Executed | $($Report.Executed) |" >> $env:GITHUB_STEP_SUMMARY
+          "| Passed | $($Report.Passed) |" >> $env:GITHUB_STEP_SUMMARY
+          "| Failed | $($Report.Failed) |" >> $env:GITHUB_STEP_SUMMARY
+          "| Not executed | $($Report.NotExecuted) |" >> $env:GITHUB_STEP_SUMMARY
+          "| Duration | $($Report.DurationSeconds) seconds |" >> $env:GITHUB_STEP_SUMMARY
+
+          "" >> $env:GITHUB_STEP_SUMMARY
+          "### Individual regression suites" >> $env:GITHUB_STEP_SUMMARY
+          "" >> $env:GITHUB_STEP_SUMMARY
+
+          "| Suite | Runtime | Status | Seconds |" >> $env:GITHUB_STEP_SUMMARY
+          "|---|---|---|---:|" >> $env:GITHUB_STEP_SUMMARY
+
+          foreach ($Result in $Report.Results) {
+              "| $($Result.Suite) | $($Result.Runtime) | $($Result.Status) | $($Result.Seconds) |" >> $env:GITHUB_STEP_SUMMARY
+          }
+
+          if (
+              $Report.Mode -ne "Execute" -or
+              $Report.Configuration -ne "Release" -or
+              $Report.DiscoveryPassed -ne $true -or
+              $Report.ExitCode -ne 0 -or
+              $Expected -lt 13 -or
+              $Report.Registered -ne $Expected -or
+              $Report.Discovered -ne $Expected -or
+              $Report.Selected -ne $Expected -or
+              $Report.Executed -ne $Expected -or
+              $Report.Passed -ne $Expected -or
+              $Report.Failed -ne 0 -or
+              $Report.NotExecuted -ne 0
+          ) {
+              throw "Regression coverage incomplete or unsuccessful."
+          }
+
+          Write-Host "All required regression suites passed."
+
+      - name: Upload regression reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: guidevault-regression-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            artifacts/test-results/discovery/summary.json
+            artifacts/test-results/ci/summary.json
+            artifacts/test-results/ci/results.csv
+          retention-days: 14
+          if-no-files-found: error
+
+  docker-validation:
+    name: Docker release validation
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    needs: [policy, regression]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Build and validate disposable release image
+        id: tested
+        timeout-minutes: 55
+        env:
+          SIXLABORS_LICENSE_B64: ${{ secrets.SIXLABORS_LICENSE_B64 }}
+        run: python3 -B .github/scripts/validate-docker-release.py
+
+      - name: Upload Docker validation report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: guidevault-docker-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/test-results/docker/*.json
+          retention-days: 14
+          if-no-files-found: error
