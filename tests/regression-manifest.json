@@ -90,6 +90,12 @@
       "runtime": "python",
       "path": "tests/SyntheticLibrary/synthetic_library_smoke.py",
       "description": "Validate deterministic PDF, CBZ, metadata and LaunchBox fixtures"
+    },
+    {
+      "name": "application-regression",
+      "runtime": "python",
+      "path": "tests/Application/application_regression_smoke.py",
+      "description": "Exercise the disposable GuideVault server with the synthetic library"
     }
   ]
 }
