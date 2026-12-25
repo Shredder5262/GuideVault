@@ -91,3 +91,14 @@ __pycache__/
 *.pdf
 
 /docker-compose.candidate.yml
+
+# GuideVault regression test artifacts
+/artifacts/test-results/
+**/__pycache__/
+*.pyc
+
+
+# GuideVault regression infrastructure
+!/scripts/
+/scripts/*
+!/scripts/Invoke-GuideVaultTests.ps1

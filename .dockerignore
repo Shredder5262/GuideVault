@@ -77,3 +77,6 @@
 **/*.cbz
 **/*.cbr
 **/*.pdf
+
+# GuideVault regression test artifacts
+artifacts/test-results/
