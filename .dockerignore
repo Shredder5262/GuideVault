@@ -80,3 +80,6 @@
 
 # GuideVault regression test artifacts
 artifacts/test-results/
+
+# License material belongs in a BuildKit secret only
+**/*.lic

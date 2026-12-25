@@ -9,13 +9,18 @@ on:
     branches:
       - main
 
+  workflow_call:
+    secrets:
+      SIXLABORS_LICENSE_B64:
+        required: true
+
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: guidevault-ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  group: guidevault-ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -267,5 +272,34 @@ jobs:
             artifacts/test-results/discovery/summary.json
             artifacts/test-results/ci/summary.json
             artifacts/test-results/ci/results.csv
+          retention-days: 14
+          if-no-files-found: error
+
+  docker-validation:
+    name: Docker release validation
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    needs: [policy, regression]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Build and validate disposable release image
+        id: tested
+        timeout-minutes: 55
+        env:
+          SIXLABORS_LICENSE_B64: ${{ secrets.SIXLABORS_LICENSE_B64 }}
+        run: python3 -B .github/scripts/validate-docker-release.py
+
+      - name: Upload Docker validation report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: guidevault-docker-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/test-results/docker/*.json
           retention-days: 14
           if-no-files-found: error
