@@ -118,12 +118,78 @@ jobs:
 
       - name: Build and execute all regression suites
         shell: pwsh
+        env:
+          SIXLABORS_LICENSE_B64: ${{ secrets.SIXLABORS_LICENSE_B64 }}
         run: |
-          ./scripts/Invoke-GuideVaultTests.ps1 `
-            -Configuration Release `
-            -ReportDirectory artifacts/test-results/ci
+          $ErrorActionPreference = "Stop"
 
-          exit $LASTEXITCODE
+          $LicensePath = Join-Path `
+            $env:RUNNER_TEMP `
+            "guidevault-sixlabors.lic"
+
+          $RegressionExitCode = 2
+
+          try {
+              if ([string]::IsNullOrWhiteSpace($env:SIXLABORS_LICENSE_B64)) {
+                  throw "SIXLABORS_LICENSE_B64 is unavailable. Check repository secrets and workflow permissions."
+              }
+
+              try {
+                  $LicenseBytes = [Convert]::FromBase64String(
+                      $env:SIXLABORS_LICENSE_B64.Trim()
+                  )
+              }
+              catch {
+                  throw "The Six Labors license secret is not valid Base64."
+              }
+
+              if ($LicenseBytes.Length -eq 0) {
+                  throw "Decoded Six Labors license is empty."
+              }
+
+              [System.IO.File]::WriteAllBytes(
+                  $LicensePath,
+                  $LicenseBytes
+              )
+
+              if ($IsLinux) {
+                  chmod 600 $LicensePath
+
+                  if ($LASTEXITCODE -ne 0) {
+                      throw "Unable to restrict license file permissions."
+                  }
+              }
+
+              $env:SixLaborsLicenseFile = $LicensePath
+
+              Remove-Item Env:SIXLABORS_LICENSE_B64 `
+                  -ErrorAction SilentlyContinue
+
+              $LicenseBytes = $null
+
+              Write-Host "Six Labors license provisioned."
+
+              ./scripts/Invoke-GuideVaultTests.ps1 `
+                -Configuration Release `
+                -ReportDirectory artifacts/test-results/ci
+
+              $RegressionExitCode = $LASTEXITCODE
+          }
+          finally {
+              if (Test-Path $LicensePath) {
+                  Remove-Item $LicensePath -Force
+              }
+
+              Remove-Item Env:SixLaborsLicenseFile `
+                  -ErrorAction SilentlyContinue
+
+              Remove-Item Env:SIXLABORS_LICENSE_B64 `
+                  -ErrorAction SilentlyContinue
+
+              Write-Host "Temporary license cleanup completed."
+          }
+
+          exit $RegressionExitCode
 
       - name: Generate regression summary
         if: ${{ !cancelled() }}
